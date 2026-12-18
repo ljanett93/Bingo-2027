@@ -82,7 +82,7 @@ service cloud.firestore {
         || (
           data.photoUrl is string
           && data.photoUrl.size() >= 28
-          && data.photoUrl.size() <= 30000
+          && data.photoUrl.size() <= 60000
           && data.photoUrl.matches('^data:image/(jpeg|webp);base64,[A-Za-z0-9+/=]+$')
         );
     }
@@ -177,6 +177,19 @@ service cloud.firestore {
         && nextGuesses[5].text == prevGuesses[5].text;
     }
 
+    function allGuessesFilled(guesses) {
+      return guesses[0].text.size() >= 1
+        && guesses[1].text.size() >= 1
+        && guesses[2].text.size() >= 1
+        && guesses[3].text.size() >= 1
+        && guesses[4].text.size() >= 1
+        && guesses[5].text.size() >= 1;
+    }
+
+    function isBoardLocked(data) {
+      return 'boardLocked' in data && data.boardLocked == true;
+    }
+
     function isValidPlayer(data) {
       return data.keys().hasAll(['name', 'email', 'status', 'createdAt', 'guesses'])
         && data.keys().hasOnly([
@@ -188,7 +201,8 @@ service cloud.firestore {
           'guesses',
           'photoUrl',
           'isCoordinator',
-          'userId'
+          'userId',
+          'boardLocked'
         ])
         && data.name is string
         && data.name.size() >= 1
@@ -201,7 +215,8 @@ service cloud.firestore {
         && isValidGuessesList(data.guesses)
         && isValidPhotoUrl(data)
         && (!('isCoordinator' in data) || data.isCoordinator is bool)
-        && (!('userId' in data) || data.userId == null || isValidUserId(data.userId));
+        && (!('userId' in data) || data.userId == null || isValidUserId(data.userId))
+        && (!('boardLocked' in data) || data.boardLocked is bool);
     }
 
     function creatorUserIdUnchanged() {
@@ -288,6 +303,7 @@ service cloud.firestore {
           && isValidPlayer(incoming())
           && incoming().createdAt == request.time
           && allGuessesUncrossed(incoming().guesses)
+          && (!('boardLocked' in incoming()) || incoming().boardLocked == false)
           && (
             !('userId' in incoming())
             || incoming().userId == null
@@ -319,12 +335,12 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && roomExists(roomCode)
           && (
-            // Action 1: Player edits predictions (when unlocked) or toggles manual bingo cross-off.
+            // Action 1: Player edits predictions (when room and board are unlocked) or toggles manual bingo cross-off.
             (
               existing().status in ['pending', 'approved']
               && incoming().diff(existing()).affectedKeys().hasOnly(['guesses'])
               && (
-                getRoom(roomCode).locked == false
+                (getRoom(roomCode).locked == false && !isBoardLocked(existing()))
                 || guessTextsUnchanged(incoming().guesses, existing().guesses)
               )
             )
@@ -377,6 +393,25 @@ service cloud.firestore {
               && (!('userId' in existing()) || existing().userId == null)
               && incoming().userId == request.auth.uid
               && incoming().diff(existing()).affectedKeys().hasOnly(['userId'])
+            )
+            // Action 8: Player submits and locks in their board once all 6 predictions are filled.
+            || (
+              existing().status in ['pending', 'approved']
+              && !isBoardLocked(existing())
+              && incoming().boardLocked == true
+              && incoming().diff(existing()).affectedKeys().hasOnly(['guesses', 'boardLocked'])
+              && allGuessesFilled(incoming().guesses)
+              && (
+                getRoom(roomCode).locked == false
+                || guessTextsUnchanged(incoming().guesses, existing().guesses)
+              )
+            )
+            // Action 9: Coordinator unlocks an individual player's submitted board so they can fix a typo.
+            || (
+              existing().status in ['pending', 'approved']
+              && isBoardLocked(existing())
+              && incoming().boardLocked == false
+              && incoming().diff(existing()).affectedKeys().hasOnly(['boardLocked'])
             )
           );
 

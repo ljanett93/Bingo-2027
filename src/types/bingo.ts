@@ -44,6 +44,7 @@ export interface Player {
   photoUrl: string | null;
   isCoordinator: boolean;
   userId: string | null;
+  boardLocked: boolean;
 }
 
 export type ActiveTab = 'board' | 'wall';
@@ -82,7 +83,7 @@ export const LIMITS = {
   GUESS_COUNT: 6,
   GUESS_TEXT_MAX: 140,
   ISO_DATE_PATTERN: /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/,
-  PHOTO_URL_MAX_LENGTH: 30000,
+  PHOTO_URL_MAX_LENGTH: 60000,
   PHOTO_URL_PATTERN: /^data:image\/(jpeg|webp);base64,[A-Za-z0-9+/=]+$/,
   MAX_PLAYERS_QUERY: 100,
 } as const;

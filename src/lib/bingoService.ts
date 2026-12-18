@@ -50,11 +50,12 @@ function sanitizeGuesses(guesses: Guess[]): Guess[] {
       crossedOff && item?.crossedDate && LIMITS.ISO_DATE_PATTERN.test(item.crossedDate)
         ? item.crossedDate
         : null;
+    const isCrossed = crossedOff && crossedDate !== null && text.length > 0;
     return {
       id: expectedId,
       text,
-      crossedOff: crossedOff && crossedDate !== null,
-      crossedDate: crossedOff && crossedDate !== null ? crossedDate : null,
+      crossedOff: isCrossed,
+      crossedDate: isCrossed ? crossedDate : null,
     };
   });
 }
@@ -97,6 +98,7 @@ function mapPlayer(id: string, data: DocumentData): Player {
     photoUrl: isSafePhotoUrl(data.photoUrl) ? data.photoUrl : null,
     isCoordinator,
     userId: sanitizeOptionalUserId(data.userId),
+    boardLocked: Boolean(data.boardLocked),
   };
 }
 
@@ -170,6 +172,7 @@ export async function createRoom(
         createdAt: serverTimestamp(),
         guesses,
         photoUrl: cleanPhotoUrl,
+        boardLocked: false,
       });
       await batch.commit();
 
@@ -193,6 +196,7 @@ export async function createRoom(
           createdAt: null,
           guesses,
           photoUrl: cleanPhotoUrl,
+          boardLocked: false,
         },
       };
     } catch (error) {
@@ -319,6 +323,7 @@ export async function joinRoom(
       createdAt: serverTimestamp(),
       guesses,
       photoUrl: cleanPhotoUrl,
+      boardLocked: false,
     });
 
     return {
@@ -334,6 +339,7 @@ export async function joinRoom(
         createdAt: null,
         guesses,
         photoUrl: cleanPhotoUrl,
+        boardLocked: false,
       },
     };
   } catch (error) {
@@ -408,6 +414,41 @@ export async function updatePlayerGuesses(
     await updateDoc(doc(database, 'rooms', roomCode, 'players', playerId), {
       guesses: cleanGuesses,
     });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function submitPlayerBoard(
+  roomCode: string,
+  playerId: string,
+  guesses: Guess[],
+): Promise<void> {
+  const database = requireDb();
+  const path = `rooms/${roomCode}/players/${playerId}`;
+  const cleanGuesses = sanitizeGuesses(guesses);
+  if (cleanGuesses.some((g) => g.text.length === 0)) {
+    throw new Error('Fill in all 6 predictions before submitting your board.');
+  }
+  try {
+    await updateDoc(doc(database, 'rooms', roomCode, 'players', playerId), {
+      guesses: cleanGuesses,
+      boardLocked: true,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function setPlayerBoardLocked(
+  roomCode: string,
+  playerId: string,
+  boardLocked: boolean,
+): Promise<void> {
+  const database = requireDb();
+  const path = `rooms/${roomCode}/players/${playerId}`;
+  try {
+    await updateDoc(doc(database, 'rooms', roomCode, 'players', playerId), { boardLocked });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }

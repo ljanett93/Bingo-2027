@@ -17,10 +17,10 @@ Because this manual version supports passwordless invite links without a custom 
 5. **Strict Room Creation & No Creator Spoofing**: Only `name`, `createdAt`, `adminPin`, `locked`, and optional `creatorUserId` are allowed; `locked` must start `false`; `adminPin` must match `^[0-9]{4}$`; `createdAt == request.time`; if `creatorUserId` is non-null, it must equal `request.auth.uid`.
 6. **Immutable Room Identity**: Only `locked` (boolean) may change on room update; `name`, `adminPin`, `createdAt`, and `creatorUserId` remain immutable; rooms cannot be deleted by clients.
 7. **Parent Existence (Master Gate)**: A player document can only be read, created, updated, or deleted if its parent `/rooms/{roomCode}` exists (except during the atomic batch creating the room and its coordinator).
-8. **No Self-Approval on Join & No User Spoofing**: Joining an existing room requires `status == 'pending'`, `role` absent or `'member'`, `isCoordinator` absent or `false`, `createdAt == request.time`, and exactly 6 valid uncrossed guess objects (`sq-1`..`sq-6`). If `userId` is non-null, it must equal `request.auth.uid`.
-9. **Atomic Creator Provisioning**: A player document may be created with `status == 'approved'`, `role == 'coordinator'`, and `isCoordinator == true` **only** when the parent room does not exist yet and is created in the same atomic batch (`!exists(room) && existsAfter(room)`).
+8. **No Self-Approval on Join & No User Spoofing**: Joining an existing room requires `status == 'pending'`, `role` absent or `'member'`, `isCoordinator` absent or `false`, `boardLocked` absent or `false`, `createdAt == request.time`, and exactly 6 valid uncrossed guess objects (`sq-1`..`sq-6`). If `userId` is non-null, it must equal `request.auth.uid`.
+9. **Atomic Creator Provisioning**: A player document may be created with `status == 'approved'`, `role == 'coordinator'`, `isCoordinator == true`, and `boardLocked` absent or `false` **only** when the parent room does not exist yet and is created in the same atomic batch (`!exists(room) && existsAfter(room)`).
 10. **Total Array Guarding**: All 6 elements of `guesses` (indices 0–5) are individually validated for exact keys, types, lengths, and `crossedOff`/`crossedDate` consistency.
-11. **Server-Enforced Lock**: When the parent room has `locked == true`, updating `guesses` is rejected if any square's `text` or `id` changed; only `crossedOff` and `crossedDate` may be toggled.
+11. **Server-Enforced Lock**: When the parent room has `locked == true` OR the player has `boardLocked == true`, updating `guesses` is rejected if any square's `text` or `id` changed; only `crossedOff` and `crossedDate` may be toggled. Submitting a board (`boardLocked: true`) requires all 6 squares to have non-empty text.
 12. **Bounded Scoped Lists**: Listing players requires `limit <= 100` and restricts queries to status-scoped filters (`['pending', 'approved', 'rejected']`) or the caller's own `userId == request.auth.uid`.
 13. **Coordinator Self-Rejection & Deletion Protection**: Status updates can never transition a coordinator record (`isCoordinator == true` or `role == 'coordinator'`) to `rejected`. Deleting a coordinator record is permanently denied. Non-coordinator `pending`, `approved`, and `rejected` records can be deleted (supporting pending withdrawal, member removal, and permanent cleanup of rejected applications).
 14. **Editable Profiles & Recovery Actions**: Every update branch validates the full merged document with `isValidPlayer(incoming())` and uses `affectedKeys().hasOnly(...)`:
@@ -31,7 +31,9 @@ Because this manual version supports passwordless invite links without a custom 
     - `name`, `email`, `photoUrl`, `status` (`rejected` -> `pending` re-apply)
     - `status`, `isCoordinator`, `role` (restore/promote `pending`/`rejected` -> `approved` coordinator, restricted to `isAppAdmin()`, `isRoomCreator(roomCode)`, or an existing coordinator record)
     - `userId` (link `request.auth.uid` only when `userId` is currently absent or `null`)
-15. **Bounded Profile Photo**: Optional `photoUrl` must be `null` or a JPEG/WebP base64 data URL of at most 30,000 characters (`^data:image/(jpeg|webp);base64,[A-Za-z0-9+/=]+$`).
+    - `guesses`, `boardLocked` (pending/approved only, transitioning `boardLocked` to `true` only when all 6 guesses are non-empty, and keeping `text` unchanged if `room.locked == true`)
+    - `boardLocked` (pending/approved only, coordinator safety-net unlock transitioning `boardLocked` from `true` back to `false` without mutating any other field)
+15. **Bounded Profile Photo**: Optional `photoUrl` must be `null` or a JPEG/WebP base64 data URL of at most 60,000 characters (`^data:image/(jpeg|webp);base64,[A-Za-z0-9+/=]+$`).
 
 ## Dirty Dozen Payloads (Must Return PERMISSION_DENIED)
 1. **Room enumeration**: `LIST /rooms` -> denied (`allow list: if false`).
@@ -44,5 +46,5 @@ Because this manual version supports passwordless invite links without a custom 
 8. **Orphan player creation**: `CREATE /rooms/NOPE99/players/player-uuid-1234` -> denied (`roomExists`).
 9. **Self-approved or coordinator join on existing room**: `CREATE /rooms/PINE27/players/player-uuid-1234` with `status: "approved"` or `role: "coordinator"` -> denied.
 10. **Rejecting or deleting a coordinator record**: `UPDATE` `status: "rejected"` or `DELETE` on a player with `role: "coordinator"` / `isCoordinator: true` -> denied.
-11. **Editing prediction text while room is locked**: `UPDATE /rooms/PINE27/players/player-uuid-1234` changing `guesses[0].text` when `rooms/PINE27.locked == true` -> denied.
+11. **Editing prediction text while locked or submitting incomplete board**: `UPDATE /rooms/PINE27/players/player-uuid-1234` changing `guesses[0].text` when `rooms/PINE27.locked == true` or `player.boardLocked == true`, or setting `boardLocked: true` with an empty square -> denied.
 12. **Status or role escalation alongside guess/profile edit**: `UPDATE /rooms/PINE27/players/player-uuid-1234` with both `name` and `role: "coordinator"` or `guesses` and `status: "approved"` -> denied (`affectedKeys().hasOnly`).

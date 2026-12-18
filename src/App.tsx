@@ -49,6 +49,7 @@ import {
 } from './lib/utils';
 import { BoardView, type BoardWelcomeMode } from './components/BoardView';
 import { CoordinatorDrawer } from './components/CoordinatorDrawer';
+import { ExportA3Modal } from './components/ExportA3Modal';
 import { FestiveBackdrop } from './components/FestiveBackdrop';
 import { FirebaseSetupNotice } from './components/FirebaseSetupNotice';
 import { GroupWallView } from './components/GroupWallView';
@@ -105,6 +106,8 @@ function BingoApp() {
   const [rejectedPlayers, setRejectedPlayers] = useState<Player[]>([]);
 
   const [coordinatorOpen, setCoordinatorOpen] = useState(false);
+  const [exportA3Open, setExportA3Open] = useState(false);
+  const [printPages, setPrintPages] = useState<string[]>([]);
   const [coordinatorUnlocked, setCoordinatorUnlocked] = useState<boolean>(() =>
     readCoordinatorUnlocked(readRouteFromLocation().roomCode),
   );
@@ -129,6 +132,8 @@ function BingoApp() {
 
   const goHome = useCallback(() => {
     setCoordinatorOpen(false);
+    setExportA3Open(false);
+    setPrintPages([]);
     setProfileModalOpen(false);
     setActiveTab('board');
     setHomeMode('landing');
@@ -146,6 +151,8 @@ function BingoApp() {
       setWelcomeState(null);
       setRestoredNotice(null);
       setCoordinatorOpen(false);
+      setExportA3Open(false);
+      setPrintPages([]);
       setProfileModalOpen(false);
       if (!next.roomCode) {
         setHomeMode('landing');
@@ -231,6 +238,8 @@ function BingoApp() {
 
   useEffect(() => {
     setCoordinatorUnlocked(readCoordinatorUnlocked(roomCode));
+    setExportA3Open(false);
+    setPrintPages([]);
   }, [roomCode]);
 
   // Automatically unlock Coordinator when signed in as the room's creator
@@ -795,9 +804,16 @@ function BingoApp() {
       ? welcomeState.mode
       : 'none';
 
+  const coordinatorEmail =
+    (authEmail ?? '').trim() ||
+    userProfile.email.trim() ||
+    approvedPlayers.find((p) => isCoordinatorPlayer(p) && p.email.trim())?.email.trim() ||
+    '';
+
   return (
-    <div className="relative min-h-screen text-ink flex flex-col">
-      <FestiveBackdrop showTopCorners belowHeader={showHeader} />
+    <>
+      <div className="relative min-h-screen text-ink flex flex-col print:hidden">
+        <FestiveBackdrop showTopCorners belowHeader={showHeader} />
 
       <div className="relative z-10 min-h-screen flex flex-col">
         {showHeader && (
@@ -989,25 +1005,60 @@ function BingoApp() {
         onSignOut={handleSignOut}
       />
 
+        {activeRoom && (
+          <CoordinatorDrawer
+            open={coordinatorOpen}
+            room={activeRoom}
+            unlocked={coordinatorUnlocked}
+            pendingPlayers={pendingPlayers}
+            approvedPlayers={approvedPlayers}
+            rejectedPlayers={rejectedPlayers}
+            currentPlayerId={activePlayerId}
+            currentUserId={authUid}
+            currentProfileEmail={authEmail || userProfile.email}
+            canPromoteCoordinator={canPromoteCoordinator}
+            onOpenPlayerBoard={(targetId) => navigate(activeRoom.code, targetId)}
+            onStartExportA3={() => setExportA3Open(true)}
+            suspendEscape={exportA3Open}
+            onClose={() => setCoordinatorOpen(false)}
+            onUnlock={handleUnlockCoordinator}
+            onLockPanel={handleLockCoordinator}
+          />
+        )}
+      </div>
+
       {activeRoom && (
-        <CoordinatorDrawer
-          open={coordinatorOpen}
+        <ExportA3Modal
+          open={exportA3Open}
           room={activeRoom}
-          unlocked={coordinatorUnlocked}
-          pendingPlayers={pendingPlayers}
           approvedPlayers={approvedPlayers}
-          rejectedPlayers={rejectedPlayers}
-          currentPlayerId={activePlayerId}
-          currentUserId={authUid}
-          currentProfileEmail={authEmail || userProfile.email}
-          canPromoteCoordinator={canPromoteCoordinator}
-          onOpenPlayerBoard={(targetId) => navigate(activeRoom.code, targetId)}
-          onClose={() => setCoordinatorOpen(false)}
-          onUnlock={handleUnlockCoordinator}
-          onLockPanel={handleLockCoordinator}
+          pendingCount={pendingPlayers.length}
+          defaultCoordinatorEmail={coordinatorEmail}
+          onClose={() => setExportA3Open(false)}
+          onPagesReady={setPrintPages}
         />
       )}
-    </div>
+
+      {printPages.length > 0 && (
+        <div className="hidden print:block bg-canvas">
+          {printPages.map((dataUrl, index) => (
+            <div
+              key={index}
+              className={`w-[420mm] h-[297mm] overflow-hidden bg-canvas ${
+                index < printPages.length - 1 ? 'break-after-page' : ''
+              }`}
+            >
+              <img
+                src={dataUrl}
+                alt={`${activeRoom?.name ?? '2027 Bingo'} A3 sheet page ${index + 1} of ${printPages.length}`}
+                referrerPolicy="no-referrer"
+                className="block w-[420mm] h-[297mm]"
+              />
+            </div>
+          ))}
+        </div>
+      )}
+    </>
   );
 }
 

@@ -34,7 +34,7 @@ npm run build
   - `userId` (`string`, matches Firebase Auth UID)
   - `name` (`string`)
   - `email` (`string`, optional — empty string when skipped)
-  - `photoUrl` (`string | null`, optional 128×128 compressed JPEG data URL)
+  - `photoUrl` (`string | null`, optional 256×256 compressed JPEG data URL)
   - `createdAt` (`timestamp`, set via `serverTimestamp()`)
   - `updatedAt` (`timestamp`, set via `serverTimestamp()`)
 - `rooms/{roomCode}`
@@ -52,7 +52,7 @@ npm run build
   - `userId` (`string | null`, optional Firebase Auth UID linking to `user_profiles`)
   - `createdAt` (`timestamp`, set via `serverTimestamp()`)
   - `guesses` (`Array` of 6 objects: `{ id, text, crossedOff, crossedDate }`)
-  - `photoUrl` (`string | null`, optional 128×128 compressed JPEG data URL)
+  - `photoUrl` (`string | null`, optional 256×256 compressed JPEG data URL)
 
 ## Firestore Security Rules Note
 

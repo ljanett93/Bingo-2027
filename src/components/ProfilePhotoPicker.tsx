@@ -1,6 +1,7 @@
-import { useRef, type ChangeEvent } from 'react';
+import { useCallback, useRef, useState, type ChangeEvent } from 'react';
 import { Camera, Loader2, X } from 'lucide-react';
-import { processProfileImage } from '../lib/utils';
+import { validateProfileImageFile } from '../lib/utils';
+import { ImageCropModal } from './ImageCropModal';
 import { PlayerAvatar } from './PlayerAvatar';
 
 interface ProfilePhotoPickerProps {
@@ -23,22 +24,42 @@ export function ProfilePhotoPicker({
   onError,
 }: ProfilePhotoPickerProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [pendingFile, setPendingFile] = useState<File | null>(null);
 
-  const handleFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
     onError(null);
-    onProcessingChange(true);
-    try {
-      const dataUrl = await processProfileImage(file);
-      onChange(dataUrl);
-    } catch (err) {
-      onError(err instanceof Error ? err.message : 'Could not load that photo.');
-    } finally {
-      onProcessingChange(false);
+    const validationError = validateProfileImageFile(file);
+    if (validationError) {
+      onError(validationError);
+      return;
     }
+    setPendingFile(file);
   };
+
+  const handleCancelCrop = useCallback(() => {
+    setPendingFile(null);
+    onProcessingChange(false);
+  }, [onProcessingChange]);
+
+  const handleConfirmCrop = useCallback(
+    (croppedDataUrl: string) => {
+      onProcessingChange(true);
+      onChange(croppedDataUrl);
+      setPendingFile(null);
+      onProcessingChange(false);
+    },
+    [onChange, onProcessingChange],
+  );
+
+  const handleCropError = useCallback(
+    (message: string) => {
+      onError(message);
+    },
+    [onError],
+  );
 
   return (
     <div>
@@ -72,7 +93,7 @@ export function ProfilePhotoPicker({
         <div className="min-w-0 flex-1">
           <p className="text-sm font-medium text-ink">Profile photo</p>
           <p className="text-xs text-ink-subtle mt-0.5 mb-2">
-            Optional · Cropped to a square
+            Optional · Crop and zoom to fit
           </p>
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -108,6 +129,13 @@ export function ProfilePhotoPicker({
           {error}
         </p>
       )}
+
+      <ImageCropModal
+        file={pendingFile}
+        onCancel={handleCancelCrop}
+        onConfirm={handleConfirmCrop}
+        onError={handleCropError}
+      />
     </div>
   );
 }

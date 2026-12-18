@@ -54,8 +54,9 @@ export function PlayerAvatar({
       <img
         src={validPhoto}
         alt={`${name}'s profile photo`}
-        width={128}
-        height={128}
+        width={256}
+        height={256}
+        referrerPolicy="no-referrer"
         onError={() => setFailed(true)}
         className={`${sizeClass} rounded-full object-cover border border-gold/50 bg-surface-muted shrink-0 ${className}`}
       />

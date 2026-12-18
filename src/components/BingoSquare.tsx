@@ -11,6 +11,7 @@ interface BingoSquareProps {
   compact?: boolean;
   saving?: boolean;
   justStamped?: boolean;
+  onDraftChange?: (index: number, nextText: string) => void;
   onSaveText?: (index: number, nextText: string) => void;
   onToggleBingo?: (index: number, buttonEl: HTMLElement | null) => void;
 }
@@ -23,12 +24,14 @@ export function BingoSquare({
   compact = false,
   saving = false,
   justStamped = false,
+  onDraftChange,
   onSaveText,
   onToggleBingo,
 }: BingoSquareProps) {
   const [isEditing, setIsEditing] = useState(false);
   const [draft, setDraft] = useState(guess.text);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const editStartValueRef = useRef(guess.text);
   const skipBlurSaveRef = useRef(false);
 
   useEffect(() => {
@@ -55,11 +58,19 @@ export function BingoSquare({
   const squareNumber = String(index + 1).padStart(2, '0');
   const hasText = guess.text.trim().length > 0;
   const canEdit = !readOnly && !locked;
+  const canTapBodyToStamp = !readOnly && locked && (hasText || guess.crossedOff);
   const formattedDate = formatCrossedDate(guess.crossedDate);
 
   const commitDraft = () => {
     const cleaned = draft.trim().slice(0, LIMITS.GUESS_TEXT_MAX);
     setIsEditing(false);
+    setDraft(cleaned);
+    if (onDraftChange) {
+      if (cleaned !== guess.text) {
+        onDraftChange(index, cleaned);
+      }
+      return;
+    }
     if (cleaned !== guess.text && onSaveText) {
       onSaveText(index, cleaned);
     } else {
@@ -69,7 +80,11 @@ export function BingoSquare({
 
   const cancelDraft = () => {
     skipBlurSaveRef.current = true;
-    setDraft(guess.text);
+    const reverted = onDraftChange ? editStartValueRef.current : guess.text;
+    setDraft(reverted);
+    if (onDraftChange && reverted !== guess.text) {
+      onDraftChange(index, reverted);
+    }
     setIsEditing(false);
     window.setTimeout(() => {
       skipBlurSaveRef.current = false;
@@ -78,6 +93,7 @@ export function BingoSquare({
 
   const startEditing = () => {
     if (!canEdit || isEditing) return;
+    editStartValueRef.current = guess.text;
     setDraft(guess.text);
     setIsEditing(true);
   };
@@ -92,7 +108,9 @@ export function BingoSquare({
           : isEditing
             ? 'bg-surface border-gold ring-2 ring-gold/25'
             : hasText
-              ? 'bg-surface/95 border-line hover:border-line-strong'
+              ? canTapBodyToStamp
+                ? 'bg-surface/95 border-line hover:border-gold/65'
+                : 'bg-surface/95 border-line hover:border-line-strong'
               : 'bg-surface/80 border-dashed border-line-strong hover:border-gold/65'
       }`}
     >
@@ -140,7 +158,11 @@ export function BingoSquare({
               ref={textareaRef}
               id={`guess-input-${guess.id}`}
               value={draft}
-              onChange={(e) => setDraft(e.target.value.slice(0, LIMITS.GUESS_TEXT_MAX))}
+              onChange={(e) => {
+                const next = e.target.value.slice(0, LIMITS.GUESS_TEXT_MAX);
+                setDraft(next);
+                onDraftChange?.(index, next);
+              }}
               onBlur={() => {
                 if (!skipBlurSaveRef.current) commitDraft();
               }}
@@ -175,9 +197,13 @@ export function BingoSquare({
                   type="button"
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={commitDraft}
-                  className="px-3 py-1.5 rounded-lg bg-gold text-gold-ink font-semibold hover:bg-gold-hover transition-colors whitespace-nowrap"
+                  className={`px-3 py-1.5 rounded-lg font-semibold transition-colors whitespace-nowrap ${
+                    onDraftChange
+                      ? 'bg-gold/15 border border-gold/55 text-gold-bright hover:bg-gold hover:text-gold-ink'
+                      : 'bg-gold text-gold-ink hover:bg-gold-hover'
+                  }`}
                 >
-                  Save
+                  {onDraftChange ? 'Done' : 'Save'}
                 </button>
               </div>
             </div>
@@ -205,6 +231,30 @@ export function BingoSquare({
                 Tap to write a 2027 prediction
               </span>
             )}
+          </button>
+        ) : canTapBodyToStamp ? (
+          <button
+            type="button"
+            disabled={saving}
+            onClick={(e) => onToggleBingo?.(index, e.currentTarget)}
+            aria-label={
+              guess.crossedOff
+                ? `Undo bingo on square ${index + 1}`
+                : `Mark square ${index + 1} as bingo`
+            }
+            className="w-full h-full text-left flex items-center py-1 rounded-lg disabled:opacity-70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
+          >
+            <p
+              className={`${
+                compact ? 'text-xs sm:text-sm' : 'text-sm sm:text-[15px]'
+              } leading-snug font-medium break-words ${
+                guess.crossedOff
+                  ? 'text-ink-muted line-through decoration-gold/80 decoration-[1.5px]'
+                  : 'text-ink'
+              }`}
+            >
+              {guess.text}
+            </p>
           </button>
         ) : (
           <div className="py-1">

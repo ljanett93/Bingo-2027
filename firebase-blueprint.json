@@ -27,9 +27,9 @@
         },
         "photoUrl": {
           "type": "string",
-          "description": "Optional client-resized 128x128 square JPEG/WebP base64 data URL (or null).",
+          "description": "Optional client-cropped 256x256 square JPEG/WebP base64 data URL (or null).",
           "minLength": 28,
-          "maxLength": 30000,
+          "maxLength": 60000,
           "pattern": "^data:image/(jpeg|webp);base64,[A-Za-z0-9+/=]+$"
         },
         "createdAt": {
@@ -154,9 +154,9 @@
         },
         "photoUrl": {
           "type": "string",
-          "description": "Optional client-resized 128x128 square JPEG/WebP base64 data URL (or null).",
+          "description": "Optional client-cropped 256x256 square JPEG/WebP base64 data URL (or null).",
           "minLength": 28,
-          "maxLength": 30000,
+          "maxLength": 60000,
           "pattern": "^data:image/(jpeg|webp);base64,[A-Za-z0-9+/=]+$"
         },
         "isCoordinator": {
@@ -169,6 +169,10 @@
           "minLength": 1,
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "boardLocked": {
+          "type": "boolean",
+          "description": "When true, the player has submitted and locked in their 6 predictions (manual bingo cross-off stays enabled)."
         }
       },
       "required": ["name", "email", "status", "createdAt", "guesses"]

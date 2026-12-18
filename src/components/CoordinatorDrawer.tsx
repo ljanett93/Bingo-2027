@@ -6,6 +6,7 @@ import {
   Lock,
   LockOpen,
   Pencil,
+  Printer,
   RotateCcw,
   ShieldCheck,
   Trash2,
@@ -15,6 +16,7 @@ import { LIMITS, type Player, type PlayerStatus, type Room } from '../types/bing
 import {
   removePlayer,
   restoreCoordinatorPlayer,
+  setPlayerBoardLocked,
   setPlayerStatus,
   setRoomLocked,
   updatePlayerProfile,
@@ -24,6 +26,7 @@ import {
   buildInviteUrl,
   copyToClipboard,
   countCrossedOff,
+  countWritten,
   isCoordinatorPlayer,
   isValidEmail,
   sortPlayersByNewest,
@@ -43,6 +46,8 @@ interface CoordinatorDrawerProps {
   currentProfileEmail: string;
   canPromoteCoordinator: boolean;
   onOpenPlayerBoard: (playerId: string) => void;
+  onStartExportA3: () => void;
+  suspendEscape?: boolean;
   onClose: () => void;
   onUnlock: () => void;
   onLockPanel: () => void;
@@ -60,6 +65,8 @@ export function CoordinatorDrawer({
   currentProfileEmail,
   canPromoteCoordinator,
   onOpenPlayerBoard,
+  onStartExportA3,
+  suspendEscape = false,
   onClose,
   onUnlock,
   onLockPanel,
@@ -73,6 +80,7 @@ export function CoordinatorDrawer({
   const [editName, setEditName] = useState('');
   const [editEmail, setEditEmail] = useState('');
   const [actionError, setActionError] = useState<string | null>(null);
+  const [actionNote, setActionNote] = useState<string | null>(null);
   const [copiedInvite, setCopiedInvite] = useState(false);
 
   const normalizedProfileEmail = currentProfileEmail.trim().toLowerCase();
@@ -109,19 +117,20 @@ export function CoordinatorDrawer({
       setPinInput('');
       setPinError(null);
       setActionError(null);
+      setActionNote(null);
       setConfirmRemoveId(null);
       setEditingId(null);
     }
   }, [open]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || suspendEscape) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
+  }, [open, suspendEscape, onClose]);
 
   if (!open) return null;
 
@@ -216,12 +225,32 @@ export function CoordinatorDrawer({
   const handleToggleLock = async () => {
     setTogglingLock(true);
     setActionError(null);
+    setActionNote(null);
     try {
       await setRoomLocked(room.code, !room.locked);
     } catch (err) {
       setActionError(formatFirestoreUserMessage(err));
     } finally {
       setTogglingLock(false);
+    }
+  };
+
+  const handleUnlockBoard = async (player: Player) => {
+    setBusyId(player.id);
+    setActionError(null);
+    setActionNote(null);
+    setConfirmRemoveId(null);
+    try {
+      await setPlayerBoardLocked(room.code, player.id, false);
+      setActionNote(
+        room.locked
+          ? `Unlocked ${player.name}'s board. Turn off Lock Predictions below so they can edit.`
+          : `Unlocked ${player.name}'s board — they can now edit their predictions again.`,
+      );
+    } catch (err) {
+      setActionError(formatFirestoreUserMessage(err));
+    } finally {
+      setBusyId(null);
     }
   };
 
@@ -396,26 +425,96 @@ export function CoordinatorDrawer({
                 </p>
               )}
 
-              {/* Copy Group Invite Link */}
-              <div>
-                <button
-                  type="button"
-                  onClick={handleCopyInvite}
-                  className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-gold text-gold-ink text-sm font-semibold hover:bg-gold-hover transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap"
+              {actionNote && (
+                <p
+                  role="status"
+                  className="text-sm text-pine-ink bg-pine-soft border border-pine-line rounded-xl px-3.5 py-2.5 flex items-start justify-between gap-3"
                 >
-                  {copiedInvite ? (
-                    <>
-                      <Check className="w-4 h-4 shrink-0" aria-hidden="true" />
-                      <span>Group Invite Link Copied</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-4 h-4 shrink-0" aria-hidden="true" />
-                      <span>Copy Group Invite Link</span>
-                    </>
-                  )}
-                </button>
-              </div>
+                  <span className="leading-snug">{actionNote}</span>
+                  <button
+                    type="button"
+                    onClick={() => setActionNote(null)}
+                    aria-label="Dismiss note"
+                    className="text-pine-ink/80 hover:text-pine-ink shrink-0"
+                  >
+                    <X className="w-4 h-4" aria-hidden="true" />
+                  </button>
+                </p>
+              )}
+
+              {/* Primary Coordinator Actions: Invite Link & Finish/Export A3 */}
+              {(() => {
+                const completedCount = approvedPlayers.filter(
+                  (p) => countWritten(p.guesses) === LIMITS.GUESS_COUNT,
+                ).length;
+                const allApprovedComplete =
+                  approvedPlayers.length > 0 && completedCount === approvedPlayers.length;
+
+                return (
+                  <div className="space-y-3">
+                    <button
+                      type="button"
+                      onClick={handleCopyInvite}
+                      className={`w-full min-h-[46px] px-4 py-2.5 rounded-xl text-sm font-semibold transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap ${
+                        allApprovedComplete
+                          ? 'bg-surface-muted border border-line-strong text-ink hover:border-gold/55'
+                          : 'bg-gold text-gold-ink hover:bg-gold-hover'
+                      }`}
+                    >
+                      {copiedInvite ? (
+                        <>
+                          <Check className="w-4 h-4 shrink-0" aria-hidden="true" />
+                          <span>Group Invite Link Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy
+                            className={`w-4 h-4 shrink-0 ${
+                              allApprovedComplete ? 'text-gold-bright' : ''
+                            }`}
+                            aria-hidden="true"
+                          />
+                          <span>Copy Group Invite Link</span>
+                        </>
+                      )}
+                    </button>
+
+                    <div className="space-y-1.5">
+                      <button
+                        type="button"
+                        disabled={approvedPlayers.length === 0}
+                        onClick={onStartExportA3}
+                        className={`w-full min-h-[46px] px-4 py-2.5 rounded-xl text-sm font-semibold transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap disabled:opacity-45 ${
+                          allApprovedComplete
+                            ? 'bg-gold text-gold-ink hover:bg-gold-hover ring-2 ring-gold-bright/50 ring-offset-2 ring-offset-surface'
+                            : 'bg-surface-muted border border-line-strong text-ink hover:border-gold/60'
+                        }`}
+                      >
+                        <Printer
+                          className={`w-4 h-4 shrink-0 ${
+                            allApprovedComplete ? '' : 'text-gold-bright'
+                          }`}
+                          aria-hidden="true"
+                        />
+                        <span>Finish Board &amp; Export A3</span>
+                      </button>
+                      <p
+                        className={`text-xs font-tabular leading-snug ${
+                          allApprovedComplete ? 'text-gold-bright' : 'text-ink-subtle'
+                        }`}
+                      >
+                        {approvedPlayers.length === 0
+                          ? 'Approve at least one player to prepare the printable A3 sheet.'
+                          : allApprovedComplete
+                            ? `All ${approvedPlayers.length} approved ${
+                                approvedPlayers.length === 1 ? 'player has' : 'players have'
+                              } all 6 predictions filled — ready to print.`
+                            : `${completedCount}/${approvedPlayers.length} approved players have all 6 predictions filled · Export anytime.`}
+                      </p>
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Lock Predictions toggle */}
               <div className="pt-5 border-t border-line flex items-start justify-between gap-4">
@@ -484,12 +583,20 @@ export function CoordinatorDrawer({
                                   size="sm"
                                 />
                                 <div className="min-w-0">
-                                  <p className="text-sm font-semibold text-ink truncate">
-                                    {player.name}
-                                    {isSelf && (
-                                      <span className="font-normal text-gold-bright"> (You)</span>
+                                  <div className="flex items-center gap-1.5 min-w-0">
+                                    <p className="text-sm font-semibold text-ink truncate">
+                                      {player.name}
+                                      {isSelf && (
+                                        <span className="font-normal text-gold-bright"> (You)</span>
+                                      )}
+                                    </p>
+                                    {player.boardLocked && (
+                                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-gold-soft border border-gold/55 text-[10px] font-semibold text-gold-bright leading-none whitespace-nowrap shrink-0">
+                                        <Lock className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                                        <span>Locked</span>
+                                      </span>
                                     )}
-                                  </p>
+                                  </div>
                                   {player.email && (
                                     <p className="text-xs text-ink-subtle truncate">
                                       {player.email}
@@ -512,6 +619,18 @@ export function CoordinatorDrawer({
                                   )}
                                   <span>Approve</span>
                                 </button>
+                                {player.boardLocked && (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => void handleUnlockBoard(player)}
+                                    aria-label={`Unlock ${player.name}'s board`}
+                                    className="min-h-[38px] px-2.5 py-1.5 rounded-xl bg-surface-muted border border-gold/50 text-gold-bright text-xs font-medium hover:bg-gold-soft hover:border-gold disabled:opacity-60 transition-colors inline-flex items-center gap-1 whitespace-nowrap"
+                                  >
+                                    <LockOpen className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                    <span>Unlock</span>
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   disabled={isBusy}
@@ -563,7 +682,7 @@ export function CoordinatorDrawer({
                           {isEditing ? (
                             renderInlineEditor(player)
                           ) : (
-                            <div className="flex items-center justify-between gap-3">
+                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                               <div className="flex items-center gap-3 min-w-0">
                                 <PlayerAvatar
                                   name={player.name}
@@ -571,20 +690,50 @@ export function CoordinatorDrawer({
                                   size="sm"
                                 />
                                 <div className="min-w-0">
-                                  <p className="text-sm font-semibold text-ink truncate">
-                                    {player.name}
-                                    {isSelf && !isCoord && (
-                                      <span className="font-normal text-gold-bright"> (You)</span>
+                                  <div className="flex items-center gap-1.5 min-w-0">
+                                    <p className="text-sm font-semibold text-ink truncate">
+                                      {player.name}
+                                      {isSelf && !isCoord && (
+                                        <span className="font-normal text-gold-bright"> (You)</span>
+                                      )}
+                                    </p>
+                                    {player.boardLocked && (
+                                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-gold-soft border border-gold/55 text-[10px] font-semibold text-gold-bright leading-none whitespace-nowrap shrink-0">
+                                        <Lock className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                                        <span>Locked</span>
+                                      </span>
                                     )}
-                                  </p>
+                                  </div>
                                   <p className="text-xs text-ink-subtle truncate font-tabular">
                                     {player.email ? `${player.email} · ` : ''}
-                                    {score}/6
+                                    {!room.locked && !player.boardLocked && score === 0
+                                      ? `${countWritten(player.guesses)}/6 filled`
+                                      : `${score}/6 hit`}
                                   </p>
                                 </div>
                               </div>
 
-                              <div className="flex items-center gap-1.5 shrink-0">
+                              <div className="flex flex-wrap items-center sm:justify-end gap-1.5 shrink-0 pl-12 sm:pl-0">
+                                {player.boardLocked && !confirming && (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => void handleUnlockBoard(player)}
+                                    aria-label={`Unlock ${player.name}'s board`}
+                                    title="Allow this player to edit their predictions again"
+                                    className="min-h-[36px] px-2.5 py-1.5 rounded-lg bg-surface-muted border border-gold/50 text-gold-bright text-xs font-medium hover:bg-gold-soft hover:border-gold disabled:opacity-60 transition-colors inline-flex items-center gap-1 whitespace-nowrap"
+                                  >
+                                    {isBusy ? (
+                                      <Loader2
+                                        className="w-3 h-3 animate-spin shrink-0"
+                                        aria-hidden="true"
+                                      />
+                                    ) : (
+                                      <LockOpen className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                    )}
+                                    <span>Unlock</span>
+                                  </button>
+                                )}
                                 {!currentPlayerId && (isCoord || isSelf) && (
                                   <button
                                     type="button"

@@ -157,6 +157,43 @@ export function buildMailtoUrl(params: {
   return `mailto:${encodeURIComponent(params.email.trim())}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
 }
 
+export function buildA3PdfFilename(groupName: string, roomCode: string): string {
+  const safe = groupName
+    .trim()
+    .replace(/[^a-zA-Z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+  return `2027-Bingo-${safe || roomCode}-A3.pdf`;
+}
+
+export function buildA3ExportMailtoUrl(params: {
+  email: string;
+  groupName: string;
+  roomCode: string;
+  playerCount: number;
+  pageCount: number;
+  filename: string;
+  groupUrl: string;
+}): string {
+  const subject = `2027 Bingo A3 Printable Sheet – ${params.groupName}`;
+  const playerLabel = params.playerCount === 1 ? '1 approved player' : `${params.playerCount} approved players`;
+  const sheetLabel = params.pageCount === 1 ? '1 A3 landscape sheet' : `${params.pageCount} A3 landscape sheets`;
+  const body = [
+    `Hi! Here is our finished 2027 Bingo printable board.`,
+    '',
+    `Group: ${params.groupName}`,
+    `Room Code: ${params.roomCode}`,
+    `Players: ${playerLabel} (${sheetLabel})`,
+    '',
+    `Reminder: Please attach the downloaded PDF (${params.filename}) to this email before sending or printing.`,
+    '',
+    'Open the live group board anytime:',
+    params.groupUrl,
+  ].join('\r\n');
+
+  return `mailto:${encodeURIComponent(params.email.trim())}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+}
+
 export async function copyToClipboard(text: string): Promise<boolean> {
   try {
     if (navigator.clipboard && window.isSecureContext) {
@@ -371,15 +408,60 @@ export function getInitials(name: string): string {
   return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
 }
 
-export async function processProfileImage(file: File): Promise<string> {
+export function validateProfileImageFile(file: File): string | null {
   if (!file.type.startsWith('image/')) {
-    throw new Error('Please choose an image file (JPG, PNG, or WebP).');
+    return 'Please choose an image file (JPG, PNG, or WebP).';
   }
   if (file.size > 25 * 1024 * 1024) {
-    throw new Error('That image is too large. Please pick a photo under 25 MB.');
+    return 'That image is too large. Please pick a photo under 25 MB.';
+  }
+  return null;
+}
+
+export function exportCroppedProfileCanvas(
+  img: HTMLImageElement,
+  crop: { sx: number; sy: number; sw: number; sh: number },
+  size = 256,
+): string {
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Your browser could not process that image.');
   }
 
-  const size = 128;
+  // Fill behind transparent PNGs with deep midnight navy
+  ctx.fillStyle = '#121c31';
+  ctx.fillRect(0, 0, size, size);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(img, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, size, size);
+
+  const targetMax = LIMITS.PHOTO_URL_MAX_LENGTH - 4000;
+  // Prefer JPEG for broadest compatibility; fall back to WebP if available and smaller
+  for (const quality of [0.84, 0.74, 0.64, 0.52, 0.42]) {
+    const dataUrl = canvas.toDataURL('image/jpeg', quality);
+    if (isSafePhotoUrl(dataUrl) && dataUrl.length <= targetMax) {
+      return dataUrl;
+    }
+  }
+  for (const quality of [0.8, 0.68, 0.55, 0.42]) {
+    const dataUrl = canvas.toDataURL('image/webp', quality);
+    if (isSafePhotoUrl(dataUrl) && dataUrl.length <= targetMax) {
+      return dataUrl;
+    }
+  }
+
+  throw new Error('Could not compress that photo small enough. Try a simpler image.');
+}
+
+export async function processProfileImage(file: File): Promise<string> {
+  const validationError = validateProfileImageFile(file);
+  if (validationError) {
+    throw new Error(validationError);
+  }
+
   const objectUrl = URL.createObjectURL(file);
 
   try {
@@ -397,32 +479,16 @@ export async function processProfileImage(file: File): Promise<string> {
     }
 
     const cropSize = Math.min(srcWidth, srcHeight);
-    const sx = (srcWidth - cropSize) / 2;
-    const sy = (srcHeight - cropSize) / 2;
-
-    const canvas = document.createElement('canvas');
-    canvas.width = size;
-    canvas.height = size;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) {
-      throw new Error('Your browser could not process that image.');
-    }
-
-    // Fill behind transparent PNGs with deep midnight navy
-    ctx.fillStyle = '#121c31';
-    ctx.fillRect(0, 0, size, size);
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(img, sx, sy, cropSize, cropSize, 0, 0, size, size);
-
-    for (const quality of [0.76, 0.62, 0.48, 0.35]) {
-      const dataUrl = canvas.toDataURL('image/jpeg', quality);
-      if (isSafePhotoUrl(dataUrl) && dataUrl.length <= 24000) {
-        return dataUrl;
-      }
-    }
-
-    throw new Error('Could not compress that photo small enough. Try a simpler image.');
+    return exportCroppedProfileCanvas(
+      img,
+      {
+        sx: (srcWidth - cropSize) / 2,
+        sy: (srcHeight - cropSize) / 2,
+        sw: cropSize,
+        sh: cropSize,
+      },
+      256,
+    );
   } finally {
     URL.revokeObjectURL(objectUrl);
   }

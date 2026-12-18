@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Check, ChevronDown, Copy, Crown, Users } from 'lucide-react';
+import { Check, ChevronDown, Copy, Crown, Lock, Users } from 'lucide-react';
 import type { Player, Room } from '../types/bingo';
 import {
   buildInviteUrl,
@@ -86,7 +86,7 @@ export function GroupWallView({
           </h1>
           <p className="mt-1.5 text-xs sm:text-sm text-ink-muted font-tabular">
             {ranked.length} {ranked.length === 1 ? 'approved player' : 'approved players'} ·{' '}
-            {totalBingos} {totalBingos === 1 ? 'bingo stamped' : 'bingos stamped'}
+            {totalBingos} {totalBingos === 1 ? 'bingo hit' : 'bingos hit'}
           </p>
         </div>
 
@@ -147,6 +147,7 @@ export function GroupWallView({
             const isExpanded = Boolean(expandedIds[player.id]);
             const isYou = player.id === currentPlayerId;
             const isLeader = rank === 1 && topScore > 0;
+            const isLocked = player.boardLocked || room.locked;
             const panelId = `player-board-${player.id}`;
 
             return (
@@ -180,14 +181,26 @@ export function GroupWallView({
                       size="md"
                     />
 
-                    {/* Name & written count */}
+                    {/* Name, lock status & written count */}
                     <div className="min-w-0 flex-1">
-                      <p className="text-sm sm:text-base font-semibold text-ink truncate">
-                        {player.name}
-                        {isYou && (
-                          <span className="font-normal text-gold-bright"> (You)</span>
+                      <div className="flex items-center gap-2 min-w-0">
+                        <p className="text-sm sm:text-base font-semibold text-ink truncate">
+                          {player.name}
+                          {isYou && (
+                            <span className="font-normal text-gold-bright"> (You)</span>
+                          )}
+                        </p>
+                        {isLocked ? (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-gold-soft border border-gold/55 text-[11px] font-semibold text-gold-bright leading-none whitespace-nowrap shrink-0">
+                            <Lock className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                            <span>Locked</span>
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-surface-muted border border-line-strong text-[11px] font-medium text-ink-subtle leading-none whitespace-nowrap shrink-0">
+                            Draft
+                          </span>
                         )}
-                      </p>
+                      </div>
                       <p className="text-xs text-ink-subtle font-tabular mt-0.5 truncate">
                         {written}/6 written · {isExpanded ? 'Hide board' : 'Tap to peek'}
                       </p>
@@ -215,7 +228,7 @@ export function GroupWallView({
                     </div>
 
                     <span
-                      className={`font-mono text-sm sm:text-base font-semibold font-tabular w-9 text-right ${
+                      className={`font-mono text-xs sm:text-sm font-semibold font-tabular min-w-[4.25rem] sm:min-w-[4.75rem] text-right whitespace-nowrap ${
                         score === 6 || isLeader
                           ? 'text-gold-bright'
                           : score > 0
@@ -223,7 +236,7 @@ export function GroupWallView({
                             : 'text-ink-subtle'
                       }`}
                     >
-                      {score}/6
+                      {score}/6 hit
                     </span>
 
                     <ChevronDown
