@@ -1,0 +1,1052 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { User } from 'firebase/auth';
+import { ArrowLeft } from 'lucide-react';
+import {
+  LIMITS,
+  type ActiveTab,
+  type AppRoute,
+  type Player,
+  type ProfileDraft,
+  type RecentGroup,
+  type Room,
+  type UserProfile,
+} from './types/bingo';
+import { formatFirestoreUserMessage, isFirebaseConfigured } from './lib/firebase';
+import {
+  findPlayerByUserId,
+  linkPlayerToUser,
+  resubmitRejectedApplication,
+  restoreCoordinatorPlayer,
+  subscribePlayer,
+  subscribePlayersByStatus,
+  subscribeRoom,
+  updatePlayerProfile,
+} from './lib/bingoService';
+import {
+  isBootstrappedAdmin,
+  saveRemoteUserProfile,
+  signInWithGoogle,
+  signOutUser,
+  subscribeAuthState,
+  subscribeUserProfile,
+} from './lib/profileService';
+import {
+  buildRelativeUrl,
+  clearLocalUserProfile,
+  clearRecentGroupPlayer,
+  EMPTY_USER_PROFILE,
+  findRecentGroup,
+  isCoordinatorPlayer,
+  loadLocalUserProfile,
+  loadRecentGroups,
+  readCoordinatorUnlocked,
+  readRouteFromLocation,
+  removeRecentGroup,
+  saveLocalUserProfile,
+  updateRecentGroupPlayerName,
+  upsertRecentGroup,
+  writeCoordinatorUnlocked,
+} from './lib/utils';
+import { BoardView, type BoardWelcomeMode } from './components/BoardView';
+import { CoordinatorDrawer } from './components/CoordinatorDrawer';
+import { FestiveBackdrop } from './components/FestiveBackdrop';
+import { FirebaseSetupNotice } from './components/FirebaseSetupNotice';
+import { GroupWallView } from './components/GroupWallView';
+import { Header } from './components/Header';
+import { HomeView, type HomeMode } from './components/HomeView';
+import { JoinView } from './components/JoinView';
+import { ProfileSettingsModal } from './components/ProfileSettingsModal';
+
+function hasMalformedRoomParam(): boolean {
+  if (typeof window === 'undefined') return false;
+  const raw = new URLSearchParams(window.location.search).get('room');
+  if (!raw) return false;
+  return !LIMITS.ROOM_CODE_PATTERN.test(raw.trim().toUpperCase());
+}
+
+export default function App() {
+  if (!isFirebaseConfigured) {
+    return <FirebaseSetupNotice />;
+  }
+
+  return <BingoApp />;
+}
+
+function BingoApp() {
+  const [route, setRoute] = useState<AppRoute>(() => readRouteFromLocation());
+  const [malformedRoom, setMalformedRoom] = useState<boolean>(() => hasMalformedRoomParam());
+  const [homeMode, setHomeMode] = useState<HomeMode>('landing');
+  const [activeTab, setActiveTab] = useState<ActiveTab>('board');
+  const [welcomeState, setWelcomeState] = useState<{
+    playerId: string;
+    mode: Exclude<BoardWelcomeMode, 'none'>;
+  } | null>(null);
+  const [restoredNotice, setRestoredNotice] = useState<string | null>(null);
+  const [recentGroups, setRecentGroups] = useState<RecentGroup[]>(() => loadRecentGroups());
+
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [userProfile, setUserProfile] = useState<UserProfile>(() => loadLocalUserProfile());
+  const [remoteProfileExists, setRemoteProfileExists] = useState<boolean | undefined>(undefined);
+  const [profileModalOpen, setProfileModalOpen] = useState(false);
+
+  const [room, setRoom] = useState<Room | null>(null);
+  const [roomLoading, setRoomLoading] = useState<boolean>(false);
+  const [roomError, setRoomError] = useState<string | null>(null);
+  const [checkedMembershipKey, setCheckedMembershipKey] = useState<string | null>(null);
+
+  const [player, setPlayer] = useState<Player | null>(null);
+  const [playerLoading, setPlayerLoading] = useState<boolean>(false);
+  const [playerError, setPlayerError] = useState<string | null>(null);
+
+  const [approvedPlayers, setApprovedPlayers] = useState<Player[]>([]);
+  const [approvedLoading, setApprovedLoading] = useState<boolean>(false);
+  const [pendingPlayers, setPendingPlayers] = useState<Player[]>([]);
+  const [rejectedPlayers, setRejectedPlayers] = useState<Player[]>([]);
+
+  const [coordinatorOpen, setCoordinatorOpen] = useState(false);
+  const [coordinatorUnlocked, setCoordinatorUnlocked] = useState<boolean>(() =>
+    readCoordinatorUnlocked(readRouteFromLocation().roomCode),
+  );
+
+  const bootstrappedProfileUidRef = useRef<string | null>(null);
+  const linkedPlayerIdsRef = useRef<Set<string>>(new Set());
+  const restoringIdsRef = useRef<Set<string>>(new Set());
+
+  const navigate = useCallback((roomCode: string | null, playerId?: string | null) => {
+    const nextUrl = buildRelativeUrl(roomCode, playerId ?? null);
+    window.history.pushState({}, '', nextUrl);
+    setRoute({ roomCode, playerId: playerId ?? null });
+    setMalformedRoom(false);
+    setRoomError(null);
+    setPlayerError(null);
+    setRestoredNotice(null);
+    if (!playerId) {
+      setWelcomeState(null);
+    }
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+  }, []);
+
+  const goHome = useCallback(() => {
+    setCoordinatorOpen(false);
+    setProfileModalOpen(false);
+    setActiveTab('board');
+    setHomeMode('landing');
+    setWelcomeState(null);
+    setRestoredNotice(null);
+    setRecentGroups(loadRecentGroups());
+    navigate(null);
+  }, [navigate]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const next = readRouteFromLocation();
+      setRoute(next);
+      setMalformedRoom(hasMalformedRoomParam());
+      setWelcomeState(null);
+      setRestoredNotice(null);
+      setCoordinatorOpen(false);
+      setProfileModalOpen(false);
+      if (!next.roomCode) {
+        setHomeMode('landing');
+        setRecentGroups(loadRecentGroups());
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  // Subscribe to Firebase Auth state (optional Google Sign-In)
+  useEffect(() => {
+    return subscribeAuthState((user) => {
+      setAuthUser(user);
+      setAuthReady(true);
+    });
+  }, []);
+
+  // Sync unified user_profiles/{uid} when signed in
+  const authUid = authUser?.uid ?? null;
+  const authEmail = authUser?.email ?? null;
+  const authEmailVerified = Boolean(authUser?.emailVerified);
+  const authDisplayName = authUser?.displayName ?? '';
+
+  useEffect(() => {
+    if (!authUid) {
+      setRemoteProfileExists(undefined);
+      bootstrappedProfileUidRef.current = null;
+      return;
+    }
+
+    const unsubscribe = subscribeUserProfile(
+      authUid,
+      (remote) => {
+        if (remote) {
+          setRemoteProfileExists(true);
+          const cached = saveLocalUserProfile(remote);
+          setUserProfile(cached);
+          return;
+        }
+
+        setRemoteProfileExists(false);
+        if (bootstrappedProfileUidRef.current === authUid) return;
+        bootstrappedProfileUidRef.current = authUid;
+
+        const local = loadLocalUserProfile();
+        const mergedName = local.name.trim() || authDisplayName.trim();
+        const mergedEmail = local.email.trim() || (authEmail ?? '').trim().toLowerCase();
+        const merged = saveLocalUserProfile({
+          userId: authUid,
+          name: mergedName,
+          email: mergedEmail,
+          photoUrl: local.photoUrl,
+        });
+        setUserProfile(merged);
+
+        if (mergedName && authEmailVerified) {
+          void saveRemoteUserProfile(
+            authUid,
+            { name: mergedName, email: mergedEmail, photoUrl: local.photoUrl },
+            false,
+          )
+            .then(() => setRemoteProfileExists(true))
+            .catch((err) => {
+              console.error('Failed to bootstrap remote user profile:', err);
+            });
+        }
+      },
+      (err) => {
+        console.error('Failed to subscribe to user profile:', err);
+      },
+    );
+
+    return unsubscribe;
+  }, [authUid, authEmail, authEmailVerified, authDisplayName]);
+
+  const roomCode = route.roomCode;
+  const playerId = route.playerId;
+  const activeRoom = room && room.code === roomCode ? room : null;
+  const activeRoomName = activeRoom?.name ?? null;
+  const activeRoomCreatorUid = activeRoom?.creatorUserId ?? null;
+  const activePlayer = player && player.id === playerId ? player : null;
+
+  useEffect(() => {
+    setCoordinatorUnlocked(readCoordinatorUnlocked(roomCode));
+  }, [roomCode]);
+
+  // Automatically unlock Coordinator when signed in as the room's creator
+  useEffect(() => {
+    if (!roomCode || !authUid || !activeRoomCreatorUid) return;
+    if (activeRoomCreatorUid === authUid) {
+      writeCoordinatorUnlocked(roomCode, true);
+      setCoordinatorUnlocked(true);
+    }
+  }, [roomCode, authUid, activeRoomCreatorUid]);
+
+  // Auto-open saved board on /?room=CODE from localStorage or authenticated userId lookup
+  const membershipLookupKey =
+    roomCode && !playerId && authReady && authUid && activeRoomName
+      ? `${roomCode}:${authUid}`
+      : null;
+
+  useEffect(() => {
+    if (!roomCode || playerId) return;
+
+    const saved = findRecentGroup(roomCode);
+    if (saved?.playerId) {
+      const nextUrl = buildRelativeUrl(roomCode, saved.playerId);
+      window.history.replaceState({}, '', nextUrl);
+      setRoute({ roomCode, playerId: saved.playerId });
+      return;
+    }
+
+    if (!membershipLookupKey || !authUid) return;
+
+    let cancelled = false;
+    void findPlayerByUserId(roomCode, authUid)
+      .then((match) => {
+        if (cancelled) return;
+        if (match) {
+          const nextUrl = buildRelativeUrl(roomCode, match.id);
+          window.history.replaceState({}, '', nextUrl);
+          setRoute({ roomCode, playerId: match.id });
+        }
+      })
+      .catch((err) => {
+        console.error('Failed to look up existing membership:', err);
+      })
+      .finally(() => {
+        if (!cancelled) setCheckedMembershipKey(membershipLookupKey);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [roomCode, playerId, authUid, membershipLookupKey]);
+
+  // Subscribe to the active room document
+  useEffect(() => {
+    if (!roomCode) {
+      setRoom(null);
+      setRoomLoading(false);
+      setRoomError(null);
+      return;
+    }
+    setRoomLoading(true);
+    setRoomError(null);
+    const unsubscribe = subscribeRoom(
+      roomCode,
+      (nextRoom) => {
+        setRoom(nextRoom);
+        setRoomLoading(false);
+        if (nextRoom) {
+          setRecentGroups(
+            upsertRecentGroup({ roomCode: nextRoom.code, roomName: nextRoom.name }),
+          );
+        } else {
+          setRecentGroups(removeRecentGroup(roomCode));
+        }
+      },
+      (err) => {
+        setRoomError(formatFirestoreUserMessage(err));
+        setRoomLoading(false);
+      },
+    );
+    return unsubscribe;
+  }, [roomCode]);
+
+  // Subscribe to the active player document when returning with ?room=CODE&player=ID
+  useEffect(() => {
+    if (!roomCode || !playerId || !activeRoomName) {
+      setPlayer(null);
+      setPlayerLoading(false);
+      setPlayerError(null);
+      return;
+    }
+    setPlayerLoading(true);
+    setPlayerError(null);
+    const unsubscribe = subscribePlayer(
+      roomCode,
+      playerId,
+      (nextPlayer) => {
+        setPlayer(nextPlayer);
+        setPlayerLoading(false);
+        if (nextPlayer) {
+          const isCoord = isCoordinatorPlayer(nextPlayer);
+          setRecentGroups(
+            upsertRecentGroup({
+              roomCode,
+              roomName: activeRoomName,
+              playerId: nextPlayer.id,
+              playerName: nextPlayer.name,
+              isCoordinator: isCoord ? true : readCoordinatorUnlocked(roomCode),
+            }),
+          );
+
+          // Seed local unified profile if the user doesn't have one saved yet
+          const local = loadLocalUserProfile();
+          if (!local.name.trim() && nextPlayer.name.trim()) {
+            const seeded = saveLocalUserProfile({
+              userId: local.userId,
+              name: nextPlayer.name,
+              email: local.email || nextPlayer.email,
+              photoUrl: local.photoUrl ?? nextPlayer.photoUrl,
+            });
+            setUserProfile(seeded);
+          }
+        } else {
+          setRecentGroups(clearRecentGroupPlayer(roomCode, playerId));
+        }
+      },
+      (err) => {
+        setPlayerError(formatFirestoreUserMessage(err));
+        setPlayerLoading(false);
+      },
+    );
+    return unsubscribe;
+  }, [roomCode, playerId, activeRoomName]);
+
+  // Link signed-in authUid to an unowned legacy player record currently saved on this device
+  const activePlayerId = activePlayer?.id ?? null;
+  const activePlayerUid = activePlayer?.userId ?? null;
+  useEffect(() => {
+    if (!roomCode || !activePlayerId || activePlayerUid || !authUid) return;
+    if (linkedPlayerIdsRef.current.has(activePlayerId)) return;
+    const saved = findRecentGroup(roomCode);
+    if (saved?.playerId !== activePlayerId) return;
+    linkedPlayerIdsRef.current.add(activePlayerId);
+    void linkPlayerToUser(roomCode, activePlayerId, authUid).catch((err) => {
+      console.error('Failed to link player record to user:', err);
+    });
+  }, [roomCode, activePlayerId, activePlayerUid, authUid]);
+
+  // Subscribe to approved players whenever viewing a room as a player or coordinator
+  const shouldLoadApproved = Boolean(
+    roomCode && activeRoomName && (playerId || coordinatorUnlocked),
+  );
+  useEffect(() => {
+    if (!shouldLoadApproved || !roomCode) {
+      setApprovedPlayers([]);
+      setApprovedLoading(false);
+      return;
+    }
+    setApprovedLoading(true);
+    const unsubscribe = subscribePlayersByStatus(
+      roomCode,
+      'approved',
+      (players) => {
+        setApprovedPlayers(players);
+        setApprovedLoading(false);
+      },
+      (err) => {
+        console.error('Failed to load approved players:', err);
+        setApprovedLoading(false);
+      },
+    );
+    return unsubscribe;
+  }, [shouldLoadApproved, roomCode]);
+
+  // Subscribe to pending and rejected players only when coordinator has unlocked this room
+  useEffect(() => {
+    if (!roomCode || !activeRoomName || !coordinatorUnlocked) {
+      setPendingPlayers([]);
+      setRejectedPlayers([]);
+      return;
+    }
+    const unsubPending = subscribePlayersByStatus(
+      roomCode,
+      'pending',
+      setPendingPlayers,
+      (err) => {
+        console.error('Failed to load pending requests:', err);
+      },
+    );
+    const unsubRejected = subscribePlayersByStatus(
+      roomCode,
+      'rejected',
+      setRejectedPlayers,
+      (err) => {
+        console.error('Failed to load rejected applications:', err);
+      },
+    );
+    return () => {
+      unsubPending();
+      unsubRejected();
+    };
+  }, [roomCode, activeRoomName, coordinatorUnlocked]);
+
+  const canPromoteCoordinator =
+    isBootstrappedAdmin(authUser) ||
+    Boolean(authUid && activeRoomCreatorUid && activeRoomCreatorUid === authUid);
+
+  const matchingUserEmails = [authEmail, userProfile.email]
+    .filter((value): value is string => Boolean(value && value.trim()))
+    .map((value) => value.trim().toLowerCase());
+
+  // Automatically restore the current coordinator's own rejected board so they aren't locked out
+  const activePlayerStatus = activePlayer?.status ?? null;
+  const activePlayerIsCoord = activePlayer ? isCoordinatorPlayer(activePlayer) : false;
+  const activePlayerEmail = activePlayer?.email ?? '';
+
+  useEffect(() => {
+    if (!roomCode || !activePlayerId || activePlayerStatus !== 'rejected') return;
+    if (restoringIdsRef.current.has(activePlayerId)) return;
+
+    const emailMatches =
+      activePlayerEmail.trim().length > 0 &&
+      matchingUserEmails.includes(activePlayerEmail.trim().toLowerCase());
+    const uidMatches = Boolean(authUid && activePlayerUid && activePlayerUid === authUid);
+    const isOwnCoordinator =
+      activePlayerIsCoord || (coordinatorUnlocked && (uidMatches || emailMatches));
+
+    if (!isOwnCoordinator) return;
+
+    restoringIdsRef.current.add(activePlayerId);
+    const shouldPromote = canPromoteCoordinator || activePlayerIsCoord;
+    void restoreCoordinatorPlayer(roomCode, activePlayerId, shouldPromote)
+      .then(() => {
+        setRestoredNotice('Your coordinator membership was restored automatically — welcome back!');
+      })
+      .catch((err) => {
+        restoringIdsRef.current.delete(activePlayerId);
+        console.error('Failed to auto-restore coordinator membership:', err);
+      });
+  }, [
+    roomCode,
+    activePlayerId,
+    activePlayerStatus,
+    activePlayerIsCoord,
+    activePlayerUid,
+    activePlayerEmail,
+    coordinatorUnlocked,
+    authUid,
+    canPromoteCoordinator,
+    matchingUserEmails.join('|'),
+  ]);
+
+  // If unlocked on /?room=CODE without a playerId and a rejected record belongs to the coordinator, restore & open it
+  useEffect(() => {
+    if (!roomCode || playerId || !coordinatorUnlocked || rejectedPlayers.length === 0) return;
+    const match = rejectedPlayers.find((candidate) => {
+      if (isCoordinatorPlayer(candidate)) return true;
+      if (authUid && candidate.userId && candidate.userId === authUid) return true;
+      if (
+        candidate.email.trim().length > 0 &&
+        matchingUserEmails.includes(candidate.email.trim().toLowerCase())
+      ) {
+        return true;
+      }
+      return false;
+    });
+    if (!match || restoringIdsRef.current.has(match.id)) return;
+
+    restoringIdsRef.current.add(match.id);
+    const shouldPromote = canPromoteCoordinator || isCoordinatorPlayer(match);
+    void restoreCoordinatorPlayer(roomCode, match.id, shouldPromote)
+      .then(() => {
+        setRestoredNotice('Your coordinator membership was restored automatically — welcome back!');
+        const nextUrl = buildRelativeUrl(roomCode, match.id);
+        window.history.replaceState({}, '', nextUrl);
+        setRoute({ roomCode, playerId: match.id });
+      })
+      .catch((err) => {
+        restoringIdsRef.current.delete(match.id);
+        console.error('Failed to recover rejected coordinator board:', err);
+      });
+  }, [
+    roomCode,
+    playerId,
+    coordinatorUnlocked,
+    rejectedPlayers,
+    authUid,
+    canPromoteCoordinator,
+    matchingUserEmails.join('|'),
+  ]);
+
+  const handleSaveProfile = useCallback(
+    async (draft: ProfileDraft): Promise<{ updatedGroups: number }> => {
+      const savedLocal = saveLocalUserProfile({
+        userId: authUid,
+        name: draft.name,
+        email: draft.email,
+        photoUrl: draft.photoUrl,
+      });
+      setUserProfile(savedLocal);
+
+      if (authUid && authEmailVerified) {
+        const savedRemote = await saveRemoteUserProfile(authUid, draft, remoteProfileExists);
+        setRemoteProfileExists(true);
+        setUserProfile(saveLocalUserProfile(savedRemote));
+      }
+
+      const targets = new Map<string, { roomCode: string; playerId: string }>();
+      for (const group of loadRecentGroups()) {
+        if (!group.playerId) continue;
+        if (
+          activeRoom &&
+          activePlayer &&
+          group.roomCode === activeRoom.code &&
+          group.playerId === activePlayer.id &&
+          authUid &&
+          activePlayer.userId &&
+          activePlayer.userId !== authUid
+        ) {
+          continue;
+        }
+        targets.set(`${group.roomCode}:${group.playerId}`, {
+          roomCode: group.roomCode,
+          playerId: group.playerId,
+        });
+      }
+
+      if (
+        activeRoom &&
+        activePlayer &&
+        !(authUid && activePlayer.userId && activePlayer.userId !== authUid)
+      ) {
+        targets.set(`${activeRoom.code}:${activePlayer.id}`, {
+          roomCode: activeRoom.code,
+          playerId: activePlayer.id,
+        });
+      }
+
+      const list = Array.from(targets.values());
+      if (list.length === 0) {
+        return { updatedGroups: 0 };
+      }
+
+      const results = await Promise.allSettled(
+        list.map((target) => updatePlayerProfile(target.roomCode, target.playerId, draft)),
+      );
+      const updatedIds: string[] = [];
+      results.forEach((result, idx) => {
+        if (result.status === 'fulfilled') {
+          updatedIds.push(list[idx].playerId);
+        }
+      });
+
+      if (updatedIds.length > 0) {
+        setRecentGroups(updateRecentGroupPlayerName(savedLocal.name, updatedIds));
+      }
+
+      return { updatedGroups: updatedIds.length };
+    },
+    [authUid, authEmailVerified, remoteProfileExists, activeRoom, activePlayer],
+  );
+
+  const handlePhotoSynced = useCallback(
+    (nextPhotoUrl: string | null) => {
+      if (
+        activePlayer &&
+        authUid &&
+        activePlayer.userId &&
+        activePlayer.userId !== authUid
+      ) {
+        return;
+      }
+      const next = saveLocalUserProfile({
+        userId: authUid,
+        name: userProfile.name || activePlayer?.name || '',
+        email: userProfile.email || activePlayer?.email || '',
+        photoUrl: nextPhotoUrl,
+      });
+      setUserProfile(next);
+      if (authUid && authEmailVerified && next.name.trim()) {
+        void saveRemoteUserProfile(
+          authUid,
+          { name: next.name, email: next.email, photoUrl: next.photoUrl },
+          remoteProfileExists,
+        )
+          .then(() => setRemoteProfileExists(true))
+          .catch(() => {});
+      }
+    },
+    [activePlayer, authUid, authEmailVerified, userProfile, remoteProfileExists],
+  );
+
+  const handleSignIn = useCallback(async () => {
+    await signInWithGoogle();
+  }, []);
+
+  const handleSignOut = useCallback(async () => {
+    await signOutUser();
+    clearLocalUserProfile();
+    setUserProfile(EMPTY_USER_PROFILE);
+    setRemoteProfileExists(undefined);
+    bootstrappedProfileUidRef.current = null;
+  }, []);
+
+  const handleRoomCreated = ({
+    room: createdRoom,
+    player: createdPlayer,
+  }: {
+    room: Room;
+    player: Player;
+  }) => {
+    writeCoordinatorUnlocked(createdRoom.code, true);
+    setCoordinatorUnlocked(true);
+    setRoom(createdRoom);
+    setPlayer(createdPlayer);
+    setHomeMode('landing');
+    setActiveTab('board');
+    setRestoredNotice(null);
+    setWelcomeState({ playerId: createdPlayer.id, mode: 'created' });
+    setRecentGroups(
+      upsertRecentGroup({
+        roomCode: createdRoom.code,
+        roomName: createdRoom.name,
+        playerId: createdPlayer.id,
+        playerName: createdPlayer.name,
+        isCoordinator: true,
+      }),
+    );
+    const nextUrl = buildRelativeUrl(createdRoom.code, createdPlayer.id);
+    window.history.pushState({}, '', nextUrl);
+    setRoute({ roomCode: createdRoom.code, playerId: createdPlayer.id });
+    setMalformedRoom(false);
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+  };
+
+  const handleJoined = ({
+    player: joinedPlayer,
+    alreadyExisted,
+  }: {
+    player: Player;
+    alreadyExisted: boolean;
+  }) => {
+    if (!activeRoom) return;
+    setPlayer(joinedPlayer);
+    setWelcomeState(alreadyExisted ? null : { playerId: joinedPlayer.id, mode: 'joined' });
+    setActiveTab('board');
+    setRecentGroups(
+      upsertRecentGroup({
+        roomCode: activeRoom.code,
+        roomName: activeRoom.name,
+        playerId: joinedPlayer.id,
+        playerName: joinedPlayer.name,
+        isCoordinator: isCoordinatorPlayer(joinedPlayer)
+          ? true
+          : readCoordinatorUnlocked(activeRoom.code),
+      }),
+    );
+    const nextUrl = buildRelativeUrl(activeRoom.code, joinedPlayer.id);
+    window.history.pushState({}, '', nextUrl);
+    setRoute({ roomCode: activeRoom.code, playerId: joinedPlayer.id });
+    setMalformedRoom(false);
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+  };
+
+  const handleWithdrawn = () => {
+    if (!activeRoom || !playerId) {
+      goHome();
+      return;
+    }
+    setRecentGroups(clearRecentGroupPlayer(activeRoom.code, playerId));
+    setPlayer(null);
+    setWelcomeState(null);
+    setRestoredNotice(null);
+    navigate(activeRoom.code, null);
+  };
+
+  const handleRestoreCoordinator = async () => {
+    if (!activeRoom || !activePlayer) return;
+    const shouldPromote = canPromoteCoordinator || isCoordinatorPlayer(activePlayer);
+    await restoreCoordinatorPlayer(activeRoom.code, activePlayer.id, shouldPromote);
+    setRestoredNotice('Your coordinator membership is active again.');
+  };
+
+  const handleUpdateProfileAndReapply = async (draft: ProfileDraft) => {
+    if (!activeRoom || !activePlayer) return;
+    const savedLocal = saveLocalUserProfile({
+      userId: authUid,
+      name: draft.name,
+      email: draft.email,
+      photoUrl: draft.photoUrl,
+    });
+    setUserProfile(savedLocal);
+    if (authUid && authEmailVerified) {
+      await saveRemoteUserProfile(authUid, draft, remoteProfileExists);
+      setRemoteProfileExists(true);
+    }
+    await resubmitRejectedApplication(activeRoom.code, activePlayer.id, draft);
+    setRecentGroups(updateRecentGroupPlayerName(savedLocal.name, [activePlayer.id]));
+  };
+
+  const handleHomeModeChange = (nextMode: HomeMode) => {
+    if (nextMode === 'landing') {
+      goHome();
+      return;
+    }
+    setHomeMode(nextMode);
+  };
+
+  const openRoomWithSavedPlayer = (code: string, fallbackPlayerId: string | null = null) => {
+    const saved = findRecentGroup(code);
+    const targetPlayerId = saved?.playerId ?? fallbackPlayerId;
+    setActiveTab('board');
+    setHomeMode('landing');
+    navigate(code, targetPlayerId);
+  };
+
+  const handleOpenRecentGroup = (group: RecentGroup) => {
+    openRoomWithSavedPlayer(group.roomCode, group.playerId);
+  };
+
+  const handleRemoveRecentGroup = (code: string) => {
+    setRecentGroups(removeRecentGroup(code));
+  };
+
+  const handleUnlockCoordinator = () => {
+    if (!roomCode) return;
+    writeCoordinatorUnlocked(roomCode, true);
+    setCoordinatorUnlocked(true);
+    if (activeRoom) {
+      setRecentGroups(
+        upsertRecentGroup({
+          roomCode: activeRoom.code,
+          roomName: activeRoom.name,
+          isCoordinator: true,
+        }),
+      );
+    }
+  };
+
+  const handleLockCoordinator = () => {
+    if (!roomCode) return;
+    writeCoordinatorUnlocked(roomCode, false);
+    setCoordinatorUnlocked(false);
+  };
+
+  const isCheckingMembership = Boolean(
+    roomCode &&
+      !playerId &&
+      (Boolean(findRecentGroup(roomCode)?.playerId) ||
+        !authReady ||
+        (membershipLookupKey !== null && checkedMembershipKey !== membershipLookupKey)),
+  );
+  const isLandingScreen = !roomCode && !malformedRoom && homeMode === 'landing';
+  const showHeader = !isLandingScreen;
+  const showPlayerTabs = Boolean(
+    activeRoom && activePlayer && activePlayer.status !== 'rejected',
+  );
+  const showCoordinatorButton = Boolean(activeRoom);
+
+  const boardWelcomeMode: BoardWelcomeMode =
+    activePlayer && welcomeState && welcomeState.playerId === activePlayer.id
+      ? welcomeState.mode
+      : 'none';
+
+  return (
+    <div className="relative min-h-screen text-ink flex flex-col">
+      <FestiveBackdrop showTopCorners belowHeader={showHeader} />
+
+      <div className="relative z-10 min-h-screen flex flex-col">
+        {showHeader && (
+          <Header
+            onGoHome={goHome}
+            showTabs={showPlayerTabs}
+            activeTab={activeTab}
+            onSelectTab={(tab) => {
+              setCoordinatorOpen(false);
+              setProfileModalOpen(false);
+              setActiveTab(tab);
+            }}
+            showCoordinator={showCoordinatorButton}
+            coordinatorUnlocked={coordinatorUnlocked}
+            pendingCount={pendingPlayers.length}
+            onOpenCoordinator={() => {
+              setProfileModalOpen(false);
+              setCoordinatorOpen((open) => !open);
+            }}
+            userProfile={userProfile}
+            onOpenProfile={() => {
+              setCoordinatorOpen(false);
+              setProfileModalOpen((open) => !open);
+            }}
+          />
+        )}
+
+        <div className="flex-1">
+          {malformedRoom ? (
+            <NotFoundCard
+              title="That room link isn't valid"
+              description="Room codes use letters and numbers like XMAS26. Double-check the invite link from your coordinator."
+              primaryLabel="Back to Home"
+              onPrimary={goHome}
+            />
+          ) : !roomCode ? (
+            <HomeView
+              mode={homeMode}
+              onModeChange={handleHomeModeChange}
+              onRoomCreated={handleRoomCreated}
+              onJoinCodeResolved={(code) => openRoomWithSavedPlayer(code)}
+              recentGroups={recentGroups}
+              onOpenRecentGroup={handleOpenRecentGroup}
+              onRemoveRecentGroup={handleRemoveRecentGroup}
+              userProfile={userProfile}
+              authUserId={authUid}
+              onOpenProfile={() => setProfileModalOpen(true)}
+              onSaveProfile={handleSaveProfile}
+            />
+          ) : roomLoading && !activeRoom ? (
+            <LoadingState label="Opening group..." />
+          ) : roomError ? (
+            <NotFoundCard
+              title="Could not load group"
+              description={roomError}
+              primaryLabel="Back to Home"
+              onPrimary={goHome}
+            />
+          ) : !activeRoom ? (
+            <NotFoundCard
+              title={`Group ${roomCode} not found`}
+              description="We couldn't find a 2027 Bingo group with that code. Check the spelling or ask your coordinator for a fresh link."
+              primaryLabel="Back to Home"
+              onPrimary={goHome}
+            />
+          ) : !playerId && isCheckingMembership ? (
+            <LoadingState label="Checking your membership..." />
+          ) : !playerId ? (
+            <JoinView
+              room={activeRoom}
+              userProfile={userProfile}
+              authUserId={authUid}
+              coordinatorUnlocked={coordinatorUnlocked}
+              onSaveProfile={handleSaveProfile}
+              onSignIn={handleSignIn}
+              onOpenCoordinator={() => setCoordinatorOpen(true)}
+              onJoined={handleJoined}
+              onGoHome={goHome}
+            />
+          ) : playerLoading && !activePlayer ? (
+            <LoadingState label="Loading your 2027 Bingo board..." />
+          ) : playerError ? (
+            <NotFoundCard
+              title="Could not load your board"
+              description={playerError}
+              primaryLabel="Back to Home"
+              onPrimary={goHome}
+            />
+          ) : !activePlayer ? (
+            <NotFoundCard
+              title="Board not found"
+              description={`This personal link isn't linked to an active player in ${activeRoom.name}. It may have been removed or withdrawn.`}
+              primaryLabel="Request to Join"
+              onPrimary={() => {
+                setRecentGroups(clearRecentGroupPlayer(activeRoom.code, playerId));
+                navigate(activeRoom.code);
+              }}
+            />
+          ) : (
+            <main className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 pt-4 pb-16 sm:pt-7 sm:pb-24">
+              {/* Clear Home / Back control for switching groups */}
+              <div className="mb-3">
+                <button
+                  type="button"
+                  onClick={goHome}
+                  className="min-h-[40px] -ml-1.5 px-1.5 inline-flex items-center gap-1.5 text-sm font-medium text-ink-muted hover:text-gold-bright transition-colors whitespace-nowrap rounded-lg focus-visible:outline-2 focus-visible:outline-gold"
+                >
+                  <ArrowLeft className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>Home</span>
+                </button>
+              </div>
+
+              {/* Mobile segmented tab switcher (non-sticky to stay under 15% sticky cap) */}
+              {showPlayerTabs && (
+                <div
+                  role="tablist"
+                  aria-label="Board views"
+                  className="md:hidden grid grid-cols-2 gap-1 p-1 mb-6 rounded-xl bg-surface/90 border border-line"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === 'board'}
+                    onClick={() => setActiveTab('board')}
+                    className={`min-h-[42px] px-3 py-2 rounded-lg text-sm font-semibold transition-colors whitespace-nowrap ${
+                      activeTab === 'board'
+                        ? 'bg-gold text-gold-ink'
+                        : 'text-ink-muted hover:text-ink'
+                    }`}
+                  >
+                    My Board
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === 'wall'}
+                    onClick={() => setActiveTab('wall')}
+                    className={`min-h-[42px] px-3 py-2 rounded-lg text-sm font-semibold transition-colors whitespace-nowrap ${
+                      activeTab === 'wall'
+                        ? 'bg-gold text-gold-ink'
+                        : 'text-ink-muted hover:text-ink'
+                    }`}
+                  >
+                    Group Wall
+                  </button>
+                </div>
+              )}
+
+              {activeTab === 'board' || activePlayer.status === 'rejected' ? (
+                <BoardView
+                  room={activeRoom}
+                  player={activePlayer}
+                  welcomeMode={boardWelcomeMode}
+                  restoredNotice={restoredNotice}
+                  coordinatorUnlocked={coordinatorUnlocked}
+                  onDismissRestored={() => setRestoredNotice(null)}
+                  onDismissWelcome={() => setWelcomeState(null)}
+                  onOpenProfile={() => setProfileModalOpen(true)}
+                  onOpenCoordinator={() => setCoordinatorOpen(true)}
+                  onPhotoSynced={handlePhotoSynced}
+                  onWithdrawn={handleWithdrawn}
+                  onRestoreCoordinator={handleRestoreCoordinator}
+                  onUpdateProfileAndReapply={handleUpdateProfileAndReapply}
+                  onGoHome={goHome}
+                />
+              ) : (
+                <GroupWallView
+                  room={activeRoom}
+                  approvedPlayers={approvedPlayers}
+                  loading={approvedLoading}
+                  currentPlayerId={activePlayer.id}
+                  currentPlayerPending={activePlayer.status === 'pending'}
+                />
+              )}
+            </main>
+          )}
+        </div>
+      </div>
+
+      <ProfileSettingsModal
+        open={profileModalOpen}
+        belowHeader={showHeader}
+        profile={userProfile}
+        authEmail={authEmail}
+        isSignedIn={Boolean(authUser)}
+        onClose={() => setProfileModalOpen(false)}
+        onSaveProfile={handleSaveProfile}
+        onSignIn={handleSignIn}
+        onSignOut={handleSignOut}
+      />
+
+      {activeRoom && (
+        <CoordinatorDrawer
+          open={coordinatorOpen}
+          room={activeRoom}
+          unlocked={coordinatorUnlocked}
+          pendingPlayers={pendingPlayers}
+          approvedPlayers={approvedPlayers}
+          rejectedPlayers={rejectedPlayers}
+          currentPlayerId={activePlayerId}
+          currentUserId={authUid}
+          currentProfileEmail={authEmail || userProfile.email}
+          canPromoteCoordinator={canPromoteCoordinator}
+          onOpenPlayerBoard={(targetId) => navigate(activeRoom.code, targetId)}
+          onClose={() => setCoordinatorOpen(false)}
+          onUnlock={handleUnlockCoordinator}
+          onLockPanel={handleLockCoordinator}
+        />
+      )}
+    </div>
+  );
+}
+
+function LoadingState({ label }: { label: string }) {
+  return (
+    <main className="max-w-5xl mx-auto px-4 sm:px-6 py-24 flex flex-col items-center justify-center text-center">
+      <div
+        aria-hidden="true"
+        className="w-7 h-7 rounded-full border-2 border-line-strong border-t-gold animate-spin mb-4"
+      />
+      <p className="text-sm text-ink-muted">{label}</p>
+    </main>
+  );
+}
+
+function NotFoundCard({
+  title,
+  description,
+  primaryLabel,
+  onPrimary,
+}: {
+  title: string;
+  description: string;
+  primaryLabel: string;
+  onPrimary: () => void;
+}) {
+  return (
+    <main className="max-w-md mx-auto px-4 sm:px-6 py-20">
+      <div className="bg-surface/95 backdrop-blur-sm border border-line rounded-3xl p-6 sm:p-8 text-center">
+        <h1 className="text-2xl font-bold text-ink headline-balance mb-2">{title}</h1>
+        <p className="text-sm text-ink-muted leading-relaxed mb-6">{description}</p>
+        <button
+          type="button"
+          onClick={onPrimary}
+          className="min-h-[44px] px-5 py-2.5 rounded-xl bg-gold text-gold-ink text-sm font-semibold hover:bg-gold-hover transition-colors whitespace-nowrap"
+        >
+          {primaryLabel}
+        </button>
+      </div>
+    </main>
+  );
+}

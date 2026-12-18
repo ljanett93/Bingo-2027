@@ -1,0 +1,533 @@
+import { useEffect, useState, type FormEvent } from 'react';
+import { ArrowLeft, ChevronRight, Eye, EyeOff, Loader2, Pencil, User, X } from 'lucide-react';
+import {
+  LIMITS,
+  type Player,
+  type ProfileDraft,
+  type RecentGroup,
+  type Room,
+  type UserProfile,
+} from '../types/bingo';
+import { createRoom, fetchRoom } from '../lib/bingoService';
+import { formatFirestoreUserMessage } from '../lib/firebase';
+import { isValidEmail, normalizeRoomCode } from '../lib/utils';
+import { GoldenBellsEmblem } from './FestiveBackdrop';
+import { PlayerAvatar } from './PlayerAvatar';
+import { ProfilePhotoPicker } from './ProfilePhotoPicker';
+
+export type HomeMode = 'landing' | 'create' | 'join';
+
+interface HomeViewProps {
+  mode: HomeMode;
+  onModeChange: (mode: HomeMode) => void;
+  onRoomCreated: (created: { room: Room; player: Player }) => void;
+  onJoinCodeResolved: (roomCode: string) => void;
+  recentGroups: RecentGroup[];
+  onOpenRecentGroup: (group: RecentGroup) => void;
+  onRemoveRecentGroup: (roomCode: string) => void;
+  userProfile: UserProfile;
+  authUserId: string | null;
+  onOpenProfile: () => void;
+  onSaveProfile: (draft: ProfileDraft) => Promise<{ updatedGroups: number }>;
+}
+
+export function HomeView({
+  mode,
+  onModeChange,
+  onRoomCreated,
+  onJoinCodeResolved,
+  recentGroups,
+  onOpenRecentGroup,
+  onRemoveRecentGroup,
+  userProfile,
+  authUserId,
+  onOpenProfile,
+  onSaveProfile,
+}: HomeViewProps) {
+  const hasSavedProfile = userProfile.name.trim().length > 0;
+
+  const [groupName, setGroupName] = useState('');
+  const [adminPin, setAdminPin] = useState('');
+  const [showPin, setShowPin] = useState(true);
+  const [creatorName, setCreatorName] = useState(userProfile.name);
+  const [creatorEmail, setCreatorEmail] = useState(userProfile.email);
+  const [creatorPhotoUrl, setCreatorPhotoUrl] = useState<string | null>(userProfile.photoUrl);
+  const [editingProfileInline, setEditingProfileInline] = useState(!hasSavedProfile);
+  const [processingPhoto, setProcessingPhoto] = useState(false);
+  const [photoError, setPhotoError] = useState<string | null>(null);
+
+  const [joinCode, setJoinCode] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  // Sync draft fields whenever the saved profile loads/changes and user isn't editing inline.
+  useEffect(() => {
+    if (!editingProfileInline || mode !== 'create') {
+      setCreatorName(userProfile.name);
+      setCreatorEmail(userProfile.email);
+      setCreatorPhotoUrl(userProfile.photoUrl);
+    }
+  }, [userProfile.name, userProfile.email, userProfile.photoUrl, editingProfileInline, mode]);
+
+  useEffect(() => {
+    if (mode === 'create') {
+      setEditingProfileInline(userProfile.name.trim().length === 0);
+    }
+  }, [mode, userProfile.name]);
+
+  const switchMode = (next: HomeMode) => {
+    setError(null);
+    setPhotoError(null);
+    onModeChange(next);
+  };
+
+  const handleCreate = async (e: FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    const trimmedGroupName = groupName.trim();
+    const effectiveName = (editingProfileInline ? creatorName : userProfile.name).trim();
+    const effectiveEmail = (editingProfileInline ? creatorEmail : userProfile.email).trim();
+    const effectivePhoto = editingProfileInline ? creatorPhotoUrl : userProfile.photoUrl;
+
+    if (!trimmedGroupName) {
+      setError('Enter a name for your group.');
+      return;
+    }
+    if (!LIMITS.ADMIN_PIN_PATTERN.test(adminPin)) {
+      setError('Choose a 4-digit numeric Admin PIN.');
+      return;
+    }
+    if (!effectiveName) {
+      setEditingProfileInline(true);
+      setError('Enter your name so we can set up your board.');
+      return;
+    }
+    if (effectiveEmail && !isValidEmail(effectiveEmail)) {
+      setEditingProfileInline(true);
+      setError('Enter a valid email address, or leave it blank.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      await onSaveProfile({
+        name: effectiveName,
+        email: effectiveEmail,
+        photoUrl: effectivePhoto,
+      });
+
+      const created = await createRoom({
+        groupName: trimmedGroupName,
+        adminPin,
+        creatorName: effectiveName,
+        creatorEmail: effectiveEmail,
+        creatorPhotoUrl: effectivePhoto,
+        creatorUserId: authUserId,
+      });
+      setGroupName('');
+      setAdminPin('');
+      setPhotoError(null);
+      setEditingProfileInline(false);
+      onRoomCreated(created);
+    } catch (err) {
+      setError(
+        err instanceof Error && !err.message.startsWith('{')
+          ? err.message
+          : formatFirestoreUserMessage(err),
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleJoin = async (e: FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    const code = normalizeRoomCode(joinCode);
+    if (!LIMITS.ROOM_CODE_PATTERN.test(code)) {
+      setError('Enter a valid room code (like XMAS26).');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const room = await fetchRoom(code);
+      if (!room) {
+        setError(`No group found with code ${code}. Double-check with your coordinator.`);
+        return;
+      }
+      setJoinCode('');
+      onJoinCodeResolved(room.code);
+    } catch (err) {
+      setError(formatFirestoreUserMessage(err));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  if (mode === 'landing') {
+    return (
+      <main className="min-h-screen flex items-center justify-center px-5 py-16">
+        <section className="w-full max-w-md flex flex-col items-center text-center animate-sheet-up">
+          <GoldenBellsEmblem className="w-20 h-14 sm:w-24 sm:h-16 mb-5" />
+          <h1 className="text-[clamp(2.75rem,9vw,4.5rem)] font-bold leading-none tracking-tight text-ink headline-balance mb-10">
+            2027 Bingo
+          </h1>
+
+          <div className="w-full max-w-sm flex flex-col gap-3.5">
+            <button
+              type="button"
+              onClick={() => switchMode('create')}
+              className="w-full min-h-[56px] px-6 py-4 rounded-2xl bg-gold text-gold-ink text-base font-semibold hover:bg-gold-hover active:scale-[0.99] transition whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-gold"
+            >
+              Create Bingo Group
+            </button>
+            <button
+              type="button"
+              onClick={() => switchMode('join')}
+              className="w-full min-h-[56px] px-6 py-4 rounded-2xl bg-surface/90 border border-gold/45 text-ink text-base font-semibold hover:bg-surface-muted hover:border-gold active:scale-[0.99] transition whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-gold"
+            >
+              Join Bingo Group
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={onOpenProfile}
+            className="mt-5 min-h-[42px] max-w-full px-3.5 py-2 rounded-xl text-xs sm:text-sm text-ink-muted hover:text-ink hover:bg-surface/75 transition-colors inline-flex items-center justify-center gap-2 focus-visible:outline-2 focus-visible:outline-gold"
+          >
+            {hasSavedProfile ? (
+              <>
+                <PlayerAvatar
+                  name={userProfile.name}
+                  photoUrl={userProfile.photoUrl}
+                  size="xs"
+                />
+                <span className="truncate max-w-[180px] text-ink font-medium">
+                  {userProfile.name}
+                </span>
+                <span className="text-gold-bright whitespace-nowrap">· Edit Profile</span>
+              </>
+            ) : (
+              <>
+                <User className="w-4 h-4 text-ink-subtle shrink-0" aria-hidden="true" />
+                <span className="whitespace-nowrap">Profile &amp; account</span>
+              </>
+            )}
+          </button>
+
+          {recentGroups.length > 0 && (
+            <div className="w-full max-w-sm mt-8 pt-7 border-t border-line/80 text-left">
+              <p className="text-xs font-medium text-ink-subtle mb-3 px-1">Recent groups</p>
+              <ul className="rounded-2xl bg-surface/85 backdrop-blur-sm border border-line divide-y divide-line overflow-hidden">
+                {recentGroups.map((group) => {
+                  const metaParts = [
+                    group.playerName,
+                    group.isCoordinator ? 'Coordinator' : null,
+                    group.roomCode,
+                  ].filter(Boolean);
+                  return (
+                    <li key={group.roomCode} className="flex items-center min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => onOpenRecentGroup(group)}
+                        className="flex-1 min-w-0 min-h-[56px] pl-4 pr-2 py-3 text-left flex items-center justify-between gap-3 hover:bg-surface-elevated/80 transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-gold"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold text-ink truncate">
+                            {group.roomName}
+                          </p>
+                          <p className="text-xs text-ink-subtle font-tabular truncate mt-0.5">
+                            {metaParts.join(' · ')}
+                          </p>
+                        </div>
+                        <ChevronRight
+                          className="w-4 h-4 text-ink-subtle shrink-0"
+                          aria-hidden="true"
+                        />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onRemoveRecentGroup(group.roomCode)}
+                        aria-label={`Remove ${group.roomName} from recent groups`}
+                        title="Remove shortcut"
+                        className="min-h-[44px] min-w-[40px] mr-1 flex items-center justify-center rounded-lg text-ink-subtle hover:text-rose-accent hover:bg-rose-bg/70 transition-colors shrink-0"
+                      >
+                        <X className="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          )}
+        </section>
+      </main>
+    );
+  }
+
+  return (
+    <main className="max-w-md mx-auto px-4 sm:px-6 pt-8 pb-20 sm:pt-12">
+      {mode === 'create' && (
+        <section className="w-full bg-surface/95 backdrop-blur-sm border border-line rounded-3xl p-6 sm:p-8 animate-sheet-up">
+          <button
+            type="button"
+            onClick={() => switchMode('landing')}
+            className="min-h-[40px] -ml-1.5 px-1.5 inline-flex items-center gap-1.5 text-sm font-medium text-ink-muted hover:text-gold-bright mb-4 transition-colors whitespace-nowrap rounded-lg focus-visible:outline-2 focus-visible:outline-gold"
+          >
+            <ArrowLeft className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>Back</span>
+          </button>
+          <h1 className="text-2xl sm:text-3xl font-bold text-ink headline-balance mb-6">
+            Create Bingo Group
+          </h1>
+
+          <form onSubmit={handleCreate} className="space-y-5" noValidate>
+            <div>
+              <label
+                htmlFor="group-name"
+                className="block text-sm font-medium text-ink mb-1.5"
+              >
+                Group Name
+              </label>
+              <input
+                id="group-name"
+                type="text"
+                required
+                autoFocus
+                maxLength={LIMITS.ROOM_NAME_MAX}
+                value={groupName}
+                onChange={(e) => setGroupName(e.target.value)}
+                placeholder="e.g. Edinburgh Crew 2027"
+                className="w-full min-h-[48px] px-4 py-3 rounded-xl bg-canvas border border-line-strong text-sm text-ink placeholder:text-ink-subtle focus:outline-none focus:border-gold"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="admin-pin"
+                className="block text-sm font-medium text-ink mb-1.5"
+              >
+                4-Digit Admin PIN
+              </label>
+              <div className="relative">
+                <input
+                  id="admin-pin"
+                  type={showPin ? 'text' : 'password'}
+                  inputMode="numeric"
+                  autoComplete="off"
+                  required
+                  maxLength={4}
+                  pattern="[0-9]{4}"
+                  value={adminPin}
+                  onChange={(e) =>
+                    setAdminPin(e.target.value.replace(/\D/g, '').slice(0, 4))
+                  }
+                  placeholder="2027"
+                  className="w-full min-h-[48px] pl-4 pr-12 py-3 rounded-xl bg-canvas border border-line-strong font-mono text-base tracking-[0.35em] font-tabular text-ink placeholder:text-ink-subtle focus:outline-none focus:border-gold"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPin((v) => !v)}
+                  aria-label={showPin ? 'Hide PIN' : 'Show PIN'}
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-ink-muted hover:text-ink"
+                >
+                  {showPin ? (
+                    <EyeOff className="w-4 h-4" aria-hidden="true" />
+                  ) : (
+                    <Eye className="w-4 h-4" aria-hidden="true" />
+                  )}
+                </button>
+              </div>
+              <p className="text-xs text-ink-subtle mt-1.5">
+                Used to unlock coordinator controls on another device.
+              </p>
+            </div>
+
+            <div className="pt-4 border-t border-line space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-medium text-gold-bright">
+                  Your coordinator profile
+                </p>
+                {hasSavedProfile && editingProfileInline && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCreatorName(userProfile.name);
+                      setCreatorEmail(userProfile.email);
+                      setCreatorPhotoUrl(userProfile.photoUrl);
+                      setPhotoError(null);
+                      setEditingProfileInline(false);
+                    }}
+                    className="text-xs font-medium text-ink-muted hover:text-ink whitespace-nowrap"
+                  >
+                    Use saved
+                  </button>
+                )}
+              </div>
+
+              {hasSavedProfile && !editingProfileInline ? (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-canvas/85 border border-line-strong">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <PlayerAvatar
+                        name={userProfile.name}
+                        photoUrl={userProfile.photoUrl}
+                        size="md"
+                      />
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-ink truncate">
+                          {userProfile.name}
+                        </p>
+                        <p className="text-xs text-ink-subtle truncate">
+                          {userProfile.email || 'No email added'}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setEditingProfileInline(true)}
+                      className="min-h-[38px] px-3 py-1.5 rounded-xl bg-surface-muted border border-line-strong text-xs font-medium text-ink hover:border-gold/60 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                    >
+                      <Pencil className="w-3.5 h-3.5 text-gold-bright" aria-hidden="true" />
+                      <span>Edit Profile</span>
+                    </button>
+                  </div>
+                  <p className="text-xs text-ink-subtle">
+                    You&apos;ll be added automatically as an approved coordinator.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  <ProfilePhotoPicker
+                    name={creatorName}
+                    photoUrl={creatorPhotoUrl}
+                    processing={processingPhoto}
+                    error={photoError}
+                    onProcessingChange={setProcessingPhoto}
+                    onChange={setCreatorPhotoUrl}
+                    onError={setPhotoError}
+                  />
+
+                  <div>
+                    <label
+                      htmlFor="creator-name"
+                      className="block text-sm font-medium text-ink mb-1.5"
+                    >
+                      Your Name
+                    </label>
+                    <input
+                      id="creator-name"
+                      type="text"
+                      required
+                      autoComplete="name"
+                      maxLength={LIMITS.PLAYER_NAME_MAX}
+                      value={creatorName}
+                      onChange={(e) => setCreatorName(e.target.value)}
+                      placeholder="e.g. Jordan Lee"
+                      className="w-full min-h-[48px] px-4 py-3 rounded-xl bg-canvas border border-line-strong text-sm text-ink placeholder:text-ink-subtle focus:outline-none focus:border-gold"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="creator-email"
+                      className="block text-sm font-medium text-ink mb-1.5"
+                    >
+                      Email (optional — to save your return link)
+                    </label>
+                    <input
+                      id="creator-email"
+                      type="email"
+                      autoComplete="email"
+                      maxLength={LIMITS.PLAYER_EMAIL_MAX}
+                      value={creatorEmail}
+                      onChange={(e) => setCreatorEmail(e.target.value)}
+                      placeholder="jordan@example.com"
+                      className="w-full min-h-[48px] px-4 py-3 rounded-xl bg-canvas border border-line-strong text-sm text-ink placeholder:text-ink-subtle focus:outline-none focus:border-gold"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {error && (
+              <p
+                role="alert"
+                className="text-sm text-rose-accent bg-rose-bg border border-rose-line rounded-xl px-3.5 py-2.5"
+              >
+                {error}
+              </p>
+            )}
+
+            <button
+              type="submit"
+              disabled={submitting || processingPhoto}
+              className="w-full min-h-[52px] px-5 py-3.5 rounded-xl bg-gold text-gold-ink text-base font-semibold hover:bg-gold-hover disabled:opacity-60 transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap"
+            >
+              {submitting && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />}
+              <span>{submitting ? 'Creating group...' : 'Create Bingo Group'}</span>
+            </button>
+          </form>
+        </section>
+      )}
+
+      {mode === 'join' && (
+        <section className="w-full bg-surface/95 backdrop-blur-sm border border-line rounded-3xl p-6 sm:p-8 animate-sheet-up">
+          <button
+            type="button"
+            onClick={() => switchMode('landing')}
+            className="min-h-[40px] -ml-1.5 px-1.5 inline-flex items-center gap-1.5 text-sm font-medium text-ink-muted hover:text-gold-bright mb-4 transition-colors whitespace-nowrap rounded-lg focus-visible:outline-2 focus-visible:outline-gold"
+          >
+            <ArrowLeft className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>Back</span>
+          </button>
+          <h1 className="text-2xl sm:text-3xl font-bold text-ink headline-balance mb-6">
+            Join Bingo Group
+          </h1>
+
+          <form onSubmit={handleJoin} className="space-y-5" noValidate>
+            <div>
+              <label
+                htmlFor="room-code"
+                className="block text-sm font-medium text-ink mb-1.5"
+              >
+                Room Code
+              </label>
+              <input
+                id="room-code"
+                type="text"
+                required
+                autoFocus
+                autoCapitalize="characters"
+                autoCorrect="off"
+                spellCheck={false}
+                value={joinCode}
+                onChange={(e) => setJoinCode(e.target.value)}
+                placeholder="e.g. XMAS26"
+                className="w-full min-h-[48px] px-4 py-3 rounded-xl bg-canvas border border-line-strong font-mono text-base uppercase tracking-[0.18em] text-ink placeholder:text-ink-subtle placeholder:normal-case placeholder:tracking-normal focus:outline-none focus:border-gold"
+              />
+            </div>
+
+            {error && (
+              <p
+                role="alert"
+                className="text-sm text-rose-accent bg-rose-bg border border-rose-line rounded-xl px-3.5 py-2.5"
+              >
+                {error}
+              </p>
+            )}
+
+            <button
+              type="submit"
+              disabled={submitting}
+              className="w-full min-h-[50px] px-5 py-3 rounded-xl bg-gold text-gold-ink text-sm font-semibold hover:bg-gold-hover disabled:opacity-60 transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap"
+            >
+              {submitting && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />}
+              <span>{submitting ? 'Finding group...' : 'Continue'}</span>
+            </button>
+          </form>
+        </section>
+      )}
+    </main>
+  );
+}

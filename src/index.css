@@ -1,0 +1,196 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Fraunces", Georgia, "Times New Roman", serif;
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Hogmanay / New Year's Eve midnight palette */
+  --color-canvas: #0b1221;
+  --color-surface: #121c31;
+  --color-surface-elevated: #17243e;
+  --color-surface-muted: #1b2945;
+  --color-line: #253454;
+  --color-line-strong: #374c78;
+
+  /* High-contrast warm cream typography */
+  --color-ink: #fbf6ea;
+  --color-ink-muted: #d0c8b8;
+  --color-ink-subtle: #99a3b8;
+
+  /* Warm champagne gold primary accent */
+  --color-gold: #e4bd62;
+  --color-gold-hover: #f1ce7a;
+  --color-gold-ink: #0b1221;
+  --color-gold-soft: #221d12;
+  --color-gold-line: #8f7232;
+  --color-gold-bright: #f5d88e;
+
+  /* Soft amber for pending-approval notice */
+  --color-amber-bg: #261e0f;
+  --color-amber-line: #9e7526;
+  --color-amber-ink: #f9dfa0;
+
+  /* Refined claret-rose for destructive / locked / alert states */
+  --color-rose-accent: #f28492;
+  --color-rose-bg: #2c151d;
+  --color-rose-line: #7e3342;
+
+  /* Subtle mistletoe pine for approved confirmation hints */
+  --color-pine-soft: #132823;
+  --color-pine-line: #2d5e50;
+  --color-pine-ink: #8cd4be;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+    color-scheme: dark;
+    scroll-behavior: smooth;
+    letter-spacing: 0.005em;
+  }
+
+  body {
+    background-color: var(--color-canvas);
+    background-image:
+      radial-gradient(ellipse 75% 48% at 50% -6%, rgba(36, 56, 98, 0.55), transparent 70%),
+      radial-gradient(ellipse 40% 30% at 15% 18%, rgba(228, 189, 98, 0.07), transparent 68%),
+      radial-gradient(ellipse 40% 30% at 85% 16%, rgba(228, 189, 98, 0.07), transparent 68%);
+    background-attachment: fixed;
+    min-height: 100vh;
+  }
+
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-display);
+    font-optical-sizing: auto;
+  }
+
+  button:not(:disabled),
+  a[href],
+  [role="button"]:not([aria-disabled="true"]) {
+    cursor: pointer;
+  }
+}
+
+.font-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.headline-balance {
+  text-wrap: balance;
+}
+
+@keyframes stamp-pop {
+  0% {
+    opacity: 0;
+    transform: rotate(-16deg) scale(1.45);
+  }
+  65% {
+    opacity: 1;
+    transform: rotate(-7deg) scale(0.95);
+  }
+  100% {
+    opacity: 1;
+    transform: rotate(-9deg) scale(1);
+  }
+}
+
+.animate-stamp-pop {
+  animation: stamp-pop 240ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes sheet-up {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-sheet-up {
+  animation: sheet-up 180ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes twinkle {
+  0%,
+  100% {
+    opacity: 0.18;
+    transform: scale(0.75);
+  }
+  50% {
+    opacity: 0.85;
+    transform: scale(1.15);
+  }
+}
+
+.animate-twinkle {
+  animation: twinkle var(--twinkle-duration, 4.4s) ease-in-out var(--twinkle-delay, 0s) infinite;
+  will-change: transform, opacity;
+}
+
+@keyframes firework-bloom {
+  0%,
+  62%,
+  100% {
+    opacity: 0;
+    transform: scale(0.25) rotate(0deg);
+  }
+  70% {
+    opacity: 0.42;
+    transform: scale(0.78) rotate(8deg);
+  }
+  80% {
+    opacity: 0.28;
+    transform: scale(1.08) rotate(14deg);
+  }
+  92% {
+    opacity: 0;
+    transform: scale(1.24) rotate(18deg);
+  }
+}
+
+.animate-firework {
+  animation: firework-bloom var(--fw-duration, 10s) cubic-bezier(0.16, 1, 0.3, 1) var(--fw-delay, 0s) infinite;
+  will-change: transform, opacity;
+}
+
+@keyframes bell-sway {
+  0%,
+  100% {
+    transform: rotate(-2.5deg);
+  }
+  50% {
+    transform: rotate(2.5deg);
+  }
+}
+
+.animate-bell-sway {
+  transform-origin: 50% 10%;
+  animation: bell-sway 5.2s ease-in-out infinite;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  .animate-stamp-pop,
+  .animate-sheet-up,
+  .animate-twinkle,
+  .animate-firework,
+  .animate-bell-sway {
+    animation: none;
+  }
+
+  .animate-firework {
+    opacity: 0;
+  }
+}

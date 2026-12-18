@@ -1,0 +1,391 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny everything not explicitly matched below.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAppAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'LJanett93@gmail.com';
+    }
+
+    function isValidUserId(uid) {
+      return uid is string
+        && uid.size() >= 1
+        && uid.size() <= 128
+        && uid.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidRoomCode(roomCode) {
+      return roomCode is string
+        && roomCode.size() >= 4
+        && roomCode.size() <= 12
+        && roomCode.matches('^[A-Z0-9]+$');
+    }
+
+    function isValidPlayerId(playerId) {
+      return playerId is string
+        && playerId.size() >= 8
+        && playerId.size() <= 64
+        && playerId.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function roomPath(roomCode) {
+      return /databases/$(database)/documents/rooms/$(roomCode);
+    }
+
+    function roomExists(roomCode) {
+      return exists(roomPath(roomCode));
+    }
+
+    function getRoom(roomCode) {
+      return get(roomPath(roomCode)).data;
+    }
+
+    function isRoomCreator(roomCode) {
+      return isSignedIn()
+        && 'creatorUserId' in getRoom(roomCode)
+        && getRoom(roomCode).creatorUserId == request.auth.uid;
+    }
+
+    function isRoomCoordinatorRecord(data) {
+      return ('isCoordinator' in data && data.isCoordinator == true)
+        || ('role' in data && data.role == 'coordinator');
+    }
+
+    function isValidPhotoUrl(data) {
+      return !('photoUrl' in data)
+        || data.photoUrl == null
+        || (
+          data.photoUrl is string
+          && data.photoUrl.size() >= 28
+          && data.photoUrl.size() <= 30000
+          && data.photoUrl.matches('^data:image/(jpeg|webp);base64,[A-Za-z0-9+/=]+$')
+        );
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['userId', 'name', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'userId',
+          'name',
+          'email',
+          'photoUrl',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidUserId(data.userId)
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 80
+        && data.email is string
+        && (data.email == '' || (data.email.size() >= 3 && data.email.size() <= 160))
+        && isValidPhotoUrl(data)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRoom(data) {
+      return data.keys().hasAll(['name', 'createdAt', 'adminPin', 'locked'])
+        && data.keys().hasOnly(['name', 'createdAt', 'adminPin', 'locked', 'creatorUserId'])
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 80
+        && data.createdAt is timestamp
+        && data.adminPin is string
+        && data.adminPin.size() == 4
+        && data.adminPin.matches('^[0-9]{4}$')
+        && data.locked is bool
+        && (
+          !('creatorUserId' in data)
+          || data.creatorUserId == null
+          || isValidUserId(data.creatorUserId)
+        );
+    }
+
+    function isValidGuess(guess, expectedId) {
+      return guess is map
+        && guess.keys().hasAll(['id', 'text', 'crossedOff', 'crossedDate'])
+        && guess.keys().hasOnly(['id', 'text', 'crossedOff', 'crossedDate'])
+        && guess.id is string
+        && guess.id.size() == 4
+        && guess.id == expectedId
+        && guess.text is string
+        && guess.text.size() <= 140
+        && guess.crossedOff is bool
+        && (
+          (guess.crossedOff == false && guess.crossedDate == null)
+          || (
+            guess.crossedOff == true
+            && guess.text.size() >= 1
+            && guess.crossedDate is string
+            && guess.crossedDate.size() == 10
+            && guess.crossedDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+          )
+        );
+    }
+
+    function isValidGuessesList(guesses) {
+      return guesses is list
+        && guesses.size() == 6
+        && isValidGuess(guesses[0], 'sq-1')
+        && isValidGuess(guesses[1], 'sq-2')
+        && isValidGuess(guesses[2], 'sq-3')
+        && isValidGuess(guesses[3], 'sq-4')
+        && isValidGuess(guesses[4], 'sq-5')
+        && isValidGuess(guesses[5], 'sq-6');
+    }
+
+    function allGuessesUncrossed(guesses) {
+      return guesses[0].crossedOff == false
+        && guesses[1].crossedOff == false
+        && guesses[2].crossedOff == false
+        && guesses[3].crossedOff == false
+        && guesses[4].crossedOff == false
+        && guesses[5].crossedOff == false;
+    }
+
+    function guessTextsUnchanged(nextGuesses, prevGuesses) {
+      return nextGuesses[0].text == prevGuesses[0].text
+        && nextGuesses[1].text == prevGuesses[1].text
+        && nextGuesses[2].text == prevGuesses[2].text
+        && nextGuesses[3].text == prevGuesses[3].text
+        && nextGuesses[4].text == prevGuesses[4].text
+        && nextGuesses[5].text == prevGuesses[5].text;
+    }
+
+    function isValidPlayer(data) {
+      return data.keys().hasAll(['name', 'email', 'status', 'createdAt', 'guesses'])
+        && data.keys().hasOnly([
+          'name',
+          'email',
+          'status',
+          'role',
+          'createdAt',
+          'guesses',
+          'photoUrl',
+          'isCoordinator',
+          'userId'
+        ])
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 80
+        && data.email is string
+        && (data.email == '' || (data.email.size() >= 3 && data.email.size() <= 160))
+        && data.status in ['pending', 'approved', 'rejected']
+        && (!('role' in data) || data.role in ['coordinator', 'member'])
+        && data.createdAt is timestamp
+        && isValidGuessesList(data.guesses)
+        && isValidPhotoUrl(data)
+        && (!('isCoordinator' in data) || data.isCoordinator is bool)
+        && (!('userId' in data) || data.userId == null || isValidUserId(data.userId));
+    }
+
+    function creatorUserIdUnchanged() {
+      return !('creatorUserId' in existing())
+        ? (!('creatorUserId' in incoming()) || incoming().creatorUserId == null)
+        : incoming().creatorUserId == existing().creatorUserId;
+    }
+
+    // Single unified player profile per authenticated user (strictly owner-scoped).
+    match /user_profiles/{userId} {
+      allow get: if isValidUserId(userId) && (isOwner(userId) || isAppAdmin());
+      allow list: if false;
+
+      allow create: if isVerifiedUser()
+        && isValidUserId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().userId == userId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidUserId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name',
+          'email',
+          'photoUrl',
+          'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedUser()
+        && isValidUserId(userId)
+        && isOwner(userId);
+    }
+
+    // Passwordless room access by exact room code (no room listing allowed).
+    // Review security_spec.md and README.md before broad deployment: adminPin and
+    // player emails live on these documents to support invite-link access.
+    match /rooms/{roomCode} {
+      allow get: if isValidRoomCode(roomCode);
+      allow list: if false;
+
+      allow create: if isValidRoomCode(roomCode)
+        && isValidRoom(incoming())
+        && incoming().locked == false
+        && incoming().createdAt == request.time
+        && (
+          !('creatorUserId' in incoming())
+          || incoming().creatorUserId == null
+          || (isSignedIn() && incoming().creatorUserId == request.auth.uid)
+        );
+
+      allow update: if isValidRoomCode(roomCode)
+        && isValidRoom(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['locked'])
+        && incoming().name == existing().name
+        && incoming().adminPin == existing().adminPin
+        && incoming().createdAt == existing().createdAt
+        && creatorUserIdUnchanged();
+
+      allow delete: if false;
+
+      match /players/{playerId} {
+        allow get: if isValidRoomCode(roomCode)
+          && isValidPlayerId(playerId)
+          && roomExists(roomCode);
+
+        allow list: if isValidRoomCode(roomCode)
+          && request.query.limit != null
+          && request.query.limit <= 100
+          && (
+            resource.data.status in ['pending', 'approved', 'rejected']
+            || (isSignedIn() && resource.data.userId == request.auth.uid)
+          )
+          && roomExists(roomCode);
+
+        allow create: if isValidRoomCode(roomCode)
+          && isValidPlayerId(playerId)
+          && isValidPlayer(incoming())
+          && incoming().createdAt == request.time
+          && allGuessesUncrossed(incoming().guesses)
+          && (
+            !('userId' in incoming())
+            || incoming().userId == null
+            || (isSignedIn() && incoming().userId == request.auth.uid)
+          )
+          && (
+            // Regular join into an existing room: always starts pending, never coordinator.
+            (
+              roomExists(roomCode)
+              && incoming().status == 'pending'
+              && !isRoomCoordinatorRecord(incoming())
+              && (!('role' in incoming()) || incoming().role == 'member')
+            )
+            // Atomic creator board created in the same batch as a brand-new room.
+            || (
+              !roomExists(roomCode)
+              && existsAfter(roomPath(roomCode))
+              && incoming().status == 'approved'
+              && ('isCoordinator' in incoming())
+              && incoming().isCoordinator == true
+              && ('role' in incoming())
+              && incoming().role == 'coordinator'
+            )
+          );
+
+        allow update: if isValidRoomCode(roomCode)
+          && isValidPlayerId(playerId)
+          && isValidPlayer(incoming())
+          && incoming().createdAt == existing().createdAt
+          && roomExists(roomCode)
+          && (
+            // Action 1: Player edits predictions (when unlocked) or toggles manual bingo cross-off.
+            (
+              existing().status in ['pending', 'approved']
+              && incoming().diff(existing()).affectedKeys().hasOnly(['guesses'])
+              && (
+                getRoom(roomCode).locked == false
+                || guessTextsUnchanged(incoming().guesses, existing().guesses)
+              )
+            )
+            // Action 2: Add, replace, or remove square profile photo (allowed even when locked).
+            || (
+              existing().status in ['pending', 'approved', 'rejected']
+              && incoming().diff(existing()).affectedKeys().hasOnly(['photoUrl'])
+            )
+            // Action 3: Update player profile details (fixes typos, syncs unified profile, or edits pending/rejected entries).
+            || (
+              existing().status in ['pending', 'approved', 'rejected']
+              && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'email', 'photoUrl'])
+            )
+            // Action 4: Coordinator approves, rejects, or un-rejects a player (coordinators can never be rejected).
+            || (
+              incoming().diff(existing()).affectedKeys().hasOnly(['status'])
+              && !(isRoomCoordinatorRecord(existing()) && incoming().status == 'rejected')
+              && (
+                (existing().status == 'pending' && incoming().status in ['approved', 'rejected'])
+                || (existing().status == 'rejected' && incoming().status in ['pending', 'approved'])
+              )
+            )
+            // Action 5: Rejected player updates their details and re-applies as pending.
+            || (
+              existing().status == 'rejected'
+              && incoming().status == 'pending'
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'name',
+                'email',
+                'photoUrl',
+                'status'
+              ])
+            )
+            // Action 6: Restore or promote a coordinator membership record (restricted to app admin, room creator, or existing coordinator record).
+            || (
+              (isAppAdmin() || isRoomCreator(roomCode) || isRoomCoordinatorRecord(existing()))
+              && existing().status in ['pending', 'rejected']
+              && incoming().status == 'approved'
+              && incoming().isCoordinator == true
+              && incoming().role == 'coordinator'
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'status',
+                'isCoordinator',
+                'role'
+              ])
+            )
+            // Action 7: Link a signed-in userId to an unowned legacy player record.
+            || (
+              isSignedIn()
+              && (!('userId' in existing()) || existing().userId == null)
+              && incoming().userId == request.auth.uid
+              && incoming().diff(existing()).affectedKeys().hasOnly(['userId'])
+            )
+          );
+
+        allow delete: if isValidRoomCode(roomCode)
+          && isValidPlayerId(playerId)
+          && existing().status in ['pending', 'approved', 'rejected']
+          && !isRoomCoordinatorRecord(existing())
+          && roomExists(roomCode);
+      }
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "2027 Bingo",
+  "description": "A festive group prediction game where friends, family, or teammates fill out six 2027 bingo squares and stamp them off as the year unfolds.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
