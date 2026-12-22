@@ -10,8 +10,9 @@ import {
 } from '../types/bingo';
 import { createRoom, fetchRoom } from '../lib/bingoService';
 import { formatFirestoreUserMessage } from '../lib/firebase';
-import { isValidEmail, normalizeRoomCode } from '../lib/utils';
+import { isValidEmail, normalizeRoomCode, type UnseenBingoSummary } from '../lib/utils';
 import { GoldenBellsEmblem } from './FestiveBackdrop';
+import { NewBingoTag } from './NewBingoTag';
 import { PlayerAvatar } from './PlayerAvatar';
 import { ProfilePhotoPicker } from './ProfilePhotoPicker';
 
@@ -29,6 +30,7 @@ interface HomeViewProps {
   authUserId: string | null;
   onOpenProfile: () => void;
   onSaveProfile: (draft: ProfileDraft) => Promise<{ updatedGroups: number }>;
+  unseenBingosByRoom?: Record<string, UnseenBingoSummary>;
 }
 
 export function HomeView({
@@ -43,6 +45,7 @@ export function HomeView({
   authUserId,
   onOpenProfile,
   onSaveProfile,
+  unseenBingosByRoom = {},
 }: HomeViewProps) {
   const hasSavedProfile = userProfile.name.trim().length > 0;
 
@@ -239,6 +242,14 @@ export function HomeView({
                           <p className="text-sm font-semibold text-ink truncate">
                             {group.roomName}
                           </p>
+                          {unseenBingosByRoom[group.roomCode] && (
+                            <div className="mt-1">
+                              <NewBingoTag
+                                summary={unseenBingosByRoom[group.roomCode]}
+                                size="xs"
+                              />
+                            </div>
+                          )}
                           <p className="text-xs text-ink-subtle font-tabular truncate mt-0.5">
                             {metaParts.join(' · ')}
                           </p>

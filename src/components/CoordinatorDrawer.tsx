@@ -122,6 +122,14 @@ export function CoordinatorDrawer({
     () => [...approvedPlayers, ...pendingPlayers, ...rejectedPlayers],
     [approvedPlayers, pendingPlayers, rejectedPlayers],
   );
+  const hasLockedPlayerBoard = useMemo(
+    () =>
+      allKnownPlayers.some(
+        (p) => p.boardStatus === 'locked' || p.boardLocked === true,
+      ),
+    [allKnownPlayers],
+  );
+  const boardSizeLocked = room.locked || hasLockedPlayerBoard;
   const affectedTrimPlayers = useMemo(() => {
     if (boardSizeDraft >= squareCount) return [];
     return allKnownPlayers.filter((p) =>
@@ -182,7 +190,7 @@ export function CoordinatorDrawer({
   useEffect(() => {
     setBoardSizeDraft(squareCount);
     setConfirmTrimOpen(false);
-  }, [squareCount]);
+  }, [squareCount, boardSizeLocked]);
 
   useEffect(() => {
     if (!open || suspendEscape || rejectTarget !== null) return;
@@ -322,8 +330,29 @@ export function CoordinatorDrawer({
     }
   };
 
+  const handleSelectBoardSize = (nextCount: number) => {
+    if (boardSizeLocked || savingBoardSize || nextCount === squareCount) return;
+    setActionError(null);
+    setActionNote(null);
+    if (nextCount < squareCount) {
+      const hasTextPastNext = allKnownPlayers.some((p) =>
+        p.guesses
+          .slice(nextCount)
+          .some((g) => g.text.trim().length > 0 || getGuessStatus(g) !== 'open'),
+      );
+      if (hasTextPastNext) {
+        setBoardSizeDraft(nextCount);
+        setConfirmTrimOpen(true);
+        return;
+      }
+    }
+    setBoardSizeDraft(nextCount);
+    setConfirmTrimOpen(false);
+    void applyBoardSizeChange(nextCount);
+  };
+
   const handleSaveBoardSizeClick = () => {
-    if (room.locked || savingBoardSize || boardSizeDraft === squareCount) return;
+    if (boardSizeLocked || savingBoardSize || boardSizeDraft === squareCount) return;
     if (boardSizeDraft < squareCount && affectedTrimPlayers.length > 0) {
       setConfirmTrimOpen(true);
       return;
@@ -836,13 +865,18 @@ export function CoordinatorDrawer({
                   <div className="min-w-0">
                     <h3 className="text-sm font-semibold text-ink">Board size</h3>
                     <p className="text-xs sm:text-sm text-ink-muted leading-snug mt-0.5">
-                      {room.locked
-                        ? `Locked at ${squareCount} squares per board. Unlock predictions to change it.`
-                        : `Choose how many predictions each player makes (${LIMITS.SQUARE_COUNT_MIN}–${LIMITS.SQUARE_COUNT_MAX}).`}
+                      {hasLockedPlayerBoard
+                        ? `Locked at ${squareCount} squares (a player has already been approved).`
+                        : room.locked
+                          ? `Locked at ${squareCount} squares per board. Unlock predictions to change it.`
+                          : `Choose how many predictions each player makes (${LIMITS.SQUARE_COUNT_MIN}–${LIMITS.SQUARE_COUNT_MAX}).`}
                     </p>
                   </div>
-                  <span className="font-mono text-xs font-semibold text-gold-bright font-tabular whitespace-nowrap shrink-0 mt-0.5">
-                    {squareCount} squares
+                  <span className="font-mono text-xs font-semibold text-gold-bright font-tabular whitespace-nowrap shrink-0 mt-0.5 inline-flex items-center gap-1.5">
+                    {savingBoardSize && (
+                      <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                    )}
+                    <span>{squareCount} squares</span>
                   </span>
                 </div>
 
@@ -862,13 +896,9 @@ export function CoordinatorDrawer({
                         type="button"
                         role="radio"
                         aria-checked={selected}
-                        disabled={room.locked || savingBoardSize}
-                        onClick={() => {
-                          setBoardSizeDraft(count);
-                          setConfirmTrimOpen(false);
-                          setActionError(null);
-                        }}
-                        className={`min-h-[38px] rounded-xl border text-xs sm:text-sm font-semibold font-tabular transition-colors disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold ${
+                        disabled={boardSizeLocked || savingBoardSize}
+                        onClick={() => handleSelectBoardSize(count)}
+                        className={`min-h-[38px] rounded-xl border text-xs sm:text-sm font-semibold font-tabular transition-colors disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold ${
                           selected
                             ? 'bg-gold text-gold-ink border-gold'
                             : 'bg-canvas border-line-strong text-ink-muted hover:text-ink hover:border-gold/55'
@@ -880,7 +910,7 @@ export function CoordinatorDrawer({
                   })}
                 </div>
 
-                {!room.locked && boardSizeDraft !== squareCount && (
+                {!boardSizeLocked && boardSizeDraft !== squareCount && (
                   confirmTrimOpen && affectedTrimPlayers.length > 0 ? (
                     <div
                       role="alert"

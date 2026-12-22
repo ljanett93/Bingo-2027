@@ -88,15 +88,58 @@ service cloud.firestore {
         || ('role' in data && data.role == 'coordinator');
     }
 
+    function isValidMessageId(messageId) {
+      return messageId is string
+        && messageId.size() >= 8
+        && messageId.size() <= 64
+        && messageId.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidOptionalAvatarUrl(value) {
+      return value == null
+        || (
+          value is string
+          && value.size() >= 28
+          && value.size() <= 60000
+          && value.matches('^data:image/(jpeg|webp);base64,[A-Za-z0-9+/=]+$')
+        );
+    }
+
     function isValidPhotoUrl(data) {
       return !('photoUrl' in data)
-        || data.photoUrl == null
-        || (
-          data.photoUrl is string
-          && data.photoUrl.size() >= 28
-          && data.photoUrl.size() <= 60000
-          && data.photoUrl.matches('^data:image/(jpeg|webp);base64,[A-Za-z0-9+/=]+$')
-        );
+        || isValidOptionalAvatarUrl(data.photoUrl);
+    }
+
+    function isValidMessage(data) {
+      return data.keys().hasAll(['type', 'authorName', 'playerId', 'text', 'createdAt'])
+        && data.keys().hasOnly([
+          'type',
+          'authorName',
+          'authorAvatar',
+          'playerId',
+          'text',
+          'quoteText',
+          'createdAt'
+        ])
+        && data.type in ['chat', 'system', 'dispute']
+        && data.authorName is string
+        && data.authorName.size() >= 1
+        && data.authorName.size() <= 80
+        && (!('authorAvatar' in data) || isValidOptionalAvatarUrl(data.authorAvatar))
+        && (data.playerId == null || isValidPlayerId(data.playerId))
+        && data.text is string
+        && data.text.size() >= 1
+        && data.text.size() <= 280
+        && (
+          !('quoteText' in data)
+          || data.quoteText == null
+          || (
+            data.quoteText is string
+            && data.quoteText.size() >= 1
+            && data.quoteText.size() <= 220
+          )
+        )
+        && data.createdAt is timestamp;
     }
 
     function isValidUserProfile(data) {
@@ -653,6 +696,31 @@ service cloud.firestore {
           && isValidPlayerId(playerId)
           && existing().status in ['pending', 'approved', 'rejected']
           && !isRoomCoordinatorRecord(existing())
+          && roomExists(roomCode);
+      }
+
+      match /messages/{messageId} {
+        allow get: if isValidRoomCode(roomCode)
+          && isValidMessageId(messageId)
+          && roomExists(roomCode);
+
+        allow list: if isValidRoomCode(roomCode)
+          && request.query.limit != null
+          && request.query.limit <= 100
+          && resource.data.type in ['chat', 'system', 'dispute']
+          && roomExists(roomCode);
+
+        allow create: if isValidRoomCode(roomCode)
+          && isValidMessageId(messageId)
+          && isValidMessage(incoming())
+          && incoming().createdAt == request.time
+          && roomExists(roomCode);
+
+        allow update: if false;
+
+        allow delete: if isValidRoomCode(roomCode)
+          && isValidMessageId(messageId)
+          && existing().type in ['chat', 'system', 'dispute']
           && roomExists(roomCode);
       }
     }

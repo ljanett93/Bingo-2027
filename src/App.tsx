@@ -5,6 +5,8 @@ import {
   LIMITS,
   type ActiveTab,
   type AppRoute,
+  type BanterDraftQuote,
+  type BanterMessage,
   type Player,
   type ProfileDraft,
   type RecentGroup,
@@ -13,10 +15,12 @@ import {
 } from './types/bingo';
 import { formatFirestoreUserMessage, isFirebaseConfigured } from './lib/firebase';
 import {
+  fetchApprovedPlayers,
   findPlayerByUserId,
   linkPlayerToUser,
   resubmitRejectedApplication,
   restoreCoordinatorPlayer,
+  subscribeBanterMessages,
   subscribePlayer,
   subscribePlayersByStatus,
   subscribeRoom,
@@ -31,10 +35,14 @@ import {
   subscribeUserProfile,
 } from './lib/profileService';
 import {
+  buildQuoteSnippet,
   buildRelativeUrl,
   clearLocalUserProfile,
   clearRecentGroupPlayer,
+  collectConfirmedHits,
   collectPendingBingoClaims,
+  computeUnreadBanterCount,
+  computeUnseenBingoSummary,
   EMPTY_USER_PROFILE,
   findRecentGroup,
   isCoordinatorPlayer,
@@ -47,7 +55,11 @@ import {
   updateRecentGroupPlayerName,
   upsertRecentGroup,
   writeCoordinatorUnlocked,
+  writeSeenBanterState,
+  writeSeenBingoHits,
+  type UnseenBingoSummary,
 } from './lib/utils';
+import { BanterView } from './components/BanterView';
 import { BoardView, type BoardWelcomeMode } from './components/BoardView';
 import { CoordinatorDrawer } from './components/CoordinatorDrawer';
 import { ExportA3Modal } from './components/ExportA3Modal';
@@ -112,6 +124,15 @@ function BingoApp() {
   const [coordinatorUnlocked, setCoordinatorUnlocked] = useState<boolean>(() =>
     readCoordinatorUnlocked(readRouteFromLocation().roomCode),
   );
+  const [seenHitsVersion, setSeenHitsVersion] = useState<number>(0);
+  const [unseenBingosByRoom, setUnseenBingosByRoom] = useState<
+    Record<string, UnseenBingoSummary>
+  >({});
+  const [banterMessages, setBanterMessages] = useState<BanterMessage[]>([]);
+  const [banterLoading, setBanterLoading] = useState<boolean>(false);
+  const [banterError, setBanterError] = useState<string | null>(null);
+  const [seenBanterVersion, setSeenBanterVersion] = useState<number>(0);
+  const [banterDraftQuote, setBanterDraftQuote] = useState<BanterDraftQuote | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const bootstrappedProfileUidRef = useRef<string | null>(null);
@@ -262,6 +283,7 @@ function BingoApp() {
     setCoordinatorUnlocked(readCoordinatorUnlocked(roomCode));
     setExportA3Open(false);
     setPrintPages([]);
+    setBanterDraftQuote(null);
   }, [roomCode]);
 
   // Automatically unlock Coordinator when signed in as the room's creator
@@ -431,6 +453,31 @@ function BingoApp() {
       (err) => {
         console.error('Failed to load approved players:', err);
         setApprovedLoading(false);
+      },
+    );
+    return unsubscribe;
+  }, [shouldLoadApproved, roomCode]);
+
+  // Subscribe to real-time Banter feed (chat + disputes + system notifications)
+  useEffect(() => {
+    if (!shouldLoadApproved || !roomCode) {
+      setBanterMessages([]);
+      setBanterLoading(false);
+      setBanterError(null);
+      return;
+    }
+    setBanterLoading(true);
+    setBanterError(null);
+    const unsubscribe = subscribeBanterMessages(
+      roomCode,
+      (messages) => {
+        setBanterMessages(messages);
+        setBanterLoading(false);
+      },
+      (err) => {
+        console.error('Failed to load banter messages:', err);
+        setBanterError(formatFirestoreUserMessage(err));
+        setBanterLoading(false);
       },
     );
     return unsubscribe;
@@ -841,6 +888,102 @@ function BingoApp() {
   );
   const captainAttentionCount = pendingPlayers.length + pendingBingoClaimsCount;
 
+  const unreadBanterCount = useMemo(() => {
+    void seenBanterVersion;
+    if (!activeRoom || !shouldLoadApproved || banterLoading || activeTab === 'banter') {
+      return 0;
+    }
+    return computeUnreadBanterCount(activeRoom.code, banterMessages, activePlayerId);
+  }, [
+    activeRoom,
+    shouldLoadApproved,
+    banterLoading,
+    activeTab,
+    banterMessages,
+    activePlayerId,
+    seenBanterVersion,
+  ]);
+
+  // Clear unread Banter badge automatically whenever the player is on the Banter tab
+  useEffect(() => {
+    if (activeTab !== 'banter') return;
+    if (!activeRoom || !shouldLoadApproved || banterLoading) return;
+    writeSeenBanterState(activeRoom.code, banterMessages);
+    setSeenBanterVersion((v) => v + 1);
+  }, [activeTab, activeRoom, shouldLoadApproved, banterLoading, banterMessages]);
+
+  const handleDisputeSquareFromWall = useCallback(
+    (target: { playerName: string; predictionText: string; isConfirmed: boolean }) => {
+      setBanterDraftQuote({
+        playerName: target.playerName,
+        predictionText: target.predictionText,
+        quoteText: buildQuoteSnippet(target.playerName, target.predictionText),
+        isConfirmed: target.isConfirmed,
+      });
+      setActiveTab('banter');
+      window.setTimeout(() => {
+        window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'smooth' });
+      }, 90);
+    },
+    [],
+  );
+
+  const activeUnseenBingo = useMemo(() => {
+    void seenHitsVersion;
+    if (!activeRoom || !shouldLoadApproved || approvedLoading) return null;
+    return computeUnseenBingoSummary(activeRoom.code, approvedPlayers, activeRoom.squareCount);
+  }, [activeRoom, shouldLoadApproved, approvedLoading, approvedPlayers, seenHitsVersion]);
+
+  const handleDismissUnseenBingo = useCallback(() => {
+    if (!activeRoom) return;
+    const hitIds = collectConfirmedHits(approvedPlayers, activeRoom.squareCount).map(
+      (hit) => hit.hitId,
+    );
+    writeSeenBingoHits(activeRoom.code, hitIds);
+    setSeenHitsVersion((v) => v + 1);
+  }, [activeRoom, approvedPlayers]);
+
+  // Automatically mark this room's confirmed bingos as seen when visiting the Group Wall
+  useEffect(() => {
+    if (activeTab !== 'wall') return;
+    if (!activeRoom || !shouldLoadApproved || approvedLoading) return;
+    if (!activeUnseenBingo) return;
+    const hitIds = collectConfirmedHits(approvedPlayers, activeRoom.squareCount).map(
+      (hit) => hit.hitId,
+    );
+    writeSeenBingoHits(activeRoom.code, hitIds);
+    setSeenHitsVersion((v) => v + 1);
+  }, [activeTab, activeRoom, shouldLoadApproved, approvedLoading, approvedPlayers, activeUnseenBingo]);
+
+  // Check recent groups on the landing screen for unseen confirmed bingos
+  const recentRoomCodesKey = recentGroups.map((g) => g.roomCode).join('|');
+  useEffect(() => {
+    if (!isLandingScreen || recentGroups.length === 0) return;
+    let cancelled = false;
+    void Promise.allSettled(
+      recentGroups.map(async (group) => {
+        const players = await fetchApprovedPlayers(group.roomCode);
+        return {
+          roomCode: group.roomCode,
+          summary: computeUnseenBingoSummary(group.roomCode, players),
+        };
+      }),
+    ).then((results) => {
+      if (cancelled) return;
+      const nextMap: Record<string, UnseenBingoSummary> = {};
+      for (const result of results) {
+        if (result.status === 'fulfilled' && result.value.summary) {
+          nextMap[result.value.roomCode] = result.value.summary;
+        }
+      }
+      setUnseenBingosByRoom(nextMap);
+    });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isLandingScreen, recentRoomCodesKey, seenHitsVersion]);
+
   return (
     <>
       <div className="relative min-h-screen text-ink flex flex-col print:hidden">
@@ -869,6 +1012,7 @@ function BingoApp() {
               setCoordinatorOpen(false);
               setProfileModalOpen((open) => !open);
             }}
+            unreadBanterCount={unreadBanterCount}
           />
         )}
 
@@ -893,6 +1037,7 @@ function BingoApp() {
               authUserId={authUid}
               onOpenProfile={() => setProfileModalOpen(true)}
               onSaveProfile={handleSaveProfile}
+              unseenBingosByRoom={unseenBingosByRoom}
             />
           ) : roomLoading && !activeRoom ? (
             <LoadingState label="Opening group..." />
@@ -962,14 +1107,14 @@ function BingoApp() {
                 <div
                   role="tablist"
                   aria-label="Board views"
-                  className="md:hidden grid grid-cols-2 gap-1 p-1 mb-6 rounded-xl bg-surface/90 border border-line"
+                  className="md:hidden grid grid-cols-3 gap-1 p-1 mb-6 rounded-xl bg-surface/90 border border-line"
                 >
                   <button
                     type="button"
                     role="tab"
                     aria-selected={activeTab === 'board'}
                     onClick={() => setActiveTab('board')}
-                    className={`min-h-[42px] px-3 py-2 rounded-lg text-sm font-semibold transition-colors whitespace-nowrap ${
+                    className={`min-h-[42px] px-1.5 sm:px-2.5 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap ${
                       activeTab === 'board'
                         ? 'bg-gold text-gold-ink'
                         : 'text-ink-muted hover:text-ink'
@@ -982,13 +1127,34 @@ function BingoApp() {
                     role="tab"
                     aria-selected={activeTab === 'wall'}
                     onClick={() => setActiveTab('wall')}
-                    className={`min-h-[42px] px-3 py-2 rounded-lg text-sm font-semibold transition-colors whitespace-nowrap ${
+                    className={`min-h-[42px] px-1.5 sm:px-2.5 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap ${
                       activeTab === 'wall'
                         ? 'bg-gold text-gold-ink'
                         : 'text-ink-muted hover:text-ink'
                     }`}
                   >
                     Group Wall
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === 'banter'}
+                    onClick={() => setActiveTab('banter')}
+                    className={`min-h-[42px] px-1.5 sm:px-2.5 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap inline-flex items-center justify-center gap-1 ${
+                      activeTab === 'banter'
+                        ? 'bg-gold text-gold-ink'
+                        : 'text-ink-muted hover:text-ink'
+                    }`}
+                  >
+                    <span>Banter</span>
+                    {unreadBanterCount > 0 && activeTab !== 'banter' && (
+                      <span
+                        aria-label={`${unreadBanterCount} unread ${unreadBanterCount === 1 ? 'message' : 'messages'}`}
+                        className="inline-flex items-center justify-center min-w-[16px] h-[16px] px-1 rounded-full bg-gold text-gold-ink text-[10px] font-bold font-tabular leading-none"
+                      >
+                        {unreadBanterCount > 99 ? '99+' : unreadBanterCount}
+                      </span>
+                    )}
                   </button>
                 </div>
               )}
@@ -1011,14 +1177,29 @@ function BingoApp() {
                   onUpdateProfileAndReapply={handleUpdateProfileAndReapply}
                   onCelebrate={showCelebrateToast}
                   onGoHome={goHome}
+                  unseenBingo={activeUnseenBingo}
+                  onDismissUnseenBingo={handleDismissUnseenBingo}
                 />
-              ) : (
+              ) : activeTab === 'wall' ? (
                 <GroupWallView
                   room={activeRoom}
                   approvedPlayers={approvedPlayers}
                   loading={approvedLoading}
                   currentPlayerId={activePlayer.id}
                   currentPlayerPending={activePlayer.status === 'pending'}
+                  onDisputeSquare={handleDisputeSquareFromWall}
+                />
+              ) : (
+                <BanterView
+                  room={activeRoom}
+                  currentPlayer={activePlayer}
+                  approvedPlayers={approvedPlayers}
+                  messages={banterMessages}
+                  loading={banterLoading}
+                  error={banterError}
+                  coordinatorUnlocked={coordinatorUnlocked}
+                  draftQuote={banterDraftQuote}
+                  onClearDraftQuote={() => setBanterDraftQuote(null)}
                 />
               )}
             </main>

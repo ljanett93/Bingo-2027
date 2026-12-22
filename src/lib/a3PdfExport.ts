@@ -4,6 +4,7 @@ import {
   buildA3PdfFilename,
   countCrossedOff,
   formatCrossedDate,
+  getGuessStatus,
   getInitials,
   isCoordinatorPlayer,
   isSafePhotoUrl,
@@ -903,7 +904,7 @@ function drawBingoBox(
 ) {
   const guess = player.guesses[squareIndex];
   const text = guess?.text.trim() ?? '';
-  const crossed = Boolean(guess?.crossedOff);
+  const crossed = getGuessStatus(guess) === 'confirmed';
   const dateLabel = crossed && guess?.crossedDate ? formatCrossedDate(guess.crossedDate) : '';
 
   roundedRectPath(ctx, x, y, metrics.boxW, rowHeight, 14);
@@ -928,16 +929,19 @@ function drawBingoBox(
   ctx.fillStyle = crossed ? COLORS.goldBright : 'rgba(153, 163, 184, 0.72)';
   ctx.fillText(String(squareIndex + 1).padStart(2, '0'), x + padX, topBarY + 2);
 
-  // Top-right physical tick box (empty for wall printing, or checked + BINGO when stamped)
+  // Top-right physical tick box (empty for wall printing, checked when stamped)
   const checkSize = metrics.squareCount >= 9 ? 16 : 18;
   const checkX = x + metrics.boxW - padX - checkSize;
   const checkY = topBarY;
 
   if (crossed) {
     roundedRectPath(ctx, checkX, checkY, checkSize, checkSize, 4);
-    ctx.fillStyle = COLORS.gold;
+    ctx.fillStyle = '#2d5e50';
     ctx.fill();
-    ctx.strokeStyle = COLORS.canvas;
+    ctx.strokeStyle = '#8cd4be';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+    ctx.strokeStyle = '#fbf6ea';
     ctx.lineWidth = 2.4;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
@@ -946,14 +950,6 @@ function drawBingoBox(
     ctx.lineTo(checkX + checkSize * 0.42, checkY + checkSize * 0.72);
     ctx.lineTo(checkX + checkSize * 0.78, checkY + checkSize * 0.31);
     ctx.stroke();
-
-    if (metrics.boxW >= 180) {
-      ctx.textAlign = 'right';
-      ctx.textBaseline = 'middle';
-      ctx.font = `700 ${metrics.squareCount >= 9 ? 11 : 12.5}px ${MONO_FONT}`;
-      ctx.fillStyle = COLORS.goldBright;
-      ctx.fillText('BINGO', checkX - 6, checkY + checkSize / 2 + 0.5);
-    }
   } else {
     roundedRectPath(ctx, checkX, checkY, checkSize, checkSize, 4);
     ctx.strokeStyle = 'rgba(228, 189, 98, 0.55)';
@@ -961,7 +957,7 @@ function drawBingoBox(
     ctx.stroke();
   }
 
-  // Prediction text (or quiet placeholder if blank)
+  // Prediction text (dimmed gently when confirmed so it stays legible under the stamp)
   if (text) {
     ctx.font = `500 ${fontSize}px ${SANS_FONT}`;
     const lineHeight = fontSize * 1.26;
@@ -972,7 +968,7 @@ function drawBingoBox(
 
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
-    ctx.fillStyle = COLORS.ink;
+    ctx.fillStyle = crossed ? 'rgba(208, 200, 184, 0.52)' : COLORS.ink;
     for (const line of lines) {
       ctx.fillText(line, x + padX, textY);
       textY += lineHeight;
@@ -983,6 +979,71 @@ function drawBingoBox(
     ctx.textBaseline = 'middle';
     ctx.fillStyle = 'rgba(153, 163, 184, 0.36)';
     ctx.fillText('—', x + metrics.boxW / 2, y + topInset + textMaxH / 2);
+  }
+
+  // Bold tilted distressed emerald-green "BINGO" rubber stamp across confirmed squares
+  if (crossed) {
+    const centerX = x + metrics.boxW / 2;
+    const centerY = y + topInset + textMaxH / 2;
+    const stampFontSize = Math.round(
+      Math.max(18, Math.min(34, metrics.boxW * 0.145, rowHeight * 0.24)),
+    );
+    const padStampX = Math.round(stampFontSize * 0.62);
+    const padStampY = Math.round(stampFontSize * 0.28);
+
+    ctx.save();
+    // Clip cleanly inside the bingo box so tilted edges never bleed out
+    roundedRectPath(ctx, x + 2, y + 2, metrics.boxW - 4, rowHeight - 4, 12);
+    ctx.clip();
+
+    ctx.translate(centerX, centerY);
+    ctx.rotate(-0.17);
+    ctx.font = `800 ${stampFontSize}px ${DISPLAY_FONT}`;
+    const label = 'BINGO';
+    const letterGap = Math.round(stampFontSize * 0.16);
+    const chars = label.split('');
+    const charWidths = chars.map((ch) => ctx.measureText(ch).width);
+    const totalTextW =
+      charWidths.reduce((sum, w) => sum + w, 0) + letterGap * (chars.length - 1);
+    const stampW = totalTextW + padStampX * 2;
+    const stampH = stampFontSize + padStampY * 2;
+
+    // Translucent emerald stamp backing
+    roundedRectPath(ctx, -stampW / 2, -stampH / 2, stampW, stampH, 8);
+    ctx.fillStyle = 'rgba(19, 40, 35, 0.72)';
+    ctx.fill();
+
+    // Outer distressed dashed rubber-stamp border
+    ctx.strokeStyle = 'rgba(140, 212, 190, 0.92)';
+    ctx.lineWidth = Math.max(2.2, stampFontSize * 0.095);
+    ctx.setLineDash([Math.round(stampFontSize * 0.34), Math.round(stampFontSize * 0.16)]);
+    ctx.stroke();
+
+    // Inner thin hairline border
+    ctx.setLineDash([]);
+    roundedRectPath(
+      ctx,
+      -stampW / 2 + 4.5,
+      -stampH / 2 + 4.5,
+      stampW - 9,
+      stampH - 9,
+      5,
+    );
+    ctx.strokeStyle = 'rgba(45, 94, 80, 0.9)';
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+
+    // Spaced bold serif "BINGO" lettering
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#8cd4be';
+    let cursorX = -totalTextW / 2;
+    chars.forEach((ch, idx) => {
+      ctx.fillText(ch, cursorX, 1);
+      cursorX += charWidths[idx] + letterGap;
+    });
+
+    ctx.restore();
   }
 
   if (dateLabel) {

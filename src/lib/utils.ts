@@ -938,3 +938,206 @@ export function clearLocalUserProfile(): void {
 export function isCoordinatorPlayer(player: Pick<Player, 'isCoordinator' | 'role'>): boolean {
   return player.isCoordinator || player.role === 'coordinator';
 }
+
+export interface ConfirmedHitRef {
+  hitId: string;
+  playerName: string;
+}
+
+export interface UnseenBingoSummary {
+  count: number;
+  label: string;
+  hitIds: string[];
+}
+
+function seenBingoHitsKey(roomCode: string): string {
+  return `bingo_seen_hits_${roomCode.trim().toUpperCase()}`;
+}
+
+export function collectConfirmedHits(
+  players: Player[],
+  squareCount?: number,
+): ConfirmedHitRef[] {
+  const hits: ConfirmedHitRef[] = [];
+  const limitCount =
+    squareCount !== undefined ? normalizeSquareCount(squareCount) : undefined;
+  for (const player of players) {
+    const guesses =
+      limitCount !== undefined ? player.guesses.slice(0, limitCount) : player.guesses;
+    for (const guess of guesses) {
+      if (getGuessStatus(guess) !== 'confirmed') continue;
+      if (!guess.text.trim()) continue;
+      hits.push({
+        hitId: `${player.id}:${guess.id}`,
+        playerName: player.name.trim() || 'Someone',
+      });
+    }
+  }
+  return hits;
+}
+
+export function readSeenBingoHits(roomCode: string): string[] {
+  if (!roomCode || typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(seenBingoHitsKey(roomCode));
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((item): item is string => typeof item === 'string');
+  } catch {
+    return [];
+  }
+}
+
+export function writeSeenBingoHits(roomCode: string, hitIds: string[]): void {
+  if (!roomCode || typeof window === 'undefined') return;
+  try {
+    const unique = Array.from(new Set(hitIds));
+    window.localStorage.setItem(seenBingoHitsKey(roomCode), JSON.stringify(unique));
+  } catch {
+    // Ignore storage quota or restricted-context failures.
+  }
+}
+
+export function computeUnseenBingoSummary(
+  roomCode: string,
+  players: Player[],
+  squareCount?: number,
+): UnseenBingoSummary | null {
+  if (!roomCode) return null;
+  const currentHits = collectConfirmedHits(players, squareCount);
+  if (currentHits.length === 0) return null;
+  const seenSet = new Set(readSeenBingoHits(roomCode));
+  const unseen = currentHits.filter((hit) => !seenSet.has(hit.hitId));
+  if (unseen.length === 0) return null;
+  const label =
+    unseen.length === 1
+      ? `🎉 ${unseen[0].playerName} got a Bingo!`
+      : `🎉 ${unseen.length} new Bingos in this group!`;
+  return {
+    count: unseen.length,
+    label,
+    hitIds: currentHits.map((hit) => hit.hitId),
+  };
+}
+
+export interface SeenBanterState {
+  lastSeenMs: number;
+  seenIds: string[];
+}
+
+function seenBanterKey(roomCode: string): string {
+  return `bingo_seen_msg_${roomCode.trim().toUpperCase()}`;
+}
+
+export function readSeenBanterState(roomCode: string): SeenBanterState {
+  if (!roomCode || typeof window === 'undefined') {
+    return { lastSeenMs: 0, seenIds: [] };
+  }
+  try {
+    const raw = window.localStorage.getItem(seenBanterKey(roomCode));
+    if (!raw) return { lastSeenMs: 0, seenIds: [] };
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') {
+      return { lastSeenMs: 0, seenIds: [] };
+    }
+    const rec = parsed as Partial<SeenBanterState>;
+    const lastSeenMs =
+      typeof rec.lastSeenMs === 'number' && Number.isFinite(rec.lastSeenMs)
+        ? rec.lastSeenMs
+        : 0;
+    const seenIds = Array.isArray(rec.seenIds)
+      ? rec.seenIds.filter((id): id is string => typeof id === 'string').slice(-150)
+      : [];
+    return { lastSeenMs, seenIds };
+  } catch {
+    return { lastSeenMs: 0, seenIds: [] };
+  }
+}
+
+export function writeSeenBanterState(
+  roomCode: string,
+  messages: Array<{ id: string; createdAt: { toMillis: () => number } | null }>,
+): void {
+  if (!roomCode || typeof window === 'undefined') return;
+  try {
+    let maxMs = Date.now();
+    for (const msg of messages) {
+      const ms = msg.createdAt ? msg.createdAt.toMillis() : 0;
+      if (ms > maxMs) maxMs = ms;
+    }
+    const payload: SeenBanterState = {
+      lastSeenMs: maxMs,
+      seenIds: messages.map((m) => m.id).slice(-150),
+    };
+    window.localStorage.setItem(seenBanterKey(roomCode), JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota or restricted-context failures.
+  }
+}
+
+export function computeUnreadBanterCount(
+  roomCode: string,
+  messages: Array<{
+    id: string;
+    playerId: string | null;
+    type: string;
+    createdAt: { toMillis: () => number } | null;
+  }>,
+  currentPlayerId: string | null,
+): number {
+  if (!roomCode || messages.length === 0) return 0;
+  const seen = readSeenBanterState(roomCode);
+  const seenSet = new Set(seen.seenIds);
+  let unread = 0;
+  for (const msg of messages) {
+    if (seenSet.has(msg.id)) continue;
+    // Do not count the player's own chat/dispute messages as unread
+    if (msg.type !== 'system' && currentPlayerId && msg.playerId === currentPlayerId) {
+      continue;
+    }
+    const msgMs = msg.createdAt ? msg.createdAt.toMillis() : 0;
+    if (seen.lastSeenMs > 0 && msgMs > 0 && msgMs <= seen.lastSeenMs) {
+      continue;
+    }
+    unread += 1;
+  }
+  return unread;
+}
+
+export function formatRelativeTime(createdAtMs: number | null, nowMs: number = Date.now()): string {
+  if (!createdAtMs || !Number.isFinite(createdAtMs)) return 'Just now';
+  const diffSec = Math.max(0, Math.floor((nowMs - createdAtMs) / 1000));
+  if (diffSec < 45) return 'Just now';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+
+  const created = new Date(createdAtMs);
+  const now = new Date(nowMs);
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  if (
+    created.getFullYear() === yesterday.getFullYear() &&
+    created.getMonth() === yesterday.getMonth() &&
+    created.getDate() === yesterday.getDate()
+  ) {
+    return 'Yesterday';
+  }
+  const diffDays = Math.floor(diffHr / 24);
+  if (diffDays < 7) return `${diffDays}d ago`;
+  return new Intl.DateTimeFormat('en-GB', {
+    day: 'numeric',
+    month: 'short',
+  }).format(created);
+}
+
+export function buildQuoteSnippet(playerName: string, predictionText: string): string {
+  const cleanName = playerName.trim() || 'Player';
+  const cleanText = predictionText.trim();
+  const full = `${cleanName}: ${cleanText}`;
+  if (full.length <= LIMITS.QUOTE_TEXT_MAX) return full;
+  return `${full.slice(0, LIMITS.QUOTE_TEXT_MAX - 1).trimEnd()}…`;
+}
+
+

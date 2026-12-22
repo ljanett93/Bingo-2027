@@ -1,5 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Check, Clock, Pencil, RotateCcw, Sparkles } from 'lucide-react';
+import {
+  AlertTriangle,
+  Check,
+  Clock,
+  MessageSquareWarning,
+  Pencil,
+  RotateCcw,
+  Sparkles,
+} from 'lucide-react';
 import { LIMITS, type FactCheckFlag, type Guess } from '../types/bingo';
 import {
   formatCrossedDate,
@@ -22,6 +30,7 @@ interface BingoSquareProps {
   onDraftChange?: (index: number, nextText: string) => void;
   onSaveText?: (index: number, nextText: string) => void;
   onToggleBingo?: (index: number, buttonEl: HTMLElement | null) => void;
+  onBanter?: () => void;
   className?: string;
 }
 
@@ -38,6 +47,7 @@ export function BingoSquare({
   onDraftChange,
   onSaveText,
   onToggleBingo,
+  onBanter,
   className = '',
 }: BingoSquareProps) {
   const [isEditing, setIsEditing] = useState(false);
@@ -166,41 +176,44 @@ export function BingoSquare({
           {squareNumber}
         </span>
 
-        {isConfirmed && (
-          <span
-            aria-label="Confirmed bingo"
-            className={`font-display text-[11px] font-bold tracking-[0.14em] text-gold-bright border border-gold/80 rounded px-1.5 py-0.5 leading-none select-none ${
-              justStamped ? 'animate-stamp-pop' : '-rotate-[6deg]'
-            }`}
-          >
-            BINGO
-          </span>
-        )}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {isPending && (
+            <span
+              aria-label="Claim pending Group Captain approval"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-gold/15 border border-amber-line text-[11px] font-semibold text-amber-ink leading-none whitespace-nowrap select-none"
+            >
+              <Clock className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+              <span>Pending</span>
+            </span>
+          )}
 
-        {isPending && (
-          <span
-            aria-label="Claim pending Group Captain approval"
-            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-gold/15 border border-amber-line text-[11px] font-semibold text-amber-ink leading-none whitespace-nowrap select-none"
-          >
-            <Clock className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-            <span>Pending</span>
-          </span>
-        )}
+          {isOpen && canEdit && hasText && !isEditing && (
+            <button
+              type="button"
+              onClick={startEditing}
+              aria-label={`Edit prediction ${index + 1}`}
+              className="text-ink-subtle hover:text-gold-bright transition-colors p-1 -m-1 rounded focus-visible:outline-2 focus-visible:outline-gold"
+            >
+              <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          )}
 
-        {isOpen && canEdit && hasText && !isEditing && (
-          <button
-            type="button"
-            onClick={startEditing}
-            aria-label={`Edit prediction ${index + 1}`}
-            className="text-ink-subtle hover:text-gold-bright transition-colors p-1 -m-1 rounded focus-visible:outline-2 focus-visible:outline-gold"
-          >
-            <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
-          </button>
-        )}
+          {readOnly && hasText && onBanter && (
+            <button
+              type="button"
+              onClick={onBanter}
+              aria-label={`Banter or dispute prediction ${index + 1}`}
+              title="Banter / dispute"
+              className="text-ink-subtle/75 hover:text-gold-bright transition-colors p-1 -m-1 rounded focus-visible:outline-2 focus-visible:outline-gold"
+            >
+              <MessageSquareWarning className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Prediction body / inline editor */}
-      <div className="flex-1 flex flex-col justify-center my-1">
+      <div className="relative flex-1 flex flex-col justify-center my-1">
         {isEditing ? (
           <div className="flex flex-col gap-2">
             <label htmlFor={`guess-input-${guess.id}`} className="sr-only">
@@ -271,9 +284,7 @@ export function BingoSquare({
                 className={`${
                   compact ? 'text-xs sm:text-sm' : 'text-sm sm:text-[15px]'
                 } leading-snug font-medium break-words ${
-                  isConfirmed
-                    ? 'text-ink-muted line-through decoration-gold/80 decoration-[1.5px]'
-                    : 'text-ink'
+                  isConfirmed ? 'text-ink-muted/60' : 'text-ink'
                 }`}
               >
                 {guess.text}
@@ -296,9 +307,7 @@ export function BingoSquare({
               className={`${
                 compact ? 'text-xs sm:text-sm' : 'text-sm sm:text-[15px]'
               } leading-snug font-medium break-words ${
-                isConfirmed
-                  ? 'text-ink-muted line-through decoration-gold/80 decoration-[1.5px]'
-                  : 'text-ink'
+                isConfirmed ? 'text-ink-muted/60' : 'text-ink'
               }`}
             >
               {guess.text}
@@ -311,9 +320,7 @@ export function BingoSquare({
                 className={`${
                   compact ? 'text-xs sm:text-sm' : 'text-sm sm:text-[15px]'
                 } leading-snug font-medium break-words ${
-                  isConfirmed
-                    ? 'text-ink-muted line-through decoration-gold/80 decoration-[1.5px]'
-                    : 'text-ink'
+                  isConfirmed ? 'text-ink-muted/60' : 'text-ink'
                 }`}
               >
                 {guess.text}
@@ -321,6 +328,23 @@ export function BingoSquare({
             ) : (
               <p className="text-xs text-ink-subtle italic">No prediction yet</p>
             )}
+          </div>
+        )}
+
+        {!isEditing && isConfirmed && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none select-none absolute inset-0 flex items-center justify-center z-10 overflow-hidden"
+          >
+            <span
+              className={`inline-flex items-center justify-center rounded-md border-2 border-dashed border-pine-ink/90 bg-pine-soft/75 ring-1 ring-inset ring-pine-line/85 shadow-[0_0_0_1px_rgba(45,94,80,0.45)] font-display font-extrabold uppercase text-pine-ink leading-none whitespace-nowrap opacity-95 ${
+                compact
+                  ? 'px-2.5 py-1 text-sm sm:text-base tracking-[0.16em]'
+                  : 'px-3.5 py-1.5 text-xl sm:text-2xl tracking-[0.2em]'
+              } ${justStamped ? 'animate-stamp-pop' : '-rotate-[10deg]'}`}
+            >
+              BINGO
+            </span>
           </div>
         )}
 

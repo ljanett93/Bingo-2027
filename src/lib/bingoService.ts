@@ -18,6 +18,8 @@ import {
 import {
   LIMITS,
   SQUARE_IDS,
+  type BanterMessage,
+  type BanterMessageType,
   type BoardStatus,
   type FactCheckFlag,
   type Guess,
@@ -470,6 +472,23 @@ export async function findPlayerByUserId(
   }
 }
 
+export async function fetchApprovedPlayers(roomCode: string): Promise<Player[]> {
+  const database = requireDb();
+  if (!LIMITS.ROOM_CODE_PATTERN.test(roomCode)) return [];
+  const path = `rooms/${roomCode}/players`;
+  try {
+    const q = query(
+      collection(database, 'rooms', roomCode, 'players'),
+      where('status', '==', 'approved'),
+      limit(LIMITS.MAX_PLAYERS_QUERY),
+    );
+    const snapshot = await getDocs(q);
+    return snapshot.docs.map((d) => mapPlayer(d.id, d.data()));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
 export interface JoinRoomInput {
   name: string;
   email: string;
@@ -693,6 +712,11 @@ export async function confirmBingoSquare(
       : g,
   );
   await updatePlayerGuesses(roomCode, player.id, nextGuesses);
+  void postSystemBanterMessage(
+    roomCode,
+    `🎉 ${player.name} got a Bingo: ${target.text.trim()}`,
+    player.id,
+  );
   return nextGuesses;
 }
 
@@ -727,6 +751,7 @@ export async function submitPlayerBoard(
   guesses: Guess[],
   factCheckFlags: FactCheckFlag[] = [],
   expectedSquareCount?: number,
+  playerName?: string,
 ): Promise<void> {
   const database = requireDb();
   const path = `rooms/${roomCode}/players/${playerId}`;
@@ -745,6 +770,14 @@ export async function submitPlayerBoard(
       rejectedAt: null,
       factCheckFlags: cleanFlags,
     });
+    const cleanName = playerName?.trim();
+    if (cleanName) {
+      void postSystemBanterMessage(
+        roomCode,
+        `🔒 ${cleanName} locked in their 2027 board`,
+        playerId,
+      );
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -783,6 +816,7 @@ export async function rejectPlayerBoard(
   roomCode: string,
   playerId: string,
   reason: string,
+  playerName?: string,
 ): Promise<string> {
   const database = requireDb();
   const path = `rooms/${roomCode}/players/${playerId}`;
@@ -798,6 +832,14 @@ export async function rejectPlayerBoard(
       rejectedAt: serverTimestamp(),
       factCheckFlags: [],
     });
+    const cleanName = playerName?.trim();
+    if (cleanName) {
+      void postSystemBanterMessage(
+        roomCode,
+        `↩️ ${cleanName}'s board was sent back for a tweak`,
+        playerId,
+      );
+    }
     return cleanReason;
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
@@ -931,6 +973,146 @@ export async function removePlayer(roomCode: string, playerId: string): Promise<
   const path = `rooms/${roomCode}/players/${playerId}`;
   try {
     await deleteDoc(doc(database, 'rooms', roomCode, 'players', playerId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+function mapBanterMessage(id: string, data: DocumentData): BanterMessage {
+  const rawType = data.type;
+  const type: BanterMessageType =
+    rawType === 'system' || rawType === 'dispute' ? rawType : 'chat';
+  const rawPlayerId = typeof data.playerId === 'string' ? data.playerId.trim() : null;
+  const playerId = rawPlayerId && LIMITS.PLAYER_ID_PATTERN.test(rawPlayerId) ? rawPlayerId : null;
+  const rawQuote = typeof data.quoteText === 'string' ? data.quoteText.trim() : '';
+  return {
+    id,
+    type,
+    authorName:
+      typeof data.authorName === 'string' && data.authorName.trim()
+        ? data.authorName.trim().slice(0, LIMITS.PLAYER_NAME_MAX)
+        : type === 'system'
+          ? '2027 Bingo'
+          : 'Player',
+    authorAvatar: isSafePhotoUrl(data.authorAvatar) ? data.authorAvatar : null,
+    playerId,
+    text: typeof data.text === 'string' ? data.text.trim().slice(0, LIMITS.MESSAGE_TEXT_MAX) : '',
+    quoteText: rawQuote ? rawQuote.slice(0, LIMITS.QUOTE_TEXT_MAX) : null,
+    createdAt: data.createdAt ?? null,
+  };
+}
+
+export function subscribeBanterMessages(
+  roomCode: string,
+  onData: (messages: BanterMessage[]) => void,
+  onError: (error: unknown) => void,
+): Unsubscribe {
+  const database = requireDb();
+  const path = `rooms/${roomCode}/messages`;
+  const q = query(
+    collection(database, 'rooms', roomCode, 'messages'),
+    where('type', 'in', ['chat', 'system', 'dispute']),
+    limit(LIMITS.MAX_MESSAGES_QUERY),
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items = snapshot.docs.map((d) => mapBanterMessage(d.id, d.data()));
+      items.sort((a, b) => {
+        const aMs = a.createdAt ? a.createdAt.toMillis() : Number.MAX_SAFE_INTEGER;
+        const bMs = b.createdAt ? b.createdAt.toMillis() : Number.MAX_SAFE_INTEGER;
+        if (aMs !== bMs) return aMs - bMs;
+        return a.id.localeCompare(b.id);
+      });
+      onData(items);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError(wrapped);
+      }
+    },
+  );
+}
+
+export interface PostBanterMessageInput {
+  type: BanterMessageType;
+  authorName: string;
+  authorAvatar?: string | null;
+  playerId: string | null;
+  text: string;
+  quoteText?: string | null;
+}
+
+export async function postBanterMessage(
+  roomCode: string,
+  input: PostBanterMessageInput,
+): Promise<string> {
+  const database = requireDb();
+  const cleanText = input.text.trim().slice(0, LIMITS.MESSAGE_TEXT_MAX);
+  if (!cleanText) {
+    throw new Error('Write a message before sending.');
+  }
+  const cleanAuthor =
+    input.authorName.trim().slice(0, LIMITS.PLAYER_NAME_MAX) ||
+    (input.type === 'system' ? '2027 Bingo' : 'Player');
+  const cleanAvatar = isSafePhotoUrl(input.authorAvatar) ? input.authorAvatar : null;
+  const rawPlayerId = typeof input.playerId === 'string' ? input.playerId.trim() : null;
+  const cleanPlayerId =
+    rawPlayerId && LIMITS.PLAYER_ID_PATTERN.test(rawPlayerId) ? rawPlayerId : null;
+  const rawQuote = typeof input.quoteText === 'string' ? input.quoteText.trim() : '';
+  const cleanQuote = rawQuote ? rawQuote.slice(0, LIMITS.QUOTE_TEXT_MAX) : null;
+  const messageId = generatePlayerId();
+  const path = `rooms/${roomCode}/messages/${messageId}`;
+
+  try {
+    await setDoc(doc(database, 'rooms', roomCode, 'messages', messageId), {
+      type: input.type,
+      authorName: cleanAuthor,
+      authorAvatar: cleanAvatar,
+      playerId: cleanPlayerId,
+      text: cleanText,
+      quoteText: cleanQuote,
+      createdAt: serverTimestamp(),
+    });
+    return messageId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function postSystemBanterMessage(
+  roomCode: string,
+  text: string,
+  playerId: string | null = null,
+): Promise<void> {
+  if (!LIMITS.ROOM_CODE_PATTERN.test(roomCode)) return;
+  const cleanText = text.trim().slice(0, LIMITS.MESSAGE_TEXT_MAX);
+  if (!cleanText) return;
+  try {
+    await postBanterMessage(roomCode, {
+      type: 'system',
+      authorName: '2027 Bingo',
+      authorAvatar: null,
+      playerId,
+      text: cleanText,
+      quoteText: null,
+    });
+  } catch (err) {
+    // System activity notifications should never block core Bingo/board actions.
+    console.error('Failed to post system banter notification:', err);
+  }
+}
+
+export async function deleteBanterMessage(
+  roomCode: string,
+  messageId: string,
+): Promise<void> {
+  const database = requireDb();
+  const path = `rooms/${roomCode}/messages/${messageId}`;
+  try {
+    await deleteDoc(doc(database, 'rooms', roomCode, 'messages', messageId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }

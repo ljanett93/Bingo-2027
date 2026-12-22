@@ -82,7 +82,7 @@ export function RejectBoardModal({
     setSubmitting(true);
     setError(null);
     try {
-      const savedReason = await rejectPlayerBoard(room.code, player.id, cleanReason);
+      const savedReason = await rejectPlayerBoard(room.code, player.id, cleanReason, player.name);
       setSubmittedReason(savedReason);
       onRejected(player, savedReason);
 

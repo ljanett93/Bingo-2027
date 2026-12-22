@@ -1,5 +1,15 @@
 import { useMemo, useState } from 'react';
-import { AlertTriangle, Check, ChevronDown, Copy, Crown, Lock, Users } from 'lucide-react';
+import {
+  AlertTriangle,
+  Check,
+  ChevronDown,
+  Copy,
+  Crown,
+  Lock,
+  Medal,
+  Trophy,
+  Users,
+} from 'lucide-react';
 import type { Player, Room } from '../types/bingo';
 import {
   buildInviteUrl,
@@ -13,9 +23,9 @@ import {
   getMiniStripWidthClass,
   getPlayerBoardStatus,
   getProgressGridColsClass,
+  getTodayIsoDate,
   normalizeGuessesForCount,
   normalizeSquareCount,
-  sortPlayersForLeaderboard,
 } from '../lib/utils';
 import { BingoSquare } from './BingoSquare';
 import { PlayerAvatar } from './PlayerAvatar';
@@ -28,6 +38,39 @@ interface GroupWallViewProps {
   loading: boolean;
   currentPlayerId: string | null;
   currentPlayerPending: boolean;
+  onDisputeSquare?: (target: {
+    playerName: string;
+    predictionText: string;
+    isConfirmed: boolean;
+  }) => void;
+}
+
+const WINNER_CROWN_DATE = '2027-12-31';
+
+function formatOrdinal(n: number): string {
+  const mod100 = n % 100;
+  if (mod100 >= 11 && mod100 <= 13) return `${n}th`;
+  switch (n % 10) {
+    case 1:
+      return `${n}st`;
+    case 2:
+      return `${n}nd`;
+    case 3:
+      return `${n}rd`;
+    default:
+      return `${n}th`;
+  }
+}
+
+function formatBingoCount(count: number): string {
+  return count === 1 ? '1 Bingo' : `${count} Bingos`;
+}
+
+function formatLeaderNames(names: string[]): string {
+  if (names.length === 0) return '';
+  if (names.length === 1) return names[0];
+  if (names.length === 2) return `${names[0]} & ${names[1]}`;
+  return `${names.slice(0, -1).join(', ')} & ${names[names.length - 1]}`;
 }
 
 export function GroupWallView({
@@ -36,18 +79,52 @@ export function GroupWallView({
   loading,
   currentPlayerId,
   currentPlayerPending,
+  onDisputeSquare,
 }: GroupWallViewProps) {
-  const ranked = useMemo(
-    () => sortPlayersForLeaderboard(approvedPlayers),
-    [approvedPlayers],
-  );
-
   const squareCount = normalizeSquareCount(room.squareCount);
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const [copiedInvite, setCopiedInvite] = useState(false);
 
+  const rows = useMemo(() => {
+    const prepared = approvedPlayers
+      .map((player) => {
+        const normalizedGuesses = normalizeGuessesForCount(player.guesses, squareCount);
+        return {
+          player,
+          normalizedGuesses,
+          score: countCrossedOff(normalizedGuesses),
+          pending: countPendingSquares(normalizedGuesses),
+          written: countWritten(normalizedGuesses),
+        };
+      })
+      .sort((a, b) => {
+        if (b.score !== a.score) return b.score - a.score;
+        if (b.written !== a.written) return b.written - a.written;
+        return a.player.name.localeCompare(b.player.name, undefined, { sensitivity: 'base' });
+      });
+
+    const scoreCounts = new Map<number, number>();
+    for (const item of prepared) {
+      scoreCounts.set(item.score, (scoreCounts.get(item.score) ?? 0) + 1);
+    }
+
+    let previousScore = -1;
+    let previousRank = 1;
+    return prepared.map((item, index) => {
+      const rank = item.score === previousScore ? previousRank : index + 1;
+      previousScore = item.score;
+      previousRank = rank;
+      const isTied = (scoreCounts.get(item.score) ?? 0) > 1;
+      return {
+        ...item,
+        rank,
+        isTied,
+      };
+    });
+  }, [approvedPlayers, squareCount]);
+
   const allExpanded =
-    ranked.length > 0 && ranked.every((p) => Boolean(expandedIds[p.id]));
+    rows.length > 0 && rows.every((r) => Boolean(expandedIds[r.player.id]));
 
   const togglePlayer = (playerId: string) => {
     setExpandedIds((prev) => ({ ...prev, [playerId]: !prev[playerId] }));
@@ -58,8 +135,8 @@ export function GroupWallView({
       setExpandedIds({});
     } else {
       const next: Record<string, boolean> = {};
-      ranked.forEach((p) => {
-        next[p.id] = true;
+      rows.forEach((r) => {
+        next[r.player.id] = true;
       });
       setExpandedIds(next);
     }
@@ -73,30 +150,15 @@ export function GroupWallView({
     }
   };
 
-  const totalBingos = ranked.reduce((sum, p) => sum + countCrossedOff(p.guesses), 0);
-  const topScore = ranked.length > 0 ? countCrossedOff(ranked[0].guesses) : 0;
-
-  let previousScore = -1;
-  let previousRank = 1;
-  const rows = ranked.map((player, index) => {
-    const normalizedGuesses = normalizeGuessesForCount(player.guesses, squareCount);
-    const score = countCrossedOff(normalizedGuesses);
-    const rank = score === previousScore ? previousRank : index + 1;
-    previousScore = score;
-    previousRank = rank;
-    return {
-      player,
-      normalizedGuesses,
-      score,
-      pending: countPendingSquares(normalizedGuesses),
-      rank,
-      written: countWritten(normalizedGuesses),
-    };
-  });
+  const totalBingos = rows.reduce((sum, r) => sum + r.score, 0);
+  const topScore = rows.length > 0 ? rows[0].score : 0;
+  const leaders = topScore > 0 ? rows.filter((r) => r.score === topScore) : [];
+  const leaderNames = formatLeaderNames(leaders.map((l) => l.player.name));
+  const isCrownedDate = getTodayIsoDate() >= WINNER_CROWN_DATE;
 
   return (
     <section aria-label="Group wall and leaderboard">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-6 mb-6 border-b border-line">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 mb-5 border-b border-line">
         <div className="min-w-0">
           <p className="text-xs sm:text-sm text-ink-subtle truncate mb-1">
             {room.name}
@@ -107,14 +169,14 @@ export function GroupWallView({
           <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-2">
             <RoomCodeBadge roomCode={room.code} size="md" />
             <p className="text-xs sm:text-sm text-ink-muted font-tabular">
-              {ranked.length} {ranked.length === 1 ? 'approved player' : 'approved players'} ·{' '}
+              {rows.length} {rows.length === 1 ? 'approved player' : 'approved players'} ·{' '}
               {totalBingos} {totalBingos === 1 ? 'bingo hit' : 'bingos hit'}
             </p>
           </div>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          {ranked.length > 0 && (
+          {rows.length > 0 && (
             <button
               type="button"
               onClick={toggleAll}
@@ -143,6 +205,95 @@ export function GroupWallView({
         </div>
       </div>
 
+      {/* Top Leader / 31 Dec 2027 Winner Banner */}
+      {!loading && rows.length > 0 && (
+        <div
+          role="status"
+          aria-live="polite"
+          className={`mb-5 rounded-2xl border px-4 py-3.5 sm:px-5 sm:py-4 flex items-center gap-3.5 transition-colors ${
+            isCrownedDate && leaders.length > 0
+              ? 'bg-gradient-to-r from-gold-soft via-surface-elevated to-gold-soft border-gold/80 shadow-md'
+              : leaders.length > 0
+                ? 'bg-surface/95 border-gold/55'
+                : 'bg-surface/85 border-line'
+          }`}
+        >
+          <div
+            className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border ${
+              isCrownedDate && leaders.length > 0
+                ? 'bg-gold text-gold-ink border-gold-bright/80'
+                : leaders.length > 0
+                  ? 'bg-gold-soft text-gold-bright border-gold/55'
+                  : 'bg-surface-muted text-ink-subtle border-line-strong'
+            }`}
+            aria-hidden="true"
+          >
+            {isCrownedDate && leaders.length > 0 ? (
+              <Trophy className="w-5 h-5" />
+            ) : leaders.length > 0 ? (
+              <Crown className="w-5 h-5" />
+            ) : (
+              <Trophy className="w-5 h-5 opacity-75" />
+            )}
+          </div>
+
+          <div className="min-w-0 flex-1">
+            {isCrownedDate ? (
+              leaders.length > 0 ? (
+                <>
+                  <p className="text-sm sm:text-base font-bold text-gold-bright leading-snug break-words">
+                    {leaders.length > 1
+                      ? `🏆 2027 Co-Champions: ${leaderNames} (${formatBingoCount(topScore)})`
+                      : `🏆 2027 Champion: ${leaderNames} (${formatBingoCount(topScore)})`}
+                  </p>
+                  <p className="text-xs text-ink-muted mt-0.5 font-tabular">
+                    Final standings · 1 right = 1 bingo
+                  </p>
+                </>
+              ) : (
+                <>
+                  <p className="text-sm sm:text-base font-semibold text-ink leading-snug">
+                    No bingos yet — 2027 wrapped up level
+                  </p>
+                  <p className="text-xs text-ink-subtle mt-0.5">
+                    31 December 2027 · 1 right = 1 bingo
+                  </p>
+                </>
+              )
+            ) : leaders.length === 0 ? (
+              <>
+                <p className="text-sm sm:text-base font-semibold text-ink leading-snug">
+                  No bingos yet — winner crowned 31 December 2027
+                </p>
+                <p className="text-xs text-ink-subtle mt-0.5">
+                  1 right = 1 bingo · Live leaderboard updates as Group Captain confirms hits
+                </p>
+              </>
+            ) : leaders.length > 1 ? (
+              <>
+                <p className="text-sm sm:text-base font-bold text-ink leading-snug break-words font-tabular">
+                  <span className="text-gold-bright">Tied for 1st:</span> {leaderNames} ·{' '}
+                  <span className="text-gold-bright">{formatBingoCount(topScore)}</span>
+                </p>
+                <p className="text-xs text-ink-muted mt-0.5">
+                  Winner crowned 31 December 2027
+                </p>
+              </>
+            ) : (
+              <>
+                <p className="text-sm sm:text-base font-bold text-ink leading-snug break-words font-tabular">
+                  <span className="text-gold-bright">Current Leader:</span> {leaderNames} ·{' '}
+                  <span className="text-gold-bright">{formatBingoCount(topScore)}</span>
+                </p>
+                <p className="text-xs text-ink-muted mt-0.5">
+                  Winner crowned 31 December 2027
+                </p>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
       {loading ? (
         <div className="space-y-3" aria-busy="true" aria-label="Loading leaderboard">
           {[0, 1, 2].map((i) => (
@@ -166,10 +317,14 @@ export function GroupWallView({
         </div>
       ) : (
         <div className="bg-surface/92 backdrop-blur-sm border border-line rounded-2xl divide-y divide-line overflow-hidden">
-          {rows.map(({ player, normalizedGuesses, score, pending, rank, written }) => {
+          {rows.map(({ player, normalizedGuesses, score, pending, rank, isTied, written }) => {
             const isExpanded = Boolean(expandedIds[player.id]);
             const isYou = player.id === currentPlayerId;
-            const isLeader = rank === 1 && topScore > 0;
+            const hasAnyHits = topScore > 0;
+            const isFirst = hasAnyHits && rank === 1;
+            const isSecond = hasAnyHits && rank === 2 && score > 0;
+            const isThird = hasAnyHits && rank === 3 && score > 0;
+            const rankLabel = `${isTied ? '=' : ''}${formatOrdinal(rank)}`;
             const boardStatus = getPlayerBoardStatus(player);
             const isLocked = player.boardLocked || room.locked;
             const flagCount = player.factCheckFlags?.length ?? 0;
@@ -182,19 +337,62 @@ export function GroupWallView({
                   onClick={() => togglePlayer(player.id)}
                   aria-expanded={isExpanded}
                   aria-controls={panelId}
-                  className="w-full min-h-[74px] px-4 sm:px-6 py-3.5 text-left flex items-center justify-between gap-3 sm:gap-4 hover:bg-surface-elevated/80 transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-gold"
+                  className={`w-full min-h-[78px] px-3.5 sm:px-6 py-3.5 text-left flex items-center justify-between gap-2.5 sm:gap-4 transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-gold ${
+                    isFirst
+                      ? 'bg-gold-soft/35 hover:bg-gold-soft/55'
+                      : 'hover:bg-surface-elevated/80'
+                  }`}
                 >
-                  <div className="flex items-center gap-3 sm:gap-4 min-w-0 flex-1">
-                    {/* Rank */}
-                    <div className="w-6 shrink-0 flex items-center justify-center">
-                      {isLeader ? (
-                        <Crown
-                          className="w-5 h-5 text-gold-bright"
-                          aria-label="Rank 1 leader"
-                        />
+                  <div className="flex items-center gap-2.5 sm:gap-4 min-w-0 flex-1">
+                    {/* Rank badge */}
+                    <div className="w-11 sm:w-12 shrink-0 flex items-center justify-center">
+                      {isFirst ? (
+                        <span
+                          aria-label={isTied ? 'Tied for 1st place' : '1st place'}
+                          className="inline-flex flex-col items-center justify-center w-11 py-1 rounded-xl bg-gold-soft border border-gold/75 text-gold-bright leading-none gap-0.5"
+                        >
+                          <Crown className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          <span className="font-mono text-[10px] font-bold font-tabular">
+                            {rankLabel}
+                          </span>
+                        </span>
+                      ) : isSecond ? (
+                        <span
+                          aria-label={isTied ? 'Tied for 2nd place' : '2nd place'}
+                          className="inline-flex flex-col items-center justify-center w-11 py-1 rounded-xl bg-surface-muted border border-slate-300/50 text-slate-200 leading-none gap-0.5"
+                        >
+                          <Medal className="w-3.5 h-3.5 shrink-0 text-slate-200" aria-hidden="true" />
+                          <span className="font-mono text-[10px] font-bold font-tabular">
+                            {rankLabel}
+                          </span>
+                        </span>
+                      ) : isThird ? (
+                        <span
+                          aria-label={isTied ? 'Tied for 3rd place' : '3rd place'}
+                          className="inline-flex flex-col items-center justify-center w-11 py-1 rounded-xl bg-amber-bg/70 border border-amber-600/65 text-amber-300 leading-none gap-0.5"
+                        >
+                          <Medal className="w-3.5 h-3.5 shrink-0 text-amber-400" aria-hidden="true" />
+                          <span className="font-mono text-[10px] font-bold font-tabular">
+                            {rankLabel}
+                          </span>
+                        </span>
+                      ) : hasAnyHits ? (
+                        <span
+                          aria-label={
+                            isTied
+                              ? `Tied for ${formatOrdinal(rank)} place`
+                              : `${formatOrdinal(rank)} place`
+                          }
+                          className="font-mono text-xs font-semibold text-ink-subtle font-tabular"
+                        >
+                          {rankLabel}
+                        </span>
                       ) : (
-                        <span className="font-mono text-sm font-medium text-ink-subtle font-tabular">
-                          {rank}
+                        <span
+                          aria-label="No bingos hit yet"
+                          className="font-mono text-sm font-medium text-ink-subtle/70"
+                        >
+                          —
                         </span>
                       )}
                     </div>
@@ -208,8 +406,8 @@ export function GroupWallView({
 
                     {/* Name, lock status & written count */}
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <p className="text-sm sm:text-base font-semibold text-ink truncate">
+                      <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 min-w-0">
+                        <p className="text-sm sm:text-base font-semibold text-ink truncate max-w-full">
                           {player.name}
                           {isYou && (
                             <span className="font-normal text-gold-bright"> (You)</span>
@@ -247,10 +445,10 @@ export function GroupWallView({
                     </div>
                   </div>
 
-                  {/* Mini square strip + score + chevron */}
-                  <div className="flex items-center gap-3 sm:gap-5 shrink-0">
+                  {/* Mini square strip + Bingo score + chevron */}
+                  <div className="flex items-center gap-2.5 sm:gap-5 shrink-0">
                     <div
-                      className={`hidden sm:grid ${getProgressGridColsClass(squareCount)} gap-1 ${getMiniStripWidthClass(squareCount)}`}
+                      className={`hidden md:grid ${getProgressGridColsClass(squareCount)} gap-1 ${getMiniStripWidthClass(squareCount)}`}
                       aria-hidden="true"
                     >
                       {normalizedGuesses.map((g) => {
@@ -272,17 +470,22 @@ export function GroupWallView({
                       })}
                     </div>
 
-                    <span
-                      className={`font-mono text-xs sm:text-sm font-semibold font-tabular min-w-[4.5rem] sm:min-w-[5rem] text-right whitespace-nowrap ${
-                        score === squareCount || isLeader
-                          ? 'text-gold-bright'
-                          : score > 0
-                            ? 'text-ink'
-                            : 'text-ink-subtle'
-                      }`}
-                    >
-                      {score}/{squareCount} hit
-                    </span>
+                    <div className="text-right min-w-[4.6rem] sm:min-w-[5.25rem]">
+                      <p
+                        className={`text-sm sm:text-base font-bold font-tabular leading-tight whitespace-nowrap ${
+                          score === squareCount || isFirst
+                            ? 'text-gold-bright'
+                            : score > 0
+                              ? 'text-ink'
+                              : 'text-ink-subtle'
+                        }`}
+                      >
+                        {formatBingoCount(score)}
+                      </p>
+                      <p className="font-mono text-[11px] text-ink-subtle font-tabular leading-tight mt-0.5 whitespace-nowrap">
+                        {score}/{squareCount} hit
+                      </p>
+                    </div>
 
                     <ChevronDown
                       className={`w-4 h-4 text-ink-subtle transition-transform duration-150 shrink-0 ${
@@ -310,6 +513,16 @@ export function GroupWallView({
                           factCheckFlag={player.factCheckFlags?.find(
                             (f) => f.squareId === guess.id,
                           )}
+                          onBanter={
+                            onDisputeSquare && guess.text.trim().length > 0
+                              ? () =>
+                                  onDisputeSquare({
+                                    playerName: player.name,
+                                    predictionText: guess.text.trim(),
+                                    isConfirmed: getGuessStatus(guess) === 'confirmed',
+                                  })
+                              : undefined
+                          }
                         />
                       ))}
                     </div>

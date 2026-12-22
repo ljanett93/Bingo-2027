@@ -4,6 +4,7 @@ export type PlayerStatus = 'pending' | 'approved' | 'rejected';
 export type PlayerRole = 'coordinator' | 'member';
 export type SquareStatus = 'open' | 'pending' | 'confirmed';
 export type BoardStatus = 'draft' | 'locked' | 'rejected';
+export type BanterMessageType = 'chat' | 'system' | 'dispute';
 
 export interface UserProfile {
   userId: string | null;
@@ -65,7 +66,25 @@ export interface Player {
   factCheckFlags?: FactCheckFlag[];
 }
 
-export type ActiveTab = 'board' | 'wall';
+export interface BanterMessage {
+  id: string;
+  type: BanterMessageType;
+  authorName: string;
+  authorAvatar: string | null;
+  playerId: string | null;
+  text: string;
+  quoteText: string | null;
+  createdAt: Timestamp | null;
+}
+
+export interface BanterDraftQuote {
+  playerName: string;
+  predictionText: string;
+  quoteText: string;
+  isConfirmed: boolean;
+}
+
+export type ActiveTab = 'board' | 'wall' | 'banter';
 
 export interface AppRoute {
   roomCode: string | null;
@@ -112,6 +131,11 @@ export const LIMITS = {
   FACT_CHECK_MAX_FLAGS: 10,
   FACT_CHECK_REASON_MAX: 240,
   REJECTION_REASON_MAX: 280,
+  MESSAGE_ID_MIN: 8,
+  MESSAGE_ID_MAX: 64,
+  MESSAGE_TEXT_MAX: 280,
+  QUOTE_TEXT_MAX: 220,
+  MAX_MESSAGES_QUERY: 100,
   PHOTO_URL_MAX_LENGTH: 60000,
   PHOTO_URL_PATTERN: /^data:image\/(jpeg|webp);base64,[A-Za-z0-9+/=]+$/,
   MAX_PLAYERS_QUERY: 100,

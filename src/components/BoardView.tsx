@@ -57,6 +57,7 @@ import {
   normalizeGuessesForCount,
   normalizeSquareCount,
   playStampChime,
+  type UnseenBingoSummary,
   validateProfileImageFile,
 } from '../lib/utils';
 import { BingoSquare } from './BingoSquare';
@@ -64,6 +65,7 @@ import { CopyFromGroupModal } from './CopyFromGroupModal';
 import { FactCheckWarningModal } from './FactCheckWarningModal';
 import { IdeasDrawer } from './IdeasDrawer';
 import { ImageCropModal } from './ImageCropModal';
+import { NewBingoTag } from './NewBingoTag';
 import { PlayerAvatar } from './PlayerAvatar';
 import { ProfilePhotoPicker } from './ProfilePhotoPicker';
 import { RejectedBoardStamp } from './RejectedBoardStamp';
@@ -89,6 +91,8 @@ interface BoardViewProps {
   onUpdateProfileAndReapply: (draft: ProfileDraft) => Promise<void>;
   onCelebrate: (message: string) => void;
   onGoHome: () => void;
+  unseenBingo?: UnseenBingoSummary | null;
+  onDismissUnseenBingo?: () => void;
 }
 
 export function BoardView({
@@ -108,6 +112,8 @@ export function BoardView({
   onUpdateProfileAndReapply,
   onCelebrate,
   onGoHome,
+  unseenBingo = null,
+  onDismissUnseenBingo,
 }: BoardViewProps) {
   const [savingIndex, setSavingIndex] = useState<number | null>(null);
   const [savingDraft, setSavingDraft] = useState(false);
@@ -669,7 +675,14 @@ export function BoardView({
     setSubmitError(null);
     setError(null);
     try {
-      await submitPlayerBoard(room.code, player.id, nextGuesses, flagsToSave, squareCount);
+      await submitPlayerBoard(
+        room.code,
+        player.id,
+        nextGuesses,
+        flagsToSave,
+        squareCount,
+        player.name,
+      );
       const synced = nextGuesses.map((g) => g.text);
       prevServerTextsRef.current = synced;
       setDraftTexts(synced);
@@ -1091,6 +1104,11 @@ export function BoardView({
               </p>
               <RoomCodeBadge roomCode={room.code} size="sm" />
             </div>
+            {unseenBingo && (
+              <div className="mb-1.5">
+                <NewBingoTag summary={unseenBingo} onDismiss={onDismissUnseenBingo} />
+              </div>
+            )}
             <div className="flex flex-wrap items-center gap-2.5 min-w-0">
               <h1 className="text-2xl sm:text-3xl font-bold text-ink headline-balance truncate">
                 {player.name}

@@ -260,6 +260,56 @@
         }
       },
       "required": ["squareId", "text", "reason"]
+    },
+    "BanterMessage": {
+      "title": "BanterMessage",
+      "description": "A chat message, square dispute quote, or automated system activity card inside a room's Banter Board.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "description": "Category of feed entry.",
+          "enum": ["chat", "system", "dispute"]
+        },
+        "authorName": {
+          "type": "string",
+          "description": "Display name of the author (or '2027 Bingo' for system activity cards).",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "authorAvatar": {
+          "type": "string",
+          "description": "Optional client-cropped 256x256 JPEG/WebP base64 data URL (or null).",
+          "minLength": 28,
+          "maxLength": 60000,
+          "pattern": "^data:image/(jpeg|webp);base64,[A-Za-z0-9+/=]+$"
+        },
+        "playerId": {
+          "type": "string",
+          "description": "Optional player document ID associated with the message or system event (or null).",
+          "minLength": 8,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "text": {
+          "type": "string",
+          "description": "Message body or automated notification text.",
+          "minLength": 1,
+          "maxLength": 280
+        },
+        "quoteText": {
+          "type": "string",
+          "description": "Optional quoted prediction snippet when disputing or reacting to a square from the Group Wall (or null).",
+          "minLength": 1,
+          "maxLength": 220
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the message was posted."
+        }
+      },
+      "required": ["type", "authorName", "playerId", "text", "createdAt"]
     }
   },
   "firestore": {
@@ -274,6 +324,10 @@
     "/rooms/{roomCode}/players/{playerId}": {
       "schema": { "$ref": "#/entities/Player" },
       "description": "Player membership records and 6-square prediction boards belonging to a room."
+    },
+    "/rooms/{roomCode}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/BanterMessage" },
+      "description": "Real-time Banter Board chat messages, quoted square disputes, and system activity cards for a room."
     }
   }
 }
