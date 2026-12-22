@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  Ban,
   Camera,
   Check,
   Clock,
   Copy,
+  Lightbulb,
   Loader2,
   Lock,
   Mail,
@@ -14,13 +16,26 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { LIMITS, type Guess, type Player, type ProfileDraft, type Room } from '../types/bingo';
 import {
+  LIMITS,
+  type FactCheckFlag,
+  type Guess,
+  type Player,
+  type ProfileDraft,
+  type RecentGroup,
+  type Room,
+} from '../types/bingo';
+import {
+  confirmBingoSquare,
   removePlayer,
+  returnSquareToOpen,
   submitPlayerBoard,
+  submitSquareClaim,
   updatePlayerGuesses,
   updatePlayerPhoto,
+  withdrawSquareClaim,
 } from '../lib/bingoService';
+import { checkPredictionsForPastEvents } from '../lib/factCheck';
 import { formatFirestoreUserMessage } from '../lib/firebase';
 import {
   buildInviteUrl,
@@ -28,25 +43,39 @@ import {
   buildPlayerUrl,
   copyToClipboard,
   countCrossedOff,
+  countPendingSquares,
   countWritten,
   fireFullCardConfetti,
   fireSquareConfetti,
-  getTodayIsoDate,
+  getBoardGridClass,
+  getGuessStatus,
+  getLastSquareSpanClass,
+  getPlayerBoardStatus,
+  getProgressGridColsClass,
   isCoordinatorPlayer,
   isValidEmail,
+  normalizeGuessesForCount,
+  normalizeSquareCount,
   playStampChime,
   validateProfileImageFile,
 } from '../lib/utils';
 import { BingoSquare } from './BingoSquare';
+import { CopyFromGroupModal } from './CopyFromGroupModal';
+import { FactCheckWarningModal } from './FactCheckWarningModal';
+import { IdeasDrawer } from './IdeasDrawer';
 import { ImageCropModal } from './ImageCropModal';
 import { PlayerAvatar } from './PlayerAvatar';
 import { ProfilePhotoPicker } from './ProfilePhotoPicker';
+import { RejectedBoardStamp } from './RejectedBoardStamp';
+import { RoomCodeBadge } from './RoomCodeBadge';
+import { SquareClaimModal } from './SquareClaimModal';
 
 export type BoardWelcomeMode = 'none' | 'created' | 'joined';
 
 interface BoardViewProps {
   room: Room;
   player: Player;
+  recentGroups: RecentGroup[];
   welcomeMode: BoardWelcomeMode;
   restoredNotice: string | null;
   coordinatorUnlocked: boolean;
@@ -58,12 +87,14 @@ interface BoardViewProps {
   onWithdrawn: () => void;
   onRestoreCoordinator: () => Promise<void>;
   onUpdateProfileAndReapply: (draft: ProfileDraft) => Promise<void>;
+  onCelebrate: (message: string) => void;
   onGoHome: () => void;
 }
 
 export function BoardView({
   room,
   player,
+  recentGroups,
   welcomeMode,
   restoredNotice,
   coordinatorUnlocked,
@@ -75,14 +106,26 @@ export function BoardView({
   onWithdrawn,
   onRestoreCoordinator,
   onUpdateProfileAndReapply,
+  onCelebrate,
   onGoHome,
 }: BoardViewProps) {
   const [savingIndex, setSavingIndex] = useState<number | null>(null);
   const [savingDraft, setSavingDraft] = useState(false);
+  const [checkingFacts, setCheckingFacts] = useState(false);
+  const [factCheckFlags, setFactCheckFlags] = useState<FactCheckFlag[]>([]);
+  const [factWarningOpen, setFactWarningOpen] = useState(false);
   const [confirmSubmitOpen, setConfirmSubmitOpen] = useState(false);
   const [submittingBoard, setSubmittingBoard] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
-  const [draftTexts, setDraftTexts] = useState<string[]>(() => player.guesses.map((g) => g.text));
+  const [claimSquareIndex, setClaimSquareIndex] = useState<number | null>(null);
+  const [claimSubmitting, setClaimSubmitting] = useState(false);
+  const [claimError, setClaimError] = useState<string | null>(null);
+  const squareCount = normalizeSquareCount(room.squareCount);
+  const [ideasOpen, setIdeasOpen] = useState(false);
+  const [copyModalOpen, setCopyModalOpen] = useState(false);
+  const [draftTexts, setDraftTexts] = useState<string[]>(() =>
+    normalizeGuessesForCount(player.guesses, squareCount).map((g) => g.text),
+  );
   const [savingPhoto, setSavingPhoto] = useState(false);
   const [pendingPhotoFile, setPendingPhotoFile] = useState<File | null>(null);
   const [justStampedIndex, setJustStampedIndex] = useState<number | null>(null);
@@ -105,10 +148,17 @@ export function BoardView({
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const prevPlayerIdRef = useRef(player.id);
-  const prevServerTextsRef = useRef<string[]>(player.guesses.map((g) => g.text));
+  const baseServerGuesses = normalizeGuessesForCount(player.guesses, squareCount);
+  const prevServerTextsRef = useRef<string[]>(baseServerGuesses.map((g) => g.text));
   const isCoordinator = isCoordinatorPlayer(player);
+  const canDirectConfirm = isCoordinator || coordinatorUnlocked;
+  const boardStatus = getPlayerBoardStatus(player);
+  const isBoardRejected = boardStatus === 'rejected';
   const isBoardFrozen = player.boardLocked || room.locked;
-  const serverTextsKey = player.guesses.map((g) => g.text).join('\u0000');
+  const otherSavedGroups = recentGroups.filter(
+    (g) => g.roomCode !== room.code && Boolean(g.playerId),
+  );
+  const serverTextsKey = baseServerGuesses.map((g) => g.text).join('\u0000');
 
   useEffect(() => {
     setConfirmWithdraw(false);
@@ -128,6 +178,8 @@ export function BoardView({
     if (switchedPlayer || isBoardFrozen) {
       setDraftTexts(serverTexts);
       setConfirmSubmitOpen(false);
+      setFactWarningOpen(false);
+      setFactCheckFlags([]);
       setSubmitError(null);
     } else {
       setDraftTexts((curr) =>
@@ -142,7 +194,7 @@ export function BoardView({
 
     prevPlayerIdRef.current = player.id;
     prevServerTextsRef.current = serverTexts;
-  }, [player.id, isBoardFrozen, serverTextsKey]);
+  }, [player.id, isBoardFrozen, serverTextsKey, squareCount]);
 
   useEffect(() => {
     if (!confirmSubmitOpen) return;
@@ -272,9 +324,9 @@ export function BoardView({
             Your request wasn&apos;t approved
           </h2>
           <p className="text-sm text-ink-muted leading-relaxed mb-5">
-            The coordinator for <strong className="font-semibold text-ink">{room.name}</strong>{' '}
+            The Group Captain for <strong className="font-semibold text-ink">{room.name}</strong>{' '}
             declined this request. You&apos;re not locked out — you can update your details and
-            re-apply, or ask the coordinator to approve you.
+            re-apply, or ask the Group Captain to approve you.
           </p>
 
           {!editingReapply && (
@@ -384,7 +436,7 @@ export function BoardView({
                     <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
                   )}
                   <span>
-                    {restoring ? 'Restoring...' : 'Restore My Coordinator Access'}
+                    {restoring ? 'Restoring...' : 'Restore My Group Captain Access'}
                   </span>
                 </button>
               )}
@@ -461,7 +513,7 @@ export function BoardView({
 
               {!coordinatorUnlocked && (
                 <p className="pt-3 border-t border-line text-xs text-ink-subtle">
-                  Are you the group coordinator?{' '}
+                  Are you the Group Captain?{' '}
                   <button
                     type="button"
                     onClick={onOpenCoordinator}
@@ -479,37 +531,54 @@ export function BoardView({
   }
 
   const displayGuesses: Guess[] = isBoardFrozen
-    ? player.guesses
-    : player.guesses.map((g, i) => {
+    ? baseServerGuesses
+    : baseServerGuesses.map((g, i) => {
         const text = draftTexts[i] ?? g.text;
         const cleared = text.trim().length === 0;
+        if (!cleared) {
+          return { ...g, text };
+        }
         return {
           ...g,
           text,
-          crossedOff: cleared ? false : g.crossedOff,
-          crossedDate: cleared ? null : g.crossedDate,
+          crossedOff: false,
+          crossedDate: null,
+          status: 'open',
+          claimedAt: null,
+          confirmedAt: null,
+          proofNote: null,
+          captainNote: null,
         };
       });
 
   const buildSanitizedGuesses = (): Guess[] =>
-    player.guesses.map((g, i) => {
+    baseServerGuesses.map((g, i) => {
       const text = (draftTexts[i] ?? g.text).trim().slice(0, LIMITS.GUESS_TEXT_MAX);
       const cleared = text.length === 0;
+      if (!cleared) {
+        return { ...g, text };
+      }
       return {
         ...g,
         text,
-        crossedOff: cleared ? false : g.crossedOff,
-        crossedDate: cleared ? null : g.crossedDate,
+        crossedOff: false,
+        crossedDate: null,
+        status: 'open',
+        claimedAt: null,
+        confirmedAt: null,
+        proofNote: null,
+        captainNote: null,
       };
     });
 
   const hasUnsavedChanges =
     !isBoardFrozen &&
-    player.guesses.some((g, i) => (draftTexts[i] ?? '').trim() !== g.text.trim());
+    baseServerGuesses.some((g, i) => (draftTexts[i] ?? '').trim() !== g.text.trim());
   const crossedCount = countCrossedOff(displayGuesses);
+  const pendingClaimCount = countPendingSquares(displayGuesses);
   const writtenCount = countWritten(displayGuesses);
-  const allSixFilled = writtenCount === LIMITS.GUESS_COUNT;
-  const remainingCount = LIMITS.GUESS_COUNT - writtenCount;
+  const allSquaresFilled = writtenCount === squareCount;
+  const remainingCount = Math.max(0, squareCount - writtenCount);
   const hasEmail = player.email.trim().length > 0;
   const inviteUrl = buildInviteUrl(room.code);
   const personalUrl = buildPlayerUrl(room.code, player.id);
@@ -520,31 +589,9 @@ export function BoardView({
         roomCode: room.code,
         personalUrl,
         guesses: displayGuesses,
+        squareCount,
       })
     : null;
-
-  const persistGuesses = async (
-    index: number,
-    nextGuesses: Guess[],
-    note: string,
-    syncDrafts = false,
-  ) => {
-    setSavingIndex(index);
-    setError(null);
-    try {
-      await updatePlayerGuesses(room.code, player.id, nextGuesses);
-      if (syncDrafts) {
-        const synced = nextGuesses.map((g) => g.text);
-        prevServerTextsRef.current = synced;
-        setDraftTexts(synced);
-      }
-      flashSaved(note);
-    } catch (err) {
-      setError(formatFirestoreUserMessage(err));
-    } finally {
-      setSavingIndex((prev) => (prev === index ? null : prev));
-    }
-  };
 
   const handlePhotoChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -574,7 +621,7 @@ export function BoardView({
   };
 
   const handleSaveDraft = async () => {
-    if (isBoardFrozen || savingDraft || submittingBoard) return;
+    if (isBoardFrozen || savingDraft || submittingBoard || checkingFacts) return;
     const nextGuesses = buildSanitizedGuesses();
     setSavingDraft(true);
     setError(null);
@@ -591,29 +638,44 @@ export function BoardView({
     }
   };
 
-  const handleOpenSubmitConfirm = () => {
-    if (isBoardFrozen || !allSixFilled || savingDraft || submittingBoard) return;
+  const handleOpenSubmitConfirm = async () => {
+    if (isBoardFrozen || !allSquaresFilled || savingDraft || submittingBoard || checkingFacts) return;
+    const nextGuesses = buildSanitizedGuesses();
+    if (nextGuesses.some((g) => g.text.length === 0)) return;
     setError(null);
     setSubmitError(null);
-    setConfirmSubmitOpen(true);
+    setCheckingFacts(true);
+    try {
+      const flags = await checkPredictionsForPastEvents(nextGuesses.map((g) => g.text));
+      setFactCheckFlags(flags);
+      if (flags.length > 0) {
+        setFactWarningOpen(true);
+      } else {
+        setConfirmSubmitOpen(true);
+      }
+    } finally {
+      setCheckingFacts(false);
+    }
   };
 
-  const handleConfirmSubmit = async () => {
+  const handleConfirmSubmit = async (flagsToSave: FactCheckFlag[] = []) => {
     if (isBoardFrozen || submittingBoard) return;
     const nextGuesses = buildSanitizedGuesses();
     if (nextGuesses.some((g) => g.text.length === 0)) {
-      setSubmitError('Fill in all 6 predictions before submitting your board.');
+      setSubmitError(`Fill in all ${squareCount} predictions before submitting your board.`);
       return;
     }
     setSubmittingBoard(true);
     setSubmitError(null);
     setError(null);
     try {
-      await submitPlayerBoard(room.code, player.id, nextGuesses);
+      await submitPlayerBoard(room.code, player.id, nextGuesses, flagsToSave, squareCount);
       const synced = nextGuesses.map((g) => g.text);
       prevServerTextsRef.current = synced;
       setDraftTexts(synced);
       setConfirmSubmitOpen(false);
+      setFactWarningOpen(false);
+      setFactCheckFlags([]);
       flashSaved('Board locked in');
     } catch (err) {
       const message =
@@ -626,43 +688,151 @@ export function BoardView({
     }
   };
 
-  const handleToggleBingo = (index: number, buttonEl: HTMLElement | null) => {
+  const handleSquareAction = (index: number, buttonEl: HTMLElement | null) => {
     const baseGuesses = isBoardFrozen ? player.guesses : buildSanitizedGuesses();
     const current = baseGuesses[index];
     if (!current) return;
-    const marking = !current.crossedOff;
-    if (marking && current.text.trim().length === 0) return;
+    const status = getGuessStatus(current);
 
-    const nextGuesses = baseGuesses.map((g, i) =>
-      i === index
-        ? {
-            ...g,
-            crossedOff: marking,
-            crossedDate: marking ? getTodayIsoDate() : null,
-          }
-        : g,
-    );
-
-    if (marking) {
-      const nextTotal = countCrossedOff(nextGuesses);
-      const isFullCard = nextTotal === 6;
-      setJustStampedIndex(index);
-      window.setTimeout(() => {
-        setJustStampedIndex((prev) => (prev === index ? null : prev));
-      }, 450);
-      fireSquareConfetti(buttonEl);
-      if (isFullCard) {
-        window.setTimeout(() => fireFullCardConfetti(), 160);
-      }
-      playStampChime(isFullCard);
+    if (!canDirectConfirm) {
+      if (!isBoardFrozen) return;
+      if (status === 'open' && current.text.trim().length === 0) return;
+      setClaimError(null);
+      setError(null);
+      setClaimSquareIndex(index);
+      return;
     }
 
-    void persistGuesses(
-      index,
-      nextGuesses,
-      marking ? 'Bingo marked' : 'Updated',
-      !isBoardFrozen,
-    );
+    // Group Captain fast direct confirm / unconfirm path
+    if (status === 'confirmed') {
+      void (async () => {
+        setSavingIndex(index);
+        setError(null);
+        try {
+          const next = await returnSquareToOpen(room.code, { ...player, guesses: baseGuesses }, index);
+          if (!isBoardFrozen) {
+            const synced = next.map((g) => g.text);
+            prevServerTextsRef.current = synced;
+            setDraftTexts(synced);
+          }
+          flashSaved('Returned to open');
+        } catch (err) {
+          setError(formatFirestoreUserMessage(err));
+        } finally {
+          setSavingIndex((prev) => (prev === index ? null : prev));
+        }
+      })();
+      return;
+    }
+
+    if (current.text.trim().length === 0) return;
+    void (async () => {
+      setSavingIndex(index);
+      setError(null);
+      try {
+        const next = await confirmBingoSquare(room.code, { ...player, guesses: baseGuesses }, index);
+        if (!isBoardFrozen) {
+          const synced = next.map((g) => g.text);
+          prevServerTextsRef.current = synced;
+          setDraftTexts(synced);
+        }
+        const nextTotal = countCrossedOff(next);
+        const isFullCard = nextTotal === squareCount;
+        setJustStampedIndex(index);
+        window.setTimeout(() => {
+          setJustStampedIndex((prev) => (prev === index ? null : prev));
+        }, 450);
+        fireSquareConfetti(buttonEl);
+        if (isFullCard) {
+          window.setTimeout(() => fireFullCardConfetti(), 160);
+        }
+        playStampChime(isFullCard);
+        onCelebrate(
+          isFullCard
+            ? `Full card! ${player.name} hit all ${squareCount} bingos!`
+            : `Bingo confirmed! (${nextTotal}/${squareCount} hit)`,
+        );
+      } catch (err) {
+        setError(formatFirestoreUserMessage(err));
+      } finally {
+        setSavingIndex((prev) => (prev === index ? null : prev));
+      }
+    })();
+  };
+
+  const handleSubmitClaim = async (index: number, proofNote: string) => {
+    setClaimSubmitting(true);
+    setClaimError(null);
+    setError(null);
+    try {
+      await submitSquareClaim(room.code, player, index, proofNote);
+      setClaimSquareIndex(null);
+      flashSaved('Claim sent for approval');
+    } catch (err) {
+      const message =
+        err instanceof Error && !err.message.startsWith('{')
+          ? err.message
+          : formatFirestoreUserMessage(err);
+      setClaimError(message);
+    } finally {
+      setClaimSubmitting(false);
+    }
+  };
+
+  const handleWithdrawClaim = async (index: number) => {
+    setClaimSubmitting(true);
+    setClaimError(null);
+    setError(null);
+    try {
+      await withdrawSquareClaim(room.code, player, index);
+      setClaimSquareIndex(null);
+      flashSaved('Claim withdrawn');
+    } catch (err) {
+      const message =
+        err instanceof Error && !err.message.startsWith('{')
+          ? err.message
+          : formatFirestoreUserMessage(err);
+      setClaimError(message);
+    } finally {
+      setClaimSubmitting(false);
+    }
+  };
+
+  const handleUseIdea = (idea: string): number | null => {
+    if (isBoardFrozen) return null;
+    const targetIdx = draftTexts.findIndex((t) => !t.trim());
+    if (targetIdx === -1) return null;
+    const clamped = idea.trim().slice(0, LIMITS.GUESS_TEXT_MAX);
+    setDraftTexts((prev) => prev.map((t, i) => (i === targetIdx ? clamped : t)));
+    return targetIdx;
+  };
+
+  const handleCopyFromGroup = (selectedTexts: string[], overwriteFilled: boolean) => {
+    if (isBoardFrozen || selectedTexts.length === 0) return;
+    let copiedCount = 0;
+    setDraftTexts((prev) => {
+      const next = [...prev];
+      const usedSlots = new Set<number>();
+      for (const raw of selectedTexts) {
+        const cleaned = raw.trim().slice(0, LIMITS.GUESS_TEXT_MAX);
+        if (!cleaned) continue;
+        // Fill empty slots first
+        let targetIdx = next.findIndex((t, i) => !usedSlots.has(i) && !t.trim());
+        if (targetIdx === -1 && overwriteFilled) {
+          targetIdx = next.findIndex((_, i) => !usedSlots.has(i));
+        }
+        if (targetIdx === -1) break;
+        next[targetIdx] = cleaned;
+        usedSlots.add(targetIdx);
+        copiedCount += 1;
+      }
+      return next;
+    });
+    if (copiedCount > 0) {
+      flashSaved(
+        `Copied ${copiedCount} ${copiedCount === 1 ? 'prediction' : 'predictions'} — tap Save Draft`,
+      );
+    }
   };
 
   const handleCopyPersonalLink = async () => {
@@ -713,11 +883,11 @@ export function BoardView({
         >
           <div className="flex items-start justify-between gap-3 mb-2">
             <div>
-              <p className="text-xs font-medium text-gold-bright font-tabular mb-0.5">
-                Group ready · Code {room.code}
-              </p>
+              <div className="mb-1.5">
+                <RoomCodeBadge roomCode={room.code} size="sm" />
+              </div>
               <h2 className="text-base sm:text-lg font-semibold text-ink">
-                Share this link to invite your group
+                Share this link or code to invite your group
               </h2>
             </div>
             <button
@@ -730,7 +900,7 @@ export function BoardView({
             </button>
           </div>
           <p className="text-xs sm:text-sm text-ink-muted leading-snug mb-3">
-            Your board is already approved and Coordinator access is unlocked on this device.
+            Your board is already approved and Group Captain access is unlocked on this device.
           </p>
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
             <div className="flex-1 min-w-0 px-3 py-2.5 rounded-xl bg-canvas border border-line font-mono text-xs text-ink truncate">
@@ -823,7 +993,7 @@ export function BoardView({
           <div className="flex items-start gap-2.5">
             <Clock className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
             <p className="leading-snug">
-              Waiting for coordinator approval — your board will appear on the group wall once
+              Waiting for Group Captain approval — your board will appear on the group wall once
               approved.
             </p>
           </div>
@@ -836,7 +1006,7 @@ export function BoardView({
                 className="text-xs font-semibold text-gold-bright hover:underline inline-flex items-center gap-1 whitespace-nowrap"
               >
                 {restoring && <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />}
-                <span>Approve as Coordinator</span>
+                <span>Approve as Group Captain</span>
               </button>
             )}
             <button
@@ -914,39 +1084,52 @@ export function BoardView({
           </div>
 
           <div className="min-w-0">
-            <p className="text-xs sm:text-sm text-ink-subtle font-tabular truncate mb-0.5">
-              {room.name} · Room {room.code}
-              {isCoordinator && <span className="text-gold-bright"> · Coordinator</span>}
-            </p>
+            <div className="flex flex-wrap items-center gap-2 mb-1">
+              <p className="text-xs sm:text-sm text-ink-subtle truncate">
+                {room.name}
+                {isCoordinator && <span className="text-gold-bright"> · Group Captain</span>}
+              </p>
+              <RoomCodeBadge roomCode={room.code} size="sm" />
+            </div>
             <div className="flex flex-wrap items-center gap-2.5 min-w-0">
               <h1 className="text-2xl sm:text-3xl font-bold text-ink headline-balance truncate">
                 {player.name}
               </h1>
-              {player.boardLocked && (
+              {isBoardRejected ? (
+                <RejectedBoardStamp size="md" />
+              ) : player.boardLocked ? (
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-gold-soft border border-gold/65 text-xs font-semibold text-gold-bright leading-snug whitespace-nowrap shrink-0">
                   <Lock className="w-3 h-3 shrink-0" aria-hidden="true" />
                   <span>Locked in</span>
                 </span>
-              )}
+              ) : null}
             </div>
             <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs sm:text-sm text-ink-muted font-tabular">
               <span
                 className={
-                  crossedCount === 6
+                  crossedCount === squareCount
                     ? 'text-gold-bright font-semibold'
                     : 'text-ink font-medium'
                 }
               >
-                {crossedCount}/6 crossed off
+                {crossedCount}/{squareCount} hit
               </span>
+              {pendingClaimCount > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-amber-ink font-medium">
+                    {pendingClaimCount} pending
+                  </span>
+                </>
+              )}
               <span aria-hidden="true">·</span>
-              <span>{writtenCount}/6 written</span>
+              <span>{writtenCount}/{squareCount} written</span>
               {!player.boardLocked && room.locked && (
                 <>
                   <span aria-hidden="true">·</span>
                   <span className="inline-flex items-center gap-1 text-rose-accent">
                     <Lock className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Locked by coordinator</span>
+                    <span>Locked by Group Captain</span>
                   </span>
                 </>
               )}
@@ -1013,23 +1196,58 @@ export function BoardView({
         </div>
       </div>
 
-      {/* 6-segment progress indicator */}
-      <div className="grid grid-cols-6 gap-1.5 mb-6" aria-hidden="true">
-        {displayGuesses.map((g) => (
-          <div
-            key={g.id}
-            className={`h-1.5 rounded-full transition-colors ${
-              g.crossedOff
-                ? 'bg-gold'
-                : g.text.trim().length > 0
-                  ? 'bg-line-strong'
-                  : 'bg-line'
-            }`}
-          />
-        ))}
+      {/* Rejected board callout banner */}
+      {isBoardRejected && (
+        <div
+          role="alert"
+          className="mb-6 rounded-2xl bg-rose-bg/95 border border-rose-line px-4 py-3.5 sm:px-5 sm:py-4 space-y-2 animate-sheet-up"
+        >
+          <div className="flex items-start gap-2.5">
+            <Ban className="w-5 h-5 text-rose-accent shrink-0 mt-0.5" aria-hidden="true" />
+            <div className="min-w-0 space-y-1">
+              <h2 className="text-sm sm:text-base font-bold text-rose-accent leading-snug">
+                Try again, buddy! Your board was sent back.
+              </h2>
+              {player.rejectionReason && (
+                <p className="text-sm text-ink leading-relaxed break-words">
+                  {player.rejectionReason}
+                </p>
+              )}
+              <p className="text-xs text-ink-muted leading-snug pt-0.5">
+                {room.locked
+                  ? 'Your predictions are still saved. Ask your Group Captain to turn off Lock Predictions so you can edit and re-submit.'
+                  : 'All your predictions are still saved below — tweak what needs fixing and hit Submit Board again.'}
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Dynamic-segment progress indicator */}
+      <div
+        className={`grid ${getProgressGridColsClass(squareCount)} gap-1.5 mb-6`}
+        aria-hidden="true"
+      >
+        {displayGuesses.map((g) => {
+          const sqStatus = getGuessStatus(g);
+          return (
+            <div
+              key={g.id}
+              className={`h-1.5 rounded-full transition-colors ${
+                sqStatus === 'confirmed'
+                  ? 'bg-gold'
+                  : sqStatus === 'pending'
+                    ? 'bg-amber-line'
+                    : g.text.trim().length > 0
+                      ? 'bg-line-strong'
+                      : 'bg-line'
+              }`}
+            />
+          );
+        })}
       </div>
 
-      {crossedCount === 6 && (
+      {crossedCount === squareCount && (
         <div
           role="status"
           className="mb-6 rounded-xl bg-gold-soft border border-gold/65 px-4 py-3 text-gold-bright text-sm font-medium"
@@ -1047,20 +1265,51 @@ export function BoardView({
         </p>
       )}
 
-      {/* 2x3 on mobile, 3x2 on desktop */}
-      <div className="grid grid-cols-2 md:grid-cols-3 gap-3 sm:gap-5">
-        {displayGuesses.map((guess, idx) => (
-          <BingoSquare
-            key={guess.id}
-            index={idx}
-            guess={guess}
-            locked={isBoardFrozen}
-            saving={savingIndex === idx || savingDraft || submittingBoard}
-            justStamped={justStampedIndex === idx}
-            onDraftChange={isBoardFrozen ? undefined : handleDraftChange}
-            onToggleBingo={handleToggleBingo}
-          />
-        ))}
+      {!isBoardFrozen && (
+        <div className="mb-4 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setIdeasOpen(true)}
+            className="min-h-[40px] px-3.5 py-2 rounded-xl bg-surface/90 border border-line-strong text-ink text-xs sm:text-sm font-medium hover:border-gold/65 hover:text-gold-bright transition-colors inline-flex items-center gap-1.5 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-gold"
+          >
+            <Lightbulb className="w-4 h-4 text-gold-bright shrink-0" aria-hidden="true" />
+            <span>Need ideas?</span>
+          </button>
+          {otherSavedGroups.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setCopyModalOpen(true)}
+              className="min-h-[40px] px-3.5 py-2 rounded-xl bg-surface/90 border border-line-strong text-ink text-xs sm:text-sm font-medium hover:border-gold/65 hover:text-gold-bright transition-colors inline-flex items-center gap-1.5 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-gold"
+            >
+              <Copy className="w-4 h-4 text-ink-muted shrink-0" aria-hidden="true" />
+              <span>Copy from another group</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Responsive grid scaled for 3–10 squares */}
+      <div className={`grid ${getBoardGridClass(squareCount)} gap-3 sm:gap-5`}>
+        {displayGuesses.map((guess, idx) => {
+          const squareFlag = player.boardLocked
+            ? player.factCheckFlags?.find((f) => f.squareId === guess.id)
+            : undefined;
+          return (
+            <BingoSquare
+              key={guess.id}
+              index={idx}
+              guess={guess}
+              locked={isBoardFrozen}
+              saving={savingIndex === idx || savingDraft || submittingBoard || checkingFacts}
+              justStamped={justStampedIndex === idx}
+              canDirectConfirm={canDirectConfirm}
+              factCheckFlag={squareFlag}
+              className={getLastSquareSpanClass(idx, squareCount)}
+              onDraftChange={isBoardFrozen ? undefined : handleDraftChange}
+              onToggleBingo={handleSquareAction}
+            />
+          );
+        })}
       </div>
 
       {/* Save Draft & Submit Board actions (hidden once locked in or frozen by coordinator) */}
@@ -1071,12 +1320,12 @@ export function BoardView({
               <>
                 <span className="text-amber-ink font-medium">Unsaved draft changes</span>
                 <span className="text-ink-subtle">
-                  {allSixFilled
+                  {allSquaresFilled
                     ? ' · Ready to submit'
                     : ` · ${remainingCount} more to submit`}
                 </span>
               </>
-            ) : allSixFilled ? (
+            ) : allSquaresFilled ? (
               <span className="text-gold-bright font-medium">
                 Draft saved · Ready to submit and lock in
               </span>
@@ -1087,7 +1336,7 @@ export function BoardView({
               </span>
             ) : (
               <span className="text-ink-subtle">
-                Fill in all 6 squares, then submit to lock them in for 2027.
+                Fill in all {squareCount} squares, then submit to lock them in for 2027.
               </span>
             )}
           </p>
@@ -1095,7 +1344,7 @@ export function BoardView({
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 shrink-0">
             <button
               type="button"
-              disabled={savingDraft || submittingBoard || !hasUnsavedChanges}
+              disabled={savingDraft || submittingBoard || checkingFacts || !hasUnsavedChanges}
               onClick={() => void handleSaveDraft()}
               className={`min-h-[46px] px-5 py-2.5 rounded-xl text-sm font-semibold transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap disabled:opacity-45 ${
                 hasUnsavedChanges
@@ -1122,17 +1371,26 @@ export function BoardView({
             </button>
             <button
               type="button"
-              disabled={!allSixFilled || savingDraft || submittingBoard}
+              disabled={!allSquaresFilled || savingDraft || submittingBoard || checkingFacts}
               title={
-                allSixFilled
-                  ? 'Lock in your 6 predictions for 2027'
+                allSquaresFilled
+                  ? `Lock in your ${squareCount} predictions for 2027`
                   : `Fill in ${remainingCount} more ${remainingCount === 1 ? 'square' : 'squares'} to submit`
               }
-              onClick={handleOpenSubmitConfirm}
+              onClick={() => void handleOpenSubmitConfirm()}
               className="min-h-[46px] px-5 py-2.5 rounded-xl bg-gold text-gold-ink text-sm font-semibold hover:bg-gold-hover disabled:opacity-45 transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap"
             >
-              <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span>Submit Board</span>
+              {checkingFacts ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0" aria-hidden="true" />
+                  <span>Checking for time-travellers...</span>
+                </>
+              ) : (
+                <>
+                  <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>Submit Board</span>
+                </>
+              )}
             </button>
           </div>
         </div>
@@ -1140,10 +1398,16 @@ export function BoardView({
 
       <p className={`${isBoardFrozen ? 'mt-6' : 'mt-4'} text-xs sm:text-sm text-ink-subtle`}>
         {player.boardLocked
-          ? 'Your 6 predictions are locked in for 2027. Tap any square to mark a bingo whenever one comes true.'
+          ? canDirectConfirm
+            ? `Your ${squareCount} predictions are locked in for 2027. As Group Captain, tap any square to confirm or undo a bingo directly.`
+            : `Your ${squareCount} predictions are locked in for 2027. Tap any open square to claim a bingo for your Group Captain to confirm.`
           : room.locked
-            ? 'Predictions are locked by the coordinator. You can still tap any square to mark a bingo whenever one comes true.'
-            : 'Tap any square to write or edit a prediction. Save Draft anytime, then tap Submit Board once all 6 are ready.'}
+            ? canDirectConfirm
+              ? 'Predictions are locked by the Group Captain. Tap any square to confirm or undo a bingo directly.'
+              : 'Predictions are locked by the Group Captain. Tap any open square to claim a bingo for confirmation.'
+            : isBoardRejected
+              ? 'Update the prediction your Group Captain flagged, then tap Submit Board again to lock it in.'
+              : `Tap any square to write or edit a prediction. Save Draft anytime, then tap Submit Board once all ${squareCount} are ready.`}
       </p>
 
       <ImageCropModal
@@ -1152,6 +1416,55 @@ export function BoardView({
         onCancel={handleCancelCrop}
         onConfirm={handleConfirmCroppedPhoto}
         onError={handleCropError}
+      />
+
+      <SquareClaimModal
+        open={claimSquareIndex !== null}
+        squareIndex={claimSquareIndex}
+        guess={claimSquareIndex !== null ? displayGuesses[claimSquareIndex] ?? null : null}
+        roomName={room.name}
+        submitting={claimSubmitting}
+        error={claimError}
+        onClose={() => {
+          if (!claimSubmitting) {
+            setClaimSquareIndex(null);
+            setClaimError(null);
+          }
+        }}
+        onSubmitClaim={handleSubmitClaim}
+        onWithdrawClaim={handleWithdrawClaim}
+      />
+
+      <IdeasDrawer
+        open={ideasOpen}
+        currentDraftTexts={draftTexts}
+        onClose={() => setIdeasOpen(false)}
+        onUseIdea={handleUseIdea}
+      />
+
+      <CopyFromGroupModal
+        open={copyModalOpen}
+        currentRoomName={room.name}
+        currentDraftTexts={draftTexts}
+        squareCount={squareCount}
+        otherGroups={otherSavedGroups}
+        onClose={() => setCopyModalOpen(false)}
+        onCopySelected={handleCopyFromGroup}
+      />
+
+      <FactCheckWarningModal
+        open={factWarningOpen}
+        roomName={room.name}
+        flags={factCheckFlags}
+        submitting={submittingBoard}
+        error={submitError}
+        onEdit={() => {
+          if (!submittingBoard) {
+            setFactWarningOpen(false);
+            setSubmitError(null);
+          }
+        }}
+        onSubmitAnyway={() => void handleConfirmSubmit(factCheckFlags)}
       />
 
       {confirmSubmitOpen &&
@@ -1179,7 +1492,7 @@ export function BoardView({
                 <div className="flex items-start justify-between gap-4">
                   <div className="min-w-0">
                     <p className="text-xs text-ink-subtle font-tabular truncate mb-0.5">
-                      {room.name} · 6 of 6 filled
+                      {room.name} · {squareCount} of {squareCount} filled
                     </p>
                     <h2
                       id="submit-board-title"
@@ -1203,8 +1516,8 @@ export function BoardView({
 
               <div className="flex-1 overflow-y-auto px-5 sm:px-6 py-5 space-y-4">
                 <p className="text-sm sm:text-base text-ink leading-relaxed font-medium">
-                  Are you sure you want to submit? Once submitted, your 6 predictions are locked in
-                  and cannot be changed during 2027!
+                  Are you sure you want to submit? Once submitted, your {squareCount} predictions
+                  are locked in and cannot be changed during 2027!
                 </p>
 
                 <ol className="rounded-2xl bg-canvas/85 border border-line divide-y divide-line overflow-hidden">
@@ -1244,7 +1557,7 @@ export function BoardView({
                 <button
                   type="button"
                   disabled={submittingBoard}
-                  onClick={() => void handleConfirmSubmit()}
+                  onClick={() => void handleConfirmSubmit([])}
                   className="flex-1 min-h-[46px] px-4 py-2.5 rounded-xl bg-gold text-gold-ink text-sm font-semibold hover:bg-gold-hover disabled:opacity-60 transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap"
                 >
                   {submittingBoard ? (

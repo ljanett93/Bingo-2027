@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
-import { ArrowLeft } from 'lucide-react';
+import { ArrowLeft, Sparkles } from 'lucide-react';
 import {
   LIMITS,
   type ActiveTab,
@@ -34,6 +34,7 @@ import {
   buildRelativeUrl,
   clearLocalUserProfile,
   clearRecentGroupPlayer,
+  collectPendingBingoClaims,
   EMPTY_USER_PROFILE,
   findRecentGroup,
   isCoordinatorPlayer,
@@ -111,10 +112,31 @@ function BingoApp() {
   const [coordinatorUnlocked, setCoordinatorUnlocked] = useState<boolean>(() =>
     readCoordinatorUnlocked(readRouteFromLocation().roomCode),
   );
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const bootstrappedProfileUidRef = useRef<string | null>(null);
   const linkedPlayerIdsRef = useRef<Set<string>>(new Set());
   const restoringIdsRef = useRef<Set<string>>(new Set());
+  const toastTimerRef = useRef<number | null>(null);
+
+  const showCelebrateToast = useCallback((message: string) => {
+    setToastMessage(message);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToastMessage(null);
+      toastTimerRef.current = null;
+    }, 3200);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
 
   const navigate = useCallback((roomCode: string | null, playerId?: string | null) => {
     const nextUrl = buildRelativeUrl(roomCode, playerId ?? null);
@@ -473,7 +495,7 @@ function BingoApp() {
     const shouldPromote = canPromoteCoordinator || activePlayerIsCoord;
     void restoreCoordinatorPlayer(roomCode, activePlayerId, shouldPromote)
       .then(() => {
-        setRestoredNotice('Your coordinator membership was restored automatically — welcome back!');
+        setRestoredNotice('Your Group Captain membership was restored automatically — welcome back!');
       })
       .catch((err) => {
         restoringIdsRef.current.delete(activePlayerId);
@@ -512,7 +534,7 @@ function BingoApp() {
     const shouldPromote = canPromoteCoordinator || isCoordinatorPlayer(match);
     void restoreCoordinatorPlayer(roomCode, match.id, shouldPromote)
       .then(() => {
-        setRestoredNotice('Your coordinator membership was restored automatically — welcome back!');
+        setRestoredNotice('Your Group Captain membership was restored automatically — welcome back!');
         const nextUrl = buildRelativeUrl(roomCode, match.id);
         window.history.replaceState({}, '', nextUrl);
         setRoute({ roomCode, playerId: match.id });
@@ -720,7 +742,7 @@ function BingoApp() {
     if (!activeRoom || !activePlayer) return;
     const shouldPromote = canPromoteCoordinator || isCoordinatorPlayer(activePlayer);
     await restoreCoordinatorPlayer(activeRoom.code, activePlayer.id, shouldPromote);
-    setRestoredNotice('Your coordinator membership is active again.');
+    setRestoredNotice('Your Group Captain membership is active again.');
   };
 
   const handleUpdateProfileAndReapply = async (draft: ProfileDraft) => {
@@ -810,6 +832,15 @@ function BingoApp() {
     approvedPlayers.find((p) => isCoordinatorPlayer(p) && p.email.trim())?.email.trim() ||
     '';
 
+  const pendingBingoClaimsCount = useMemo(
+    () =>
+      coordinatorUnlocked
+        ? collectPendingBingoClaims([...approvedPlayers, ...pendingPlayers]).length
+        : 0,
+    [coordinatorUnlocked, approvedPlayers, pendingPlayers],
+  );
+  const captainAttentionCount = pendingPlayers.length + pendingBingoClaimsCount;
+
   return (
     <>
       <div className="relative min-h-screen text-ink flex flex-col print:hidden">
@@ -828,7 +859,7 @@ function BingoApp() {
             }}
             showCoordinator={showCoordinatorButton}
             coordinatorUnlocked={coordinatorUnlocked}
-            pendingCount={pendingPlayers.length}
+            pendingCount={captainAttentionCount}
             onOpenCoordinator={() => {
               setProfileModalOpen(false);
               setCoordinatorOpen((open) => !open);
@@ -845,7 +876,7 @@ function BingoApp() {
           {malformedRoom ? (
             <NotFoundCard
               title="That room link isn't valid"
-              description="Room codes use letters and numbers like XMAS26. Double-check the invite link from your coordinator."
+              description="Room codes use letters and numbers like XMAS26. Double-check the invite link from your Group Captain."
               primaryLabel="Back to Home"
               onPrimary={goHome}
             />
@@ -875,7 +906,7 @@ function BingoApp() {
           ) : !activeRoom ? (
             <NotFoundCard
               title={`Group ${roomCode} not found`}
-              description="We couldn't find a 2027 Bingo group with that code. Check the spelling or ask your coordinator for a fresh link."
+              description="We couldn't find a 2027 Bingo group with that code. Check the spelling or ask your Group Captain for a fresh link."
               primaryLabel="Back to Home"
               onPrimary={goHome}
             />
@@ -966,6 +997,7 @@ function BingoApp() {
                 <BoardView
                   room={activeRoom}
                   player={activePlayer}
+                  recentGroups={recentGroups}
                   welcomeMode={boardWelcomeMode}
                   restoredNotice={restoredNotice}
                   coordinatorUnlocked={coordinatorUnlocked}
@@ -977,6 +1009,7 @@ function BingoApp() {
                   onWithdrawn={handleWithdrawn}
                   onRestoreCoordinator={handleRestoreCoordinator}
                   onUpdateProfileAndReapply={handleUpdateProfileAndReapply}
+                  onCelebrate={showCelebrateToast}
                   onGoHome={goHome}
                 />
               ) : (
@@ -1019,6 +1052,7 @@ function BingoApp() {
             canPromoteCoordinator={canPromoteCoordinator}
             onOpenPlayerBoard={(targetId) => navigate(activeRoom.code, targetId)}
             onStartExportA3={() => setExportA3Open(true)}
+            onCelebrate={showCelebrateToast}
             suspendEscape={exportA3Open}
             onClose={() => setCoordinatorOpen(false)}
             onUnlock={handleUnlockCoordinator}
@@ -1026,6 +1060,19 @@ function BingoApp() {
           />
         )}
       </div>
+
+      {toastMessage && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-5 inset-x-4 z-[70] flex justify-center pointer-events-none print:hidden"
+        >
+          <div className="max-w-md rounded-2xl bg-surface/95 backdrop-blur-md border border-gold/80 shadow-xl px-4 py-3 text-sm font-semibold text-gold-bright flex items-center gap-2.5 animate-sheet-up">
+            <Sparkles className="w-4 h-4 shrink-0 text-gold" aria-hidden="true" />
+            <span>{toastMessage}</span>
+          </div>
+        </div>
+      )}
 
       {activeRoom && (
         <ExportA3Modal

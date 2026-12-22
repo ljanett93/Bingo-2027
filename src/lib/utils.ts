@@ -3,9 +3,11 @@ import {
   LIMITS,
   SQUARE_IDS,
   type AppRoute,
+  type BoardStatus,
   type Guess,
   type Player,
   type RecentGroup,
+  type SquareStatus,
   type UserProfile,
 } from '../types/bingo';
 
@@ -59,13 +61,84 @@ export function generatePlayerId(): string {
   return result;
 }
 
-export function createEmptyGuesses(): Guess[] {
-  return SQUARE_IDS.map((id) => ({
+export function normalizeSquareCount(value: unknown): number {
+  const num = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(num)) return LIMITS.SQUARE_COUNT_DEFAULT;
+  const rounded = Math.round(num);
+  return Math.min(LIMITS.SQUARE_COUNT_MAX, Math.max(LIMITS.SQUARE_COUNT_MIN, rounded));
+}
+
+export function getSquareIdsForCount(count: number): readonly string[] {
+  return SQUARE_IDS.slice(0, normalizeSquareCount(count));
+}
+
+export function createEmptyGuess(id: string): Guess {
+  return {
     id,
     text: '',
     crossedOff: false,
     crossedDate: null,
-  }));
+    status: 'open',
+    claimedAt: null,
+    confirmedAt: null,
+    proofNote: null,
+    captainNote: null,
+  };
+}
+
+export function createEmptyGuesses(count: number = LIMITS.SQUARE_COUNT_DEFAULT): Guess[] {
+  return getSquareIdsForCount(count).map((id) => createEmptyGuess(id));
+}
+
+export function normalizeGuessesForCount(guesses: Guess[], count: number): Guess[] {
+  return getSquareIdsForCount(count).map((expectedId, index) => {
+    const existing = guesses[index];
+    if (!existing) return createEmptyGuess(expectedId);
+    return {
+      ...existing,
+      id: expectedId,
+    };
+  });
+}
+
+const PROGRESS_GRID_COLS: Record<number, string> = {
+  3: 'grid-cols-3',
+  4: 'grid-cols-4',
+  5: 'grid-cols-5',
+  6: 'grid-cols-6',
+  7: 'grid-cols-7',
+  8: 'grid-cols-8',
+  9: 'grid-cols-9',
+  10: 'grid-cols-10',
+};
+
+export function getProgressGridColsClass(count: number): string {
+  return PROGRESS_GRID_COLS[normalizeSquareCount(count)] ?? 'grid-cols-6';
+}
+
+export function getMiniStripWidthClass(count: number): string {
+  const safe = normalizeSquareCount(count);
+  if (safe <= 4) return 'w-16';
+  if (safe <= 6) return 'w-24';
+  if (safe <= 8) return 'w-28';
+  return 'w-32';
+}
+
+export function getBoardGridClass(count: number): string {
+  const safe = normalizeSquareCount(count);
+  if (safe === 3) return 'grid-cols-2 sm:grid-cols-3';
+  if (safe === 4) return 'grid-cols-2';
+  if (safe === 8) return 'grid-cols-2 md:grid-cols-4';
+  return 'grid-cols-2 md:grid-cols-3';
+}
+
+export function getLastSquareSpanClass(index: number, count: number): string {
+  const safe = normalizeSquareCount(count);
+  if (index !== safe - 1) return '';
+  if (safe === 3) return 'col-span-2 sm:col-span-1';
+  if (safe === 5 || safe === 7 || safe === 9) return 'col-span-2 md:col-span-1';
+  if (safe === 10) return 'md:col-span-3';
+  return '';
 }
 
 export function normalizeRoomCode(raw: string): string {
@@ -130,16 +203,22 @@ export function buildMailtoUrl(params: {
   roomCode: string;
   personalUrl: string;
   guesses: Guess[];
+  squareCount?: number;
 }): string {
+  const count = normalizeSquareCount(params.squareCount ?? params.guesses.length);
   const subject = `My 2027 Bingo Card – ${params.groupName}`;
-  const predictionLines = SQUARE_IDS.map((_, index) => {
+  const predictionLines = getSquareIdsForCount(count).map((_, index) => {
     const guess = params.guesses[index];
     const text = guess?.text.trim() ? guess.text.trim() : '[blank]';
-    const suffix = guess?.crossedOff
-      ? guess.crossedDate
-        ? ` (Bingo, ${formatCrossedDate(guess.crossedDate)})`
-        : ' (Bingo)'
-      : '';
+    const sqStatus = getGuessStatus(guess);
+    const suffix =
+      sqStatus === 'confirmed'
+        ? guess?.crossedDate
+          ? ` (Bingo, ${formatCrossedDate(guess.crossedDate)})`
+          : ' (Bingo)'
+        : sqStatus === 'pending'
+          ? ' (Claim pending Group Captain confirmation)'
+          : '';
     return `${index + 1}. ${text}${suffix}`;
   });
 
@@ -194,6 +273,29 @@ export function buildA3ExportMailtoUrl(params: {
   return `mailto:${encodeURIComponent(params.email.trim())}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
 }
 
+export function buildRejectionMailtoUrl(params: {
+  email: string;
+  name: string;
+  roomName: string;
+  roomCode: string;
+  reason: string;
+  returnUrl: string;
+}): string {
+  const subject = 'Try again buddy! Your 2027 Bingo board was rejected';
+  const body = [
+    `Hey ${params.name},`,
+    '',
+    `Try again buddy! Your Group Captain sent your 2027 Bingo board for "${params.roomName}" (${params.roomCode}) back for a quick tweak.`,
+    '',
+    `Reason: ${params.reason}`,
+    '',
+    'All your saved predictions are still intact. Open your board here to update them and submit again:',
+    params.returnUrl,
+  ].join('\r\n');
+
+  return `mailto:${encodeURIComponent(params.email.trim())}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+}
+
 export async function copyToClipboard(text: string): Promise<boolean> {
   try {
     if (navigator.clipboard && window.isSecureContext) {
@@ -239,12 +341,138 @@ export function formatCrossedDate(isoDate: string | null): string {
   }).format(date);
 }
 
+export function formatHitDate(isoDateOrTimestamp: string | null | undefined): string {
+  if (!isoDateOrTimestamp) return '';
+  const datePart = isoDateOrTimestamp.slice(0, 10);
+  if (!LIMITS.ISO_DATE_PATTERN.test(datePart)) return '';
+  const [yearStr, monthStr, dayStr] = datePart.split('-');
+  const date = new Date(Number(yearStr), Number(monthStr) - 1, Number(dayStr));
+  if (Number.isNaN(date.getTime())) return datePart;
+  return new Intl.DateTimeFormat('en-GB', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  }).format(date);
+}
+
+export function getGuessStatus(
+  guess: Pick<Guess, 'status' | 'crossedOff'> | undefined,
+): SquareStatus {
+  if (!guess) return 'open';
+  if (guess.status === 'pending' || guess.status === 'confirmed' || guess.status === 'open') {
+    return guess.status;
+  }
+  return guess.crossedOff ? 'confirmed' : 'open';
+}
+
+export function getPlayerBoardStatus(
+  player: Pick<Player, 'boardStatus' | 'boardLocked'>,
+): BoardStatus {
+  if (
+    player.boardStatus === 'draft' ||
+    player.boardStatus === 'locked' ||
+    player.boardStatus === 'rejected'
+  ) {
+    return player.boardStatus;
+  }
+  return player.boardLocked ? 'locked' : 'draft';
+}
+
+export function getNowIsoTimestamp(): string {
+  return new Date().toISOString();
+}
+
+export function formatIsoTimestampDate(value: string | null | undefined): string {
+  if (!value) return '';
+  const datePart = value.slice(0, 10);
+  return formatCrossedDate(datePart);
+}
+
 export function countCrossedOff(guesses: Guess[]): number {
-  return guesses.reduce((sum, g) => sum + (g.crossedOff ? 1 : 0), 0);
+  return guesses.reduce((sum, g) => sum + (getGuessStatus(g) === 'confirmed' ? 1 : 0), 0);
+}
+
+export function countPendingSquares(guesses: Guess[]): number {
+  return guesses.reduce((sum, g) => sum + (getGuessStatus(g) === 'pending' ? 1 : 0), 0);
 }
 
 export function countWritten(guesses: Guess[]): number {
   return guesses.reduce((sum, g) => sum + (g.text.trim().length > 0 ? 1 : 0), 0);
+}
+
+export interface PendingBingoClaim {
+  player: Player;
+  squareIndex: number;
+  guess: Guess;
+  claimedAtMs: number;
+}
+
+export function collectPendingBingoClaims(players: Player[]): PendingBingoClaim[] {
+  const claims: PendingBingoClaim[] = [];
+  for (const player of players) {
+    player.guesses.forEach((guess, squareIndex) => {
+      if (getGuessStatus(guess) !== 'pending') return;
+      if (!guess.text.trim()) return;
+      const parsedMs = guess.claimedAt ? Date.parse(guess.claimedAt) : Number.NaN;
+      claims.push({
+        player,
+        squareIndex,
+        guess,
+        claimedAtMs: Number.isFinite(parsedMs) ? parsedMs : 0,
+      });
+    });
+  }
+  // Oldest claims first so the Captain works through the queue fairly
+  return claims.sort((a, b) => {
+    if (a.claimedAtMs !== b.claimedAtMs) return a.claimedAtMs - b.claimedAtMs;
+    const nameDiff = a.player.name.localeCompare(b.player.name, undefined, { sensitivity: 'base' });
+    if (nameDiff !== 0) return nameDiff;
+    return a.squareIndex - b.squareIndex;
+  });
+}
+
+export interface NoteSegment {
+  type: 'text' | 'link';
+  value: string;
+}
+
+export function parseNoteSegments(raw: string | null | undefined): NoteSegment[] {
+  if (!raw) return [];
+  const text = raw.trim();
+  if (!text) return [];
+  const urlRegex = /(https?:\/\/[^\s]+)/gi;
+  const segments: NoteSegment[] = [];
+  let lastIndex = 0;
+  for (const match of text.matchAll(urlRegex)) {
+    const start = match.index ?? 0;
+    if (start > lastIndex) {
+      segments.push({ type: 'text', value: text.slice(lastIndex, start) });
+    }
+    let candidate = match[0];
+    let trailing = '';
+    while (candidate.length > 0 && /[),.;!?]$/.test(candidate)) {
+      trailing = candidate[candidate.length - 1] + trailing;
+      candidate = candidate.slice(0, -1);
+    }
+    try {
+      const parsed = new URL(candidate);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        segments.push({ type: 'link', value: candidate });
+      } else {
+        segments.push({ type: 'text', value: candidate });
+      }
+    } catch {
+      segments.push({ type: 'text', value: candidate });
+    }
+    if (trailing) {
+      segments.push({ type: 'text', value: trailing });
+    }
+    lastIndex = start + match[0].length;
+  }
+  if (lastIndex < text.length) {
+    segments.push({ type: 'text', value: text.slice(lastIndex) });
+  }
+  return segments;
 }
 
 export function sortPlayersForLeaderboard(players: Player[]): Player[] {

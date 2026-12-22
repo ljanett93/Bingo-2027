@@ -1,15 +1,26 @@
 import { useMemo, useState } from 'react';
-import { Check, ChevronDown, Copy, Crown, Lock, Users } from 'lucide-react';
+import { AlertTriangle, Check, ChevronDown, Copy, Crown, Lock, Users } from 'lucide-react';
 import type { Player, Room } from '../types/bingo';
 import {
   buildInviteUrl,
   copyToClipboard,
   countCrossedOff,
+  countPendingSquares,
   countWritten,
+  getBoardGridClass,
+  getGuessStatus,
+  getLastSquareSpanClass,
+  getMiniStripWidthClass,
+  getPlayerBoardStatus,
+  getProgressGridColsClass,
+  normalizeGuessesForCount,
+  normalizeSquareCount,
   sortPlayersForLeaderboard,
 } from '../lib/utils';
 import { BingoSquare } from './BingoSquare';
 import { PlayerAvatar } from './PlayerAvatar';
+import { RejectedBoardStamp } from './RejectedBoardStamp';
+import { RoomCodeBadge } from './RoomCodeBadge';
 
 interface GroupWallViewProps {
   room: Room;
@@ -31,6 +42,7 @@ export function GroupWallView({
     [approvedPlayers],
   );
 
+  const squareCount = normalizeSquareCount(room.squareCount);
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const [copiedInvite, setCopiedInvite] = useState(false);
 
@@ -67,27 +79,38 @@ export function GroupWallView({
   let previousScore = -1;
   let previousRank = 1;
   const rows = ranked.map((player, index) => {
-    const score = countCrossedOff(player.guesses);
+    const normalizedGuesses = normalizeGuessesForCount(player.guesses, squareCount);
+    const score = countCrossedOff(normalizedGuesses);
     const rank = score === previousScore ? previousRank : index + 1;
     previousScore = score;
     previousRank = rank;
-    return { player, score, rank, written: countWritten(player.guesses) };
+    return {
+      player,
+      normalizedGuesses,
+      score,
+      pending: countPendingSquares(normalizedGuesses),
+      rank,
+      written: countWritten(normalizedGuesses),
+    };
   });
 
   return (
     <section aria-label="Group wall and leaderboard">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-6 mb-6 border-b border-line">
         <div className="min-w-0">
-          <p className="text-xs sm:text-sm text-ink-subtle font-tabular truncate mb-1">
-            {room.name} · Room {room.code}
+          <p className="text-xs sm:text-sm text-ink-subtle truncate mb-1">
+            {room.name}
           </p>
           <h1 className="text-2xl sm:text-3xl font-bold text-ink headline-balance">
             Group Wall
           </h1>
-          <p className="mt-1.5 text-xs sm:text-sm text-ink-muted font-tabular">
-            {ranked.length} {ranked.length === 1 ? 'approved player' : 'approved players'} ·{' '}
-            {totalBingos} {totalBingos === 1 ? 'bingo hit' : 'bingos hit'}
-          </p>
+          <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-2">
+            <RoomCodeBadge roomCode={room.code} size="md" />
+            <p className="text-xs sm:text-sm text-ink-muted font-tabular">
+              {ranked.length} {ranked.length === 1 ? 'approved player' : 'approved players'} ·{' '}
+              {totalBingos} {totalBingos === 1 ? 'bingo hit' : 'bingos hit'}
+            </p>
+          </div>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
@@ -137,17 +160,19 @@ export function GroupWallView({
           <h2 className="text-xl font-semibold text-ink mb-2">No approved boards yet</h2>
           <p className="text-sm text-ink-muted max-w-md mx-auto leading-relaxed">
             {currentPlayerPending
-              ? 'Once the coordinator approves your request, approved boards will appear here ranked by bingos.'
-              : 'Share the invite link and approve requests in the Coordinator panel to fill the wall.'}
+              ? 'Once the Group Captain approves your request, approved boards will appear here ranked by bingos.'
+              : 'Share the invite link and approve requests in the Group Captain panel to fill the wall.'}
           </p>
         </div>
       ) : (
         <div className="bg-surface/92 backdrop-blur-sm border border-line rounded-2xl divide-y divide-line overflow-hidden">
-          {rows.map(({ player, score, rank, written }) => {
+          {rows.map(({ player, normalizedGuesses, score, pending, rank, written }) => {
             const isExpanded = Boolean(expandedIds[player.id]);
             const isYou = player.id === currentPlayerId;
             const isLeader = rank === 1 && topScore > 0;
+            const boardStatus = getPlayerBoardStatus(player);
             const isLocked = player.boardLocked || room.locked;
+            const flagCount = player.factCheckFlags?.length ?? 0;
             const panelId = `player-board-${player.id}`;
 
             return (
@@ -190,7 +215,9 @@ export function GroupWallView({
                             <span className="font-normal text-gold-bright"> (You)</span>
                           )}
                         </p>
-                        {isLocked ? (
+                        {boardStatus === 'rejected' ? (
+                          <RejectedBoardStamp size="sm" />
+                        ) : isLocked ? (
                           <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-gold-soft border border-gold/55 text-[11px] font-semibold text-gold-bright leading-none whitespace-nowrap shrink-0">
                             <Lock className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
                             <span>Locked</span>
@@ -200,43 +227,61 @@ export function GroupWallView({
                             Draft
                           </span>
                         )}
+                        {flagCount > 0 && (
+                          <span
+                            title={`${flagCount} ${flagCount === 1 ? 'prediction' : 'predictions'} flagged as possibly already happened`}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-bg border border-amber-line text-[11px] font-semibold text-amber-ink leading-none whitespace-nowrap shrink-0"
+                          >
+                            <AlertTriangle className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                            <span>{flagCount} flagged</span>
+                          </span>
+                        )}
                       </div>
                       <p className="text-xs text-ink-subtle font-tabular mt-0.5 truncate">
-                        {written}/6 written · {isExpanded ? 'Hide board' : 'Tap to peek'}
+                        {written}/{squareCount} written
+                        {pending > 0 && (
+                          <span className="text-amber-ink"> · {pending} pending</span>
+                        )}{' '}
+                        · {isExpanded ? 'Hide board' : 'Tap to peek'}
                       </p>
                     </div>
                   </div>
 
-                  {/* Mini 6-square strip + score + chevron */}
+                  {/* Mini square strip + score + chevron */}
                   <div className="flex items-center gap-3 sm:gap-5 shrink-0">
                     <div
-                      className="hidden sm:grid grid-cols-6 gap-1 w-24"
+                      className={`hidden sm:grid ${getProgressGridColsClass(squareCount)} gap-1 ${getMiniStripWidthClass(squareCount)}`}
                       aria-hidden="true"
                     >
-                      {player.guesses.map((g) => (
-                        <span
-                          key={g.id}
-                          className={`h-2 rounded-xs ${
-                            g.crossedOff
-                              ? 'bg-gold'
-                              : g.text.trim().length > 0
-                                ? 'bg-line-strong'
-                                : 'bg-line'
-                          }`}
-                        />
-                      ))}
+                      {normalizedGuesses.map((g) => {
+                        const sqStatus = getGuessStatus(g);
+                        return (
+                          <span
+                            key={g.id}
+                            className={`h-2 rounded-xs ${
+                              sqStatus === 'confirmed'
+                                ? 'bg-gold'
+                                : sqStatus === 'pending'
+                                  ? 'bg-amber-line'
+                                  : g.text.trim().length > 0
+                                    ? 'bg-line-strong'
+                                    : 'bg-line'
+                            }`}
+                          />
+                        );
+                      })}
                     </div>
 
                     <span
-                      className={`font-mono text-xs sm:text-sm font-semibold font-tabular min-w-[4.25rem] sm:min-w-[4.75rem] text-right whitespace-nowrap ${
-                        score === 6 || isLeader
+                      className={`font-mono text-xs sm:text-sm font-semibold font-tabular min-w-[4.5rem] sm:min-w-[5rem] text-right whitespace-nowrap ${
+                        score === squareCount || isLeader
                           ? 'text-gold-bright'
                           : score > 0
                             ? 'text-ink'
                             : 'text-ink-subtle'
                       }`}
                     >
-                      {score}/6 hit
+                      {score}/{squareCount} hit
                     </span>
 
                     <ChevronDown
@@ -253,14 +298,18 @@ export function GroupWallView({
                     id={panelId}
                     className="px-4 sm:px-6 pb-5 pt-1 bg-canvas/65 border-t border-line/80"
                   >
-                    <div className="pt-4 grid grid-cols-2 md:grid-cols-3 gap-2.5 sm:gap-3.5">
-                      {player.guesses.map((guess, idx) => (
+                    <div className={`pt-4 grid ${getBoardGridClass(squareCount)} gap-2.5 sm:gap-3.5`}>
+                      {normalizedGuesses.map((guess, idx) => (
                         <BingoSquare
                           key={guess.id}
                           index={idx}
                           guess={guess}
                           readOnly
                           compact
+                          className={getLastSquareSpanClass(idx, squareCount)}
+                          factCheckFlag={player.factCheckFlags?.find(
+                            (f) => f.squareId === guess.id,
+                          )}
                         />
                       ))}
                     </div>

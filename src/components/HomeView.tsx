@@ -48,6 +48,7 @@ export function HomeView({
 
   const [groupName, setGroupName] = useState('');
   const [adminPin, setAdminPin] = useState('');
+  const [squareCount, setSquareCount] = useState<number>(LIMITS.SQUARE_COUNT_DEFAULT);
   const [showPin, setShowPin] = useState(true);
   const [creatorName, setCreatorName] = useState(userProfile.name);
   const [creatorEmail, setCreatorEmail] = useState(userProfile.email);
@@ -123,9 +124,11 @@ export function HomeView({
         creatorEmail: effectiveEmail,
         creatorPhotoUrl: effectivePhoto,
         creatorUserId: authUserId,
+        squareCount,
       });
       setGroupName('');
       setAdminPin('');
+      setSquareCount(LIMITS.SQUARE_COUNT_DEFAULT);
       setPhotoError(null);
       setEditingProfileInline(false);
       onRoomCreated(created);
@@ -152,7 +155,7 @@ export function HomeView({
     try {
       const room = await fetchRoom(code);
       if (!room) {
-        setError(`No group found with code ${code}. Double-check with your coordinator.`);
+        setError(`No group found with code ${code}. Double-check with your Group Captain.`);
         return;
       }
       setJoinCode('');
@@ -222,7 +225,7 @@ export function HomeView({
                 {recentGroups.map((group) => {
                   const metaParts = [
                     group.playerName,
-                    group.isCoordinator ? 'Coordinator' : null,
+                    group.isCoordinator ? 'Group Captain' : null,
                     group.roomCode,
                   ].filter(Boolean);
                   return (
@@ -339,14 +342,60 @@ export function HomeView({
                 </button>
               </div>
               <p className="text-xs text-ink-subtle mt-1.5">
-                Used to unlock coordinator controls on another device.
+                Used to unlock Group Captain controls on another device.
+              </p>
+            </div>
+
+            <div>
+              <div className="flex items-baseline justify-between gap-2 mb-1.5">
+                <span
+                  id="square-count-label"
+                  className="text-sm font-medium text-ink"
+                >
+                  Squares per board
+                </span>
+                <span className="text-xs text-gold-bright font-medium font-tabular">
+                  {squareCount} predictions
+                </span>
+              </div>
+              <div
+                role="radiogroup"
+                aria-labelledby="square-count-label"
+                className="grid grid-cols-8 gap-1.5"
+              >
+                {Array.from(
+                  { length: LIMITS.SQUARE_COUNT_MAX - LIMITS.SQUARE_COUNT_MIN + 1 },
+                  (_, i) => LIMITS.SQUARE_COUNT_MIN + i,
+                ).map((count) => {
+                  const selected = squareCount === count;
+                  return (
+                    <button
+                      key={count}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      onClick={() => setSquareCount(count)}
+                      className={`min-h-[42px] rounded-xl border text-sm font-semibold font-tabular transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold ${
+                        selected
+                          ? 'bg-gold text-gold-ink border-gold'
+                          : 'bg-canvas border-line-strong text-ink-muted hover:text-ink hover:border-gold/55'
+                      }`}
+                    >
+                      {count}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-xs text-ink-subtle mt-1.5">
+                Choose between {LIMITS.SQUARE_COUNT_MIN} and {LIMITS.SQUARE_COUNT_MAX} squares (default{' '}
+                {LIMITS.SQUARE_COUNT_DEFAULT}).
               </p>
             </div>
 
             <div className="pt-4 border-t border-line space-y-4">
               <div className="flex items-center justify-between gap-2">
                 <p className="text-xs font-medium text-gold-bright">
-                  Your coordinator profile
+                  Your Group Captain profile
                 </p>
                 {hasSavedProfile && editingProfileInline && (
                   <button
@@ -393,7 +442,7 @@ export function HomeView({
                     </button>
                   </div>
                   <p className="text-xs text-ink-subtle">
-                    You&apos;ll be added automatically as an approved coordinator.
+                    You&apos;ll be added automatically as an approved Group Captain.
                   </p>
                 </div>
               ) : (

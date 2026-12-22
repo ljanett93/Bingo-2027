@@ -1,7 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, Pencil, RotateCcw } from 'lucide-react';
-import { LIMITS, type Guess } from '../types/bingo';
-import { formatCrossedDate } from '../lib/utils';
+import { AlertTriangle, Check, Clock, Pencil, RotateCcw, Sparkles } from 'lucide-react';
+import { LIMITS, type FactCheckFlag, type Guess } from '../types/bingo';
+import {
+  formatCrossedDate,
+  formatHitDate,
+  formatIsoTimestampDate,
+  getGuessStatus,
+} from '../lib/utils';
+import { NoteText } from './NoteText';
 
 interface BingoSquareProps {
   index: number;
@@ -11,9 +17,12 @@ interface BingoSquareProps {
   compact?: boolean;
   saving?: boolean;
   justStamped?: boolean;
+  canDirectConfirm?: boolean;
+  factCheckFlag?: FactCheckFlag;
   onDraftChange?: (index: number, nextText: string) => void;
   onSaveText?: (index: number, nextText: string) => void;
   onToggleBingo?: (index: number, buttonEl: HTMLElement | null) => void;
+  className?: string;
 }
 
 export function BingoSquare({
@@ -24,9 +33,12 @@ export function BingoSquare({
   compact = false,
   saving = false,
   justStamped = false,
+  canDirectConfirm = false,
+  factCheckFlag,
   onDraftChange,
   onSaveText,
   onToggleBingo,
+  className = '',
 }: BingoSquareProps) {
   const [isEditing, setIsEditing] = useState(false);
   const [draft, setDraft] = useState(guess.text);
@@ -57,9 +69,17 @@ export function BingoSquare({
 
   const squareNumber = String(index + 1).padStart(2, '0');
   const hasText = guess.text.trim().length > 0;
+  const squareStatus = getGuessStatus(guess);
+  const isConfirmed = squareStatus === 'confirmed';
+  const isPending = squareStatus === 'pending';
+  const isOpen = squareStatus === 'open';
   const canEdit = !readOnly && !locked;
-  const canTapBodyToStamp = !readOnly && locked && (hasText || guess.crossedOff);
+  const canInteractLocked = !readOnly && locked && (hasText || isConfirmed || isPending);
   const formattedDate = formatCrossedDate(guess.crossedDate);
+  const formattedHitDate = formatHitDate(guess.confirmedAt || guess.crossedDate);
+  const formattedClaimedDate = formatIsoTimestampDate(guess.claimedAt);
+  const proofNote = isConfirmed && guess.proofNote ? guess.proofNote.trim() : '';
+  const captainNote = isOpen && guess.captainNote ? guess.captainNote.trim() : '';
 
   const commitDraft = () => {
     const cleaned = draft.trim().slice(0, LIMITS.GUESS_TEXT_MAX);
@@ -98,35 +118,57 @@ export function BingoSquare({
     setIsEditing(true);
   };
 
+  const getBodyAriaLabel = () => {
+    if (isPending) {
+      return canDirectConfirm
+        ? `Confirm pending bingo on square ${index + 1}`
+        : `View or withdraw pending claim for square ${index + 1}`;
+    }
+    if (isConfirmed) {
+      return canDirectConfirm
+        ? `Undo bingo on square ${index + 1}`
+        : `View confirmed bingo details for square ${index + 1}`;
+    }
+    return canDirectConfirm
+      ? `Confirm square ${index + 1} as bingo`
+      : `Claim square ${index + 1} as bingo`;
+  };
+
   return (
     <article
       className={`relative flex flex-col justify-between rounded-2xl border backdrop-blur-xs transition-colors ${
-        compact ? 'min-h-[124px] p-3.5' : 'min-h-[208px] sm:min-h-[236px] p-4 sm:p-5'
+        compact ? 'min-h-[124px] p-3.5' : 'min-h-[214px] sm:min-h-[242px] p-4 sm:p-5'
       } ${
-        guess.crossedOff
+        isConfirmed
           ? 'bg-gold-soft/95 border-gold/70'
-          : isEditing
-            ? 'bg-surface border-gold ring-2 ring-gold/25'
-            : hasText
-              ? canTapBodyToStamp
-                ? 'bg-surface/95 border-line hover:border-gold/65'
-                : 'bg-surface/95 border-line hover:border-line-strong'
-              : 'bg-surface/80 border-dashed border-line-strong hover:border-gold/65'
-      }`}
+          : isPending
+            ? 'bg-amber-bg/90 border-amber-line hover:border-gold/75'
+            : isEditing
+              ? 'bg-surface border-gold ring-2 ring-gold/25'
+              : hasText
+                ? canInteractLocked
+                  ? 'bg-surface/95 border-line hover:border-gold/65'
+                  : 'bg-surface/95 border-line hover:border-line-strong'
+                : 'bg-surface/80 border-dashed border-line-strong hover:border-gold/65'
+      } ${className}`}
     >
       {/* Top hairline meta row */}
       <div className="flex items-center justify-between gap-2 mb-2.5">
         <span
           className={`font-mono text-xs font-medium font-tabular ${
-            guess.crossedOff ? 'text-gold-bright' : 'text-ink-subtle'
+            isConfirmed
+              ? 'text-gold-bright'
+              : isPending
+                ? 'text-amber-ink'
+                : 'text-ink-subtle'
           }`}
         >
           {squareNumber}
         </span>
 
-        {guess.crossedOff && (
+        {isConfirmed && (
           <span
-            aria-label="Marked as bingo"
+            aria-label="Confirmed bingo"
             className={`font-display text-[11px] font-bold tracking-[0.14em] text-gold-bright border border-gold/80 rounded px-1.5 py-0.5 leading-none select-none ${
               justStamped ? 'animate-stamp-pop' : '-rotate-[6deg]'
             }`}
@@ -135,7 +177,17 @@ export function BingoSquare({
           </span>
         )}
 
-        {!guess.crossedOff && canEdit && hasText && !isEditing && (
+        {isPending && (
+          <span
+            aria-label="Claim pending Group Captain approval"
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-gold/15 border border-amber-line text-[11px] font-semibold text-amber-ink leading-none whitespace-nowrap select-none"
+          >
+            <Clock className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+            <span>Pending</span>
+          </span>
+        )}
+
+        {isOpen && canEdit && hasText && !isEditing && (
           <button
             type="button"
             onClick={startEditing}
@@ -219,7 +271,7 @@ export function BingoSquare({
                 className={`${
                   compact ? 'text-xs sm:text-sm' : 'text-sm sm:text-[15px]'
                 } leading-snug font-medium break-words ${
-                  guess.crossedOff
+                  isConfirmed
                     ? 'text-ink-muted line-through decoration-gold/80 decoration-[1.5px]'
                     : 'text-ink'
                 }`}
@@ -232,23 +284,19 @@ export function BingoSquare({
               </span>
             )}
           </button>
-        ) : canTapBodyToStamp ? (
+        ) : canInteractLocked ? (
           <button
             type="button"
             disabled={saving}
             onClick={(e) => onToggleBingo?.(index, e.currentTarget)}
-            aria-label={
-              guess.crossedOff
-                ? `Undo bingo on square ${index + 1}`
-                : `Mark square ${index + 1} as bingo`
-            }
+            aria-label={getBodyAriaLabel()}
             className="w-full h-full text-left flex items-center py-1 rounded-lg disabled:opacity-70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
           >
             <p
               className={`${
                 compact ? 'text-xs sm:text-sm' : 'text-sm sm:text-[15px]'
               } leading-snug font-medium break-words ${
-                guess.crossedOff
+                isConfirmed
                   ? 'text-ink-muted line-through decoration-gold/80 decoration-[1.5px]'
                   : 'text-ink'
               }`}
@@ -263,7 +311,7 @@ export function BingoSquare({
                 className={`${
                   compact ? 'text-xs sm:text-sm' : 'text-sm sm:text-[15px]'
                 } leading-snug font-medium break-words ${
-                  guess.crossedOff
+                  isConfirmed
                     ? 'text-ink-muted line-through decoration-gold/80 decoration-[1.5px]'
                     : 'text-ink'
                 }`}
@@ -275,59 +323,161 @@ export function BingoSquare({
             )}
           </div>
         )}
+
+        {!isEditing && factCheckFlag && (
+          <div
+            title={factCheckFlag.reason}
+            className="mt-2 rounded-lg bg-amber-bg/90 border border-amber-line/80 px-2 py-1 space-y-0.5 min-w-0"
+          >
+            <p className="inline-flex items-center gap-1 text-[10px] sm:text-[11px] font-semibold text-amber-ink leading-tight">
+              <AlertTriangle className="w-3 h-3 shrink-0" aria-hidden="true" />
+              <span>Possibly already happened</span>
+            </p>
+            <p
+              className={`text-[10px] sm:text-[11px] leading-snug text-amber-ink/85 break-words ${
+                compact ? 'line-clamp-2' : ''
+              }`}
+            >
+              {factCheckFlag.reason}
+            </p>
+          </div>
+        )}
+
+        {!isEditing && !readOnly && captainNote && (
+          <p className="mt-2 rounded-lg bg-rose-bg/85 border border-rose-line/80 px-2.5 py-1.5 text-[11px] leading-snug text-rose-accent break-words">
+            <span className="font-semibold">Not yet:</span> {captainNote}
+          </p>
+        )}
       </div>
 
-      {/* Footer: date stamp and/or Mark Bingo action */}
+      {/* Footer: date stamp and/or Claim / Confirm / Withdraw action */}
       {!isEditing && (
         <div
           className={`${compact ? 'mt-2 pt-2' : 'mt-3 pt-3'} border-t ${
-            guess.crossedOff ? 'border-gold-line/60' : 'border-line/80'
+            isConfirmed
+              ? 'border-gold-line/60'
+              : isPending
+                ? 'border-amber-line/60'
+                : 'border-line/80'
           }`}
         >
           {readOnly ? (
-            <p className="text-[11px] sm:text-xs font-tabular text-ink-subtle truncate">
-              {guess.crossedOff && formattedDate ? (
-                <span className="text-gold-bright font-medium">Marked {formattedDate}</span>
-              ) : (
-                'Open'
-              )}
-            </p>
+            isConfirmed ? (
+              <div className="space-y-0.5 min-w-0">
+                <p className="text-[11px] sm:text-xs font-tabular text-gold-bright font-medium truncate">
+                  {formattedHitDate ? `Hit ${formattedHitDate}` : 'Hit'}
+                </p>
+                {proofNote && (
+                  <p
+                    title={proofNote}
+                    className="text-[10px] sm:text-[11px] leading-snug text-ink-muted line-clamp-2 break-words"
+                  >
+                    <NoteText text={proofNote} compact />
+                  </p>
+                )}
+              </div>
+            ) : (
+              <p className="text-[11px] sm:text-xs font-tabular text-ink-subtle truncate">
+                {isPending ? (
+                  <span className="text-amber-ink font-medium">
+                    {formattedClaimedDate ? `Pending · ${formattedClaimedDate}` : 'Pending'}
+                  </span>
+                ) : (
+                  'Open'
+                )}
+              </p>
+            )
           ) : (
             <div className="flex flex-col gap-1.5">
-              {guess.crossedOff && formattedDate && (
+              {isConfirmed && formattedDate && (
                 <p className="text-[11px] sm:text-xs text-gold-bright font-medium font-tabular truncate">
-                  Marked {formattedDate}
+                  Confirmed {formattedDate}
                 </p>
               )}
-              <button
-                type="button"
-                disabled={saving || (!hasText && !guess.crossedOff)}
-                title={
-                  !hasText && !guess.crossedOff
-                    ? 'Write a prediction before marking bingo'
-                    : undefined
-                }
-                onClick={(e) => onToggleBingo?.(index, e.currentTarget)}
-                className={`w-full min-h-[42px] px-3 py-2 rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold ${
-                  guess.crossedOff
-                    ? 'bg-canvas/70 border border-gold-line text-gold-bright hover:bg-surface-muted'
-                    : hasText
-                      ? 'bg-gold/15 text-gold-bright border border-gold/55 hover:bg-gold hover:text-gold-ink'
-                      : 'bg-surface-muted/60 text-ink-subtle border border-line cursor-not-allowed opacity-65'
-                }`}
-              >
-                {guess.crossedOff ? (
-                  <>
+              {isPending && formattedClaimedDate && (
+                <p className="text-[11px] sm:text-xs text-amber-ink/90 font-medium font-tabular truncate">
+                  Claimed {formattedClaimedDate}
+                </p>
+              )}
+
+              {isConfirmed ? (
+                canDirectConfirm ? (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={(e) => onToggleBingo?.(index, e.currentTarget)}
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap bg-canvas/70 border border-gold-line text-gold-bright hover:bg-surface-muted disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
+                  >
                     <RotateCcw className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                     <span>Undo Bingo</span>
-                  </>
+                  </button>
                 ) : (
-                  <>
+                  <button
+                    type="button"
+                    onClick={(e) => onToggleBingo?.(index, e.currentTarget)}
+                    className="w-full min-h-[40px] px-3 py-2 rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap bg-canvas/55 border border-gold-line/80 text-gold-bright hover:bg-canvas/85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
+                  >
                     <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                    <span>Mark Bingo</span>
-                  </>
-                )}
-              </button>
+                    <span>Confirmed Bingo</span>
+                  </button>
+                )
+              ) : isPending ? (
+                canDirectConfirm ? (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={(e) => onToggleBingo?.(index, e.currentTarget)}
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap bg-gold text-gold-ink hover:bg-gold-hover disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>Confirm Bingo</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={(e) => onToggleBingo?.(index, e.currentTarget)}
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap bg-canvas/60 border border-amber-line text-amber-ink hover:border-gold hover:text-gold-bright disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
+                  >
+                    <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>View Claim</span>
+                  </button>
+                )
+              ) : canDirectConfirm ? (
+                <button
+                  type="button"
+                  disabled={saving || !hasText}
+                  title={!hasText ? 'Write a prediction before confirming bingo' : undefined}
+                  onClick={(e) => onToggleBingo?.(index, e.currentTarget)}
+                  className={`w-full min-h-[42px] px-3 py-2 rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold ${
+                    hasText
+                      ? 'bg-gold/15 text-gold-bright border border-gold/55 hover:bg-gold hover:text-gold-ink'
+                      : 'bg-surface-muted/60 text-ink-subtle border border-line cursor-not-allowed opacity-65'
+                  }`}
+                >
+                  <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>Confirm Bingo</span>
+                </button>
+              ) : locked ? (
+                <button
+                  type="button"
+                  disabled={saving || !hasText}
+                  title={!hasText ? 'No prediction written' : 'Claim this bingo for confirmation'}
+                  onClick={(e) => onToggleBingo?.(index, e.currentTarget)}
+                  className={`w-full min-h-[42px] px-3 py-2 rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold ${
+                    hasText
+                      ? 'bg-gold/15 text-gold-bright border border-gold/55 hover:bg-gold hover:text-gold-ink'
+                      : 'bg-surface-muted/60 text-ink-subtle border border-line cursor-not-allowed opacity-65'
+                  }`}
+                >
+                  <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>Claim Bingo</span>
+                </button>
+              ) : (
+                <p className="min-h-[38px] flex items-center justify-center rounded-xl bg-surface-muted/45 border border-line/70 px-2.5 text-[11px] sm:text-xs font-medium text-ink-subtle text-center">
+                  {hasText ? 'Lock in board to claim' : 'Write prediction first'}
+                </p>
+              )}
             </div>
           )}
         </div>

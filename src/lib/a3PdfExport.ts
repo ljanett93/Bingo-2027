@@ -1,5 +1,5 @@
 import { jsPDF } from 'jspdf';
-import { SQUARE_IDS, type Player, type Room } from '../types/bingo';
+import type { Player, Room } from '../types/bingo';
 import {
   buildA3PdfFilename,
   countCrossedOff,
@@ -7,6 +7,7 @@ import {
   getInitials,
   isCoordinatorPlayer,
   isSafePhotoUrl,
+  normalizeSquareCount,
 } from './utils';
 
 // A3 Landscape (420mm x 297mm) at ~150 DPI (4.35 MP — crisp for print & well within mobile canvas limits)
@@ -28,14 +29,37 @@ const COL_HEADER_H = 40;
 const FOOTER_H = 42;
 const SECTION_GAP = 8;
 
-const PLAYER_COL_W = 340;
-const COL_GAP = 14;
-const BOX_W = (CONTENT_W - PLAYER_COL_W - COL_GAP - COL_GAP * 5) / 6; // 310
-
 const MAX_ROW_HEIGHT = 244;
 const MIN_ROW_HEIGHT = 112;
-const FONT_CANDIDATES = [26, 24, 22, 20, 18.5, 17, 15.5];
+const FONT_CANDIDATES_DEFAULT = [26, 24, 22, 20, 18.5, 17, 15.5];
+const FONT_CANDIDATES_DENSE = [22, 20, 18.5, 17, 15.5, 14, 12.5];
 const FALLBACK_MIN_FONT = 14;
+const FALLBACK_MIN_FONT_DENSE = 12;
+
+interface GridMetrics {
+  squareCount: number;
+  playerColW: number;
+  colGap: number;
+  boxW: number;
+  fontCandidates: number[];
+  fallbackMinFont: number;
+}
+
+function createGridMetrics(squareCountInput: number): GridMetrics {
+  const squareCount = normalizeSquareCount(squareCountInput);
+  const playerColW = squareCount >= 8 ? 290 : 340;
+  const colGap = squareCount <= 5 ? 16 : squareCount <= 7 ? 14 : 10;
+  const boxW = (CONTENT_W - playerColW - colGap - colGap * (squareCount - 1)) / squareCount;
+  const isDense = squareCount >= 8;
+  return {
+    squareCount,
+    playerColW,
+    colGap,
+    boxW,
+    fontCandidates: isDense ? FONT_CANDIDATES_DENSE : FONT_CANDIDATES_DEFAULT,
+    fallbackMinFont: isDense ? FALLBACK_MIN_FONT_DENSE : FALLBACK_MIN_FONT,
+  };
+}
 
 const DISPLAY_FONT =
   '"Fraunces", Georgia, "Times New Roman", "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", serif';
@@ -250,15 +274,15 @@ function getGridAvailableHeight(isFirstPage: boolean): number {
   return gridBottom - gridTop;
 }
 
-function getBoxTextMetrics(rowHeight: number, hasCrossedDate: boolean) {
-  const padX = rowHeight >= 150 ? 20 : 16;
+function getBoxTextMetrics(metrics: GridMetrics, rowHeight: number, hasCrossedDate: boolean) {
+  const padX = metrics.squareCount >= 8 ? (rowHeight >= 150 ? 14 : 11) : rowHeight >= 150 ? 20 : 16;
   const topInset = rowHeight >= 150 ? 38 : 32;
   const bottomInset = hasCrossedDate ? (rowHeight >= 150 ? 34 : 28) : rowHeight >= 150 ? 18 : 14;
   return {
     padX,
     topInset,
     bottomInset,
-    textMaxW: BOX_W - padX * 2,
+    textMaxW: Math.max(40, metrics.boxW - padX * 2),
     textMaxH: Math.max(24, rowHeight - topInset - bottomInset),
   };
 }
@@ -266,6 +290,7 @@ function getBoxTextMetrics(rowHeight: number, hasCrossedDate: boolean) {
 function allGuessesFit(
   ctx: CanvasRenderingContext2D,
   players: Player[],
+  metrics: GridMetrics,
   rowHeight: number,
   fontSize: number,
 ): boolean {
@@ -273,12 +298,12 @@ function allGuessesFit(
   ctx.font = `500 ${fontSize}px ${SANS_FONT}`;
 
   for (const player of players) {
-    for (let i = 0; i < SQUARE_IDS.length; i += 1) {
+    for (let i = 0; i < metrics.squareCount; i += 1) {
       const guess = player.guesses[i];
       const text = guess?.text.trim() ?? '';
       if (!text) continue;
       const hasDate = Boolean(guess?.crossedOff && guess.crossedDate);
-      const { textMaxW, textMaxH } = getBoxTextMetrics(rowHeight, hasDate);
+      const { textMaxW, textMaxH } = getBoxTextMetrics(metrics, rowHeight, hasDate);
       const maxLines = Math.max(1, Math.floor(textMaxH / lineHeight));
       const wrapped = wrapText(ctx, text, textMaxW, maxLines);
       if (wrapped.truncated) return false;
@@ -287,7 +312,11 @@ function allGuessesFit(
   return true;
 }
 
-function computeLayoutPlan(ctx: CanvasRenderingContext2D, players: Player[]): LayoutPlan {
+function computeLayoutPlan(
+  ctx: CanvasRenderingContext2D,
+  players: Player[],
+  metrics: GridMetrics,
+): LayoutPlan {
   const total = players.length;
   if (total === 0) {
     return { pages: [[]], rowHeight: MAX_ROW_HEIGHT, rowGap: 18, fontSize: 22 };
@@ -312,24 +341,24 @@ function computeLayoutPlan(ctx: CanvasRenderingContext2D, players: Player[]): La
     }
 
     const clampedRowH = Math.max(92, rowHeight);
-    for (const fontSize of FONT_CANDIDATES) {
+    for (const fontSize of metrics.fontCandidates) {
       // Keep text comfortably readable at A3 print size; prefer splitting when crowded
-      if (fontSize < 17 && maxRows > 7 && pageCount < total) {
+      if (fontSize < (metrics.squareCount >= 8 ? 14 : 17) && maxRows > 7 && pageCount < total) {
         continue;
       }
-      if (allGuessesFit(ctx, players, clampedRowH, fontSize)) {
+      if (allGuessesFit(ctx, players, metrics, clampedRowH, fontSize)) {
         return { pages, rowHeight: clampedRowH, rowGap, fontSize };
       }
     }
 
     // Once down to 4 rows per page, fall back to ellipsis truncation instead of sprawling pages
     if (maxRows <= 4) {
-      return { pages, rowHeight: clampedRowH, rowGap, fontSize: FALLBACK_MIN_FONT };
+      return { pages, rowHeight: clampedRowH, rowGap, fontSize: metrics.fallbackMinFont };
     }
   }
 
   const pages = splitEvenly(players, total);
-  return { pages, rowHeight: MAX_ROW_HEIGHT, rowGap: 18, fontSize: FALLBACK_MIN_FONT };
+  return { pages, rowHeight: MAX_ROW_HEIGHT, rowGap: 18, fontSize: metrics.fallbackMinFont };
 }
 
 function drawFourPointStar(
@@ -722,7 +751,7 @@ function drawContinuationHeader(
   ctx.stroke();
 }
 
-function drawColumnHeaders(ctx: CanvasRenderingContext2D, topY: number) {
+function drawColumnHeaders(ctx: CanvasRenderingContext2D, topY: number, metrics: GridMetrics) {
   const midY = topY + COL_HEADER_H / 2;
   ctx.save();
   ctx.textBaseline = 'middle';
@@ -731,12 +760,12 @@ function drawColumnHeaders(ctx: CanvasRenderingContext2D, topY: number) {
   ctx.textAlign = 'left';
   ctx.fillText('PLAYER', CONTENT_LEFT + 18, midY);
 
-  const boxesStartX = CONTENT_LEFT + PLAYER_COL_W + COL_GAP;
+  const boxesStartX = CONTENT_LEFT + metrics.playerColW + metrics.colGap;
   ctx.textAlign = 'center';
   ctx.fillStyle = COLORS.gold;
-  for (let i = 0; i < SQUARE_IDS.length; i += 1) {
-    const cx = boxesStartX + i * (BOX_W + COL_GAP) + BOX_W / 2;
-    ctx.fillText(`0${i + 1}`, cx, midY);
+  for (let i = 0; i < metrics.squareCount; i += 1) {
+    const cx = boxesStartX + i * (metrics.boxW + metrics.colGap) + metrics.boxW / 2;
+    ctx.fillText(String(i + 1).padStart(2, '0'), cx, midY);
   }
   ctx.restore();
 }
@@ -798,30 +827,33 @@ function drawAvatar(
 function drawPlayerCell(
   ctx: CanvasRenderingContext2D,
   player: Player,
+  metrics: GridMetrics,
   y: number,
   rowHeight: number,
   images: Map<string, HTMLImageElement>,
 ) {
   const isCoord = isCoordinatorPlayer(player);
-  roundedRectPath(ctx, CONTENT_LEFT, y, PLAYER_COL_W, rowHeight, 14);
+  roundedRectPath(ctx, CONTENT_LEFT, y, metrics.playerColW, rowHeight, 14);
   ctx.fillStyle = COLORS.playerSurface;
   ctx.fill();
   ctx.strokeStyle = isCoord ? 'rgba(228, 189, 98, 0.7)' : 'rgba(55, 76, 120, 0.85)';
   ctx.lineWidth = isCoord ? 2 : 1.6;
   ctx.stroke();
 
-  const padX = rowHeight >= 150 ? 20 : 16;
-  const avatarD = Math.min(92, Math.max(58, Math.floor(rowHeight * 0.56)));
+  const padX = metrics.squareCount >= 8 ? 14 : rowHeight >= 150 ? 20 : 16;
+  const maxAvatar = metrics.squareCount >= 8 ? 72 : 92;
+  const avatarD = Math.min(maxAvatar, Math.max(52, Math.floor(rowHeight * 0.56)));
   const avatarCx = CONTENT_LEFT + padX + avatarD / 2;
   const avatarCy = y + rowHeight / 2;
   drawAvatar(ctx, player, avatarCx, avatarCy, avatarD, images);
 
-  const textX = CONTENT_LEFT + padX + avatarD + 16;
-  const textMaxW = PLAYER_COL_W - padX * 2 - avatarD - 16;
-  const crossed = countCrossedOff(player.guesses);
+  const textGap = metrics.squareCount >= 8 ? 12 : 16;
+  const textX = CONTENT_LEFT + padX + avatarD + textGap;
+  const textMaxW = metrics.playerColW - padX * 2 - avatarD - textGap;
+  const crossed = countCrossedOff(player.guesses.slice(0, metrics.squareCount));
   const subParts: string[] = [];
-  if (isCoord) subParts.push('Coordinator');
-  if (crossed > 0) subParts.push(`${crossed}/6`);
+  if (isCoord) subParts.push('Group Captain');
+  if (crossed > 0) subParts.push(`${crossed}/${metrics.squareCount}`);
   const subText = subParts.join(' · ');
 
   let nameSize = rowHeight >= 180 ? 26 : rowHeight >= 136 ? 23 : 20;
@@ -863,6 +895,7 @@ function drawBingoBox(
   ctx: CanvasRenderingContext2D,
   player: Player,
   squareIndex: number,
+  metrics: GridMetrics,
   x: number,
   y: number,
   rowHeight: number,
@@ -873,14 +906,18 @@ function drawBingoBox(
   const crossed = Boolean(guess?.crossedOff);
   const dateLabel = crossed && guess?.crossedDate ? formatCrossedDate(guess.crossedDate) : '';
 
-  roundedRectPath(ctx, x, y, BOX_W, rowHeight, 14);
+  roundedRectPath(ctx, x, y, metrics.boxW, rowHeight, 14);
   ctx.fillStyle = crossed ? COLORS.goldSoft : COLORS.surface;
   ctx.fill();
   ctx.strokeStyle = crossed ? COLORS.gold : 'rgba(143, 114, 50, 0.52)';
   ctx.lineWidth = crossed ? 2.4 : 1.5;
   ctx.stroke();
 
-  const { padX, topInset, textMaxW, textMaxH } = getBoxTextMetrics(rowHeight, Boolean(dateLabel));
+  const { padX, topInset, textMaxW, textMaxH } = getBoxTextMetrics(
+    metrics,
+    rowHeight,
+    Boolean(dateLabel),
+  );
   const topBarY = y + (rowHeight >= 150 ? 12 : 10);
 
   // Subtle square index top-left
@@ -889,11 +926,11 @@ function drawBingoBox(
   ctx.textBaseline = 'top';
   ctx.font = `600 13px ${MONO_FONT}`;
   ctx.fillStyle = crossed ? COLORS.goldBright : 'rgba(153, 163, 184, 0.72)';
-  ctx.fillText(`0${squareIndex + 1}`, x + padX, topBarY + 2);
+  ctx.fillText(String(squareIndex + 1).padStart(2, '0'), x + padX, topBarY + 2);
 
   // Top-right physical tick box (empty for wall printing, or checked + BINGO when stamped)
-  const checkSize = 18;
-  const checkX = x + BOX_W - padX - checkSize;
+  const checkSize = metrics.squareCount >= 9 ? 16 : 18;
+  const checkX = x + metrics.boxW - padX - checkSize;
   const checkY = topBarY;
 
   if (crossed) {
@@ -905,16 +942,18 @@ function drawBingoBox(
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     ctx.beginPath();
-    ctx.moveTo(checkX + 4, checkY + 9.5);
-    ctx.lineTo(checkX + 7.5, checkY + 13);
-    ctx.lineTo(checkX + 14, checkY + 5.5);
+    ctx.moveTo(checkX + checkSize * 0.22, checkY + checkSize * 0.53);
+    ctx.lineTo(checkX + checkSize * 0.42, checkY + checkSize * 0.72);
+    ctx.lineTo(checkX + checkSize * 0.78, checkY + checkSize * 0.31);
     ctx.stroke();
 
-    ctx.textAlign = 'right';
-    ctx.textBaseline = 'middle';
-    ctx.font = `700 12.5px ${MONO_FONT}`;
-    ctx.fillStyle = COLORS.goldBright;
-    ctx.fillText('BINGO', checkX - 7, checkY + checkSize / 2 + 0.5);
+    if (metrics.boxW >= 180) {
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'middle';
+      ctx.font = `700 ${metrics.squareCount >= 9 ? 11 : 12.5}px ${MONO_FONT}`;
+      ctx.fillStyle = COLORS.goldBright;
+      ctx.fillText('BINGO', checkX - 6, checkY + checkSize / 2 + 0.5);
+    }
   } else {
     roundedRectPath(ctx, checkX, checkY, checkSize, checkSize, 4);
     ctx.strokeStyle = 'rgba(228, 189, 98, 0.55)';
@@ -943,7 +982,7 @@ function drawBingoBox(
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillStyle = 'rgba(153, 163, 184, 0.36)';
-    ctx.fillText('—', x + BOX_W / 2, y + topInset + textMaxH / 2);
+    ctx.fillText('—', x + metrics.boxW / 2, y + topInset + textMaxH / 2);
   }
 
   if (dateLabel) {
@@ -1049,7 +1088,8 @@ export async function generateA3BoardPdf(params: {
     throw new Error('Your browser could not create a drawing surface for the PDF.');
   }
 
-  const plan = computeLayoutPlan(ctx, sortedPlayers);
+  const metrics = createGridMetrics(room.squareCount);
+  const plan = computeLayoutPlan(ctx, sortedPlayers, metrics);
   const pageCount = plan.pages.length;
   const pageDataUrls: string[] = [];
 
@@ -1068,7 +1108,7 @@ export async function generateA3BoardPdf(params: {
 
     const headerH = isFirstPage ? HEADER_H_FIRST : HEADER_H_CONT;
     const colHeaderTop = CONTENT_TOP + headerH + SECTION_GAP;
-    drawColumnHeaders(ctx, colHeaderTop);
+    drawColumnHeaders(ctx, colHeaderTop, metrics);
 
     const gridTop = colHeaderTop + COL_HEADER_H;
     const availH = getGridAvailableHeight(isFirstPage);
@@ -1078,15 +1118,15 @@ export async function generateA3BoardPdf(params: {
         : 0;
     const verticalOffset = usedH < availH ? Math.floor((availH - usedH) * 0.28) : 0;
 
-    const boxesStartX = CONTENT_LEFT + PLAYER_COL_W + COL_GAP;
+    const boxesStartX = CONTENT_LEFT + metrics.playerColW + metrics.colGap;
     for (let r = 0; r < pagePlayers.length; r += 1) {
       const player = pagePlayers[r];
       const rowY = gridTop + verticalOffset + r * (plan.rowHeight + plan.rowGap);
-      drawPlayerCell(ctx, player, rowY, plan.rowHeight, avatarImages);
+      drawPlayerCell(ctx, player, metrics, rowY, plan.rowHeight, avatarImages);
 
-      for (let c = 0; c < SQUARE_IDS.length; c += 1) {
-        const boxX = boxesStartX + c * (BOX_W + COL_GAP);
-        drawBingoBox(ctx, player, c, boxX, rowY, plan.rowHeight, plan.fontSize);
+      for (let c = 0; c < metrics.squareCount; c += 1) {
+        const boxX = boxesStartX + c * (metrics.boxW + metrics.colGap);
+        drawBingoBox(ctx, player, c, metrics, boxX, rowY, plan.rowHeight, plan.fontSize);
       }
     }
 

@@ -78,21 +78,25 @@
           "minLength": 1,
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "squareCount": {
+          "type": "integer",
+          "description": "Configurable number of Bingo squares per board for this group (defaults to 6 for existing rooms; min 3, max 10)."
         }
       },
       "required": ["name", "createdAt", "adminPin", "locked"]
     },
     "Guess": {
       "title": "Guess",
-      "description": "One of the six prediction squares on a player's 2027 Bingo board.",
+      "description": "One of the prediction squares (3 to 10) on a player's 2027 Bingo board.",
       "type": "object",
       "properties": {
         "id": {
           "type": "string",
-          "description": "Stable identifier for the square slot (sq-1 through sq-6).",
+          "description": "Stable identifier for the square slot (sq-1 through sq-10).",
           "minLength": 4,
-          "maxLength": 4,
-          "pattern": "^sq-[1-6]$"
+          "maxLength": 5,
+          "pattern": "^sq-([1-9]|10)$"
         },
         "text": {
           "type": "string",
@@ -107,10 +111,43 @@
         "crossedDate": {
           "type": "string",
           "format": "date",
-          "description": "YYYY-MM-DD date string when crossed off, or null when unmarked.",
+          "description": "YYYY-MM-DD date string when confirmed as bingo, or null when open or pending.",
           "minLength": 10,
           "maxLength": 10,
           "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "status": {
+          "type": "string",
+          "description": "Square confirmation workflow state.",
+          "enum": ["open", "pending", "confirmed"]
+        },
+        "claimedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO date or UTC timestamp when the player submitted a bingo claim (or null).",
+          "minLength": 10,
+          "maxLength": 32,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,3})?Z)?$"
+        },
+        "confirmedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO date or UTC timestamp when the Group Captain confirmed the bingo (or null).",
+          "minLength": 10,
+          "maxLength": 32,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,3})?Z)?$"
+        },
+        "proofNote": {
+          "type": "string",
+          "description": "Optional short proof note or link provided by the player when claiming a bingo (or null).",
+          "minLength": 0,
+          "maxLength": 280
+        },
+        "captainNote": {
+          "type": "string",
+          "description": "Optional short reason note set by the Group Captain when returning a claim to open (or null).",
+          "minLength": 0,
+          "maxLength": 240
         }
       },
       "required": ["id", "text", "crossedOff", "crossedDate"]
@@ -150,7 +187,7 @@
         },
         "guesses": {
           "type": "array",
-          "description": "Fixed-length list of exactly 6 Guess objects."
+          "description": "Bounded list of 3 to 10 Guess objects matching the room's squareCount (defaults to 6)."
         },
         "photoUrl": {
           "type": "string",
@@ -172,10 +209,57 @@
         },
         "boardLocked": {
           "type": "boolean",
-          "description": "When true, the player has submitted and locked in their 6 predictions (manual bingo cross-off stays enabled)."
+          "description": "When true, the player has submitted and locked in their predictions (manual bingo cross-off stays enabled)."
+        },
+        "boardStatus": {
+          "type": "string",
+          "description": "Board submission state, distinct from the join-approval status field.",
+          "enum": ["draft", "locked", "rejected"]
+        },
+        "rejectionReason": {
+          "type": "string",
+          "description": "Reason provided by the Group Captain when rejecting and sending a submitted board back for edits (or null).",
+          "minLength": 1,
+          "maxLength": 280
+        },
+        "rejectedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set when the Group Captain rejects a submitted board (or null)."
+        },
+        "factCheckFlags": {
+          "type": "array",
+          "description": "Optional list of predictions that the pre-submit AI fact checker flagged as possibly already having happened before 2027 (up to 10 items)."
         }
       },
       "required": ["name", "email", "status", "createdAt", "guesses"]
+    },
+    "FactCheckFlag": {
+      "title": "FactCheckFlag",
+      "description": "Warning metadata saved when a player submits a prediction flagged as possibly already having happened.",
+      "type": "object",
+      "properties": {
+        "squareId": {
+          "type": "string",
+          "description": "Square slot identifier (sq-1 through sq-10).",
+          "minLength": 4,
+          "maxLength": 5,
+          "pattern": "^sq-([1-9]|10)$"
+        },
+        "text": {
+          "type": "string",
+          "description": "Snapshot of the flagged prediction text.",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "reason": {
+          "type": "string",
+          "description": "Short reason explaining why the prediction may have already happened.",
+          "minLength": 1,
+          "maxLength": 240
+        }
+      },
+      "required": ["squareId", "text", "reason"]
     }
   },
   "firestore": {

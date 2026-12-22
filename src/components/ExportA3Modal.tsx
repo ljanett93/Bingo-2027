@@ -19,6 +19,7 @@ import {
   buildInviteUrl,
   countWritten,
   isValidEmail,
+  normalizeSquareCount,
 } from '../lib/utils';
 
 type ExportPhase = 'confirm' | 'generating' | 'done';
@@ -118,9 +119,10 @@ export function ExportA3Modal({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, phase, onClose]);
 
+  const squareCount = normalizeSquareCount(room.squareCount);
   const completedCount = useMemo(
-    () => approvedPlayers.filter((p) => countWritten(p.guesses) === LIMITS.GUESS_COUNT).length,
-    [approvedPlayers],
+    () => approvedPlayers.filter((p) => countWritten(p.guesses) >= squareCount).length,
+    [approvedPlayers, squareCount],
   );
   const incompleteCount = Math.max(0, approvedPlayers.length - completedCount);
 

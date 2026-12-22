@@ -6,6 +6,7 @@ import { formatFirestoreUserMessage } from '../lib/firebase';
 import { isValidEmail } from '../lib/utils';
 import { PlayerAvatar } from './PlayerAvatar';
 import { ProfilePhotoPicker } from './ProfilePhotoPicker';
+import { RoomCodeBadge } from './RoomCodeBadge';
 
 interface JoinViewProps {
   room: Room;
@@ -87,6 +88,7 @@ export function JoinView({
         email: trimmedEmail,
         photoUrl: draft.photoUrl,
         userId: authUserId,
+        squareCount: room.squareCount,
       });
       onJoined(result);
     } catch (err) {
@@ -128,19 +130,19 @@ export function JoinView({
           <ArrowLeft className="w-4 h-4 shrink-0" aria-hidden="true" />
           <span>Home</span>
         </button>
-        <p className="text-xs sm:text-sm font-medium text-gold-bright font-tabular mb-1.5">
-          Room {room.code}
-        </p>
-        <h1 className="text-2xl sm:text-3xl font-bold text-ink headline-balance mb-6">
+        <h1 className="text-2xl sm:text-3xl font-bold text-ink headline-balance mb-3">
           Join {room.name}
         </h1>
+        <div className="mb-6">
+          <RoomCodeBadge roomCode={room.code} size="md" />
+        </div>
 
         {coordinatorUnlocked && (
           <div className="mb-5 rounded-2xl bg-gold-soft border border-gold/45 p-3.5 text-xs sm:text-sm text-ink-muted flex items-start justify-between gap-3">
             <div className="flex items-start gap-2 min-w-0">
               <ShieldCheck className="w-4 h-4 text-gold shrink-0 mt-0.5" aria-hidden="true" />
               <p className="leading-snug">
-                Coordinator access is unlocked. Already have a board in this group?
+                Group Captain access is unlocked. Already have a board in this group?
               </p>
             </div>
             <button

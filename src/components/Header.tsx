@@ -114,11 +114,17 @@ export function Header({
                 <Shield className="w-4 h-4 text-ink-muted shrink-0" aria-hidden="true" />
               )}
               <span>
-                Coordinator
-                {coordinatorUnlocked && pendingCount > 0 ? (
-                  <span className="text-gold-bright font-tabular"> · {pendingCount}</span>
-                ) : null}
+                <span className="sm:hidden">Captain</span>
+                <span className="hidden sm:inline">Group Captain</span>
               </span>
+              {coordinatorUnlocked && pendingCount > 0 ? (
+                <span
+                  aria-label={`${pendingCount} pending ${pendingCount === 1 ? 'item' : 'items'}`}
+                  className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-gold text-gold-ink text-[11px] font-bold font-tabular leading-none"
+                >
+                  {pendingCount}
+                </span>
+              ) : null}
             </button>
           )}
         </div>

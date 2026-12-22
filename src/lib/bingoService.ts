@@ -18,6 +18,8 @@ import {
 import {
   LIMITS,
   SQUARE_IDS,
+  type BoardStatus,
+  type FactCheckFlag,
   type Guess,
   type Player,
   type PlayerRole,
@@ -26,7 +28,17 @@ import {
   type Room,
 } from '../types/bingo';
 import { db, handleFirestoreError, OperationType } from './firebase';
-import { createEmptyGuesses, generatePlayerId, generateRoomCode, isSafePhotoUrl } from './utils';
+import {
+  createEmptyGuesses,
+  generatePlayerId,
+  generateRoomCode,
+  getGuessStatus,
+  getNowIsoTimestamp,
+  getSquareIdsForCount,
+  getTodayIsoDate,
+  isSafePhotoUrl,
+  normalizeSquareCount,
+} from './utils';
 
 function requireDb() {
   if (!db) {
@@ -41,21 +53,114 @@ function sanitizeOptionalUserId(uid: string | null | undefined): string | null {
   return LIMITS.USER_ID_PATTERN.test(trimmed) ? trimmed : null;
 }
 
-function sanitizeGuesses(guesses: Guess[]): Guess[] {
-  return SQUARE_IDS.map((expectedId, index) => {
+function sanitizeOptionalIsoTimestamp(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (
+    trimmed.length < LIMITS.ISO_TIMESTAMP_MIN ||
+    trimmed.length > LIMITS.ISO_TIMESTAMP_MAX ||
+    !LIMITS.ISO_TIMESTAMP_PATTERN.test(trimmed)
+  ) {
+    return null;
+  }
+  return trimmed;
+}
+
+function sanitizeOptionalNote(value: unknown, maxLength: number): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim().slice(0, maxLength);
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+const VALID_SQUARE_ID_SET = new Set<string>(SQUARE_IDS);
+
+function sanitizeFactCheckFlags(flags: unknown): FactCheckFlag[] {
+  if (!Array.isArray(flags)) return [];
+  const result: FactCheckFlag[] = [];
+  for (const item of flags) {
+    if (!item || typeof item !== 'object') continue;
+    const raw = item as Partial<FactCheckFlag>;
+    const squareId = typeof raw.squareId === 'string' ? raw.squareId.trim() : '';
+    const text = typeof raw.text === 'string' ? raw.text.trim().slice(0, LIMITS.GUESS_TEXT_MAX) : '';
+    const reason =
+      typeof raw.reason === 'string' ? raw.reason.trim().slice(0, LIMITS.FACT_CHECK_REASON_MAX) : '';
+    if (!VALID_SQUARE_ID_SET.has(squareId) || !text || !reason) continue;
+    if (result.some((existing) => existing.squareId === squareId)) continue;
+    result.push({ squareId, text, reason });
+    if (result.length >= LIMITS.FACT_CHECK_MAX_FLAGS) break;
+  }
+  return result;
+}
+
+function sanitizeGuesses(guesses: Guess[], targetCount?: number): Guess[] {
+  const count = normalizeSquareCount(targetCount ?? guesses.length);
+  return getSquareIdsForCount(count).map((expectedId, index) => {
     const item = guesses[index];
     const text = (item?.text ?? '').trim().slice(0, LIMITS.GUESS_TEXT_MAX);
-    const crossedOff = Boolean(item?.crossedOff);
-    const crossedDate =
-      crossedOff && item?.crossedDate && LIMITS.ISO_DATE_PATTERN.test(item.crossedDate)
-        ? item.crossedDate
-        : null;
-    const isCrossed = crossedOff && crossedDate !== null && text.length > 0;
+    const derivedStatus = getGuessStatus(item);
+    const safeCaptainNote = sanitizeOptionalNote(item?.captainNote, LIMITS.CAPTAIN_NOTE_MAX);
+    const safeProofNote = sanitizeOptionalNote(item?.proofNote, LIMITS.PROOF_NOTE_MAX);
+
+    if (text.length === 0) {
+      return {
+        id: expectedId,
+        text: '',
+        crossedOff: false,
+        crossedDate: null,
+        status: 'open',
+        claimedAt: null,
+        confirmedAt: null,
+        proofNote: null,
+        captainNote: null,
+      };
+    }
+
+    if (derivedStatus === 'confirmed') {
+      const crossedDate =
+        item?.crossedDate && LIMITS.ISO_DATE_PATTERN.test(item.crossedDate)
+          ? item.crossedDate
+          : null;
+      if (crossedDate) {
+        return {
+          id: expectedId,
+          text,
+          crossedOff: true,
+          crossedDate,
+          status: 'confirmed',
+          claimedAt: sanitizeOptionalIsoTimestamp(item?.claimedAt),
+          confirmedAt: sanitizeOptionalIsoTimestamp(item?.confirmedAt) ?? crossedDate,
+          proofNote: safeProofNote,
+          captainNote: null,
+        };
+      }
+    }
+
+    if (derivedStatus === 'pending') {
+      const claimedAt =
+        sanitizeOptionalIsoTimestamp(item?.claimedAt) ?? getNowIsoTimestamp();
+      return {
+        id: expectedId,
+        text,
+        crossedOff: false,
+        crossedDate: null,
+        status: 'pending',
+        claimedAt,
+        confirmedAt: null,
+        proofNote: safeProofNote,
+        captainNote: null,
+      };
+    }
+
     return {
       id: expectedId,
       text,
-      crossedOff: isCrossed,
-      crossedDate: isCrossed ? crossedDate : null,
+      crossedOff: false,
+      crossedDate: null,
+      status: 'open',
+      claimedAt: null,
+      confirmedAt: null,
+      proofNote: null,
+      captainNote: safeCaptainNote,
     };
   });
 }
@@ -68,24 +173,50 @@ function mapRoom(code: string, data: DocumentData): Room {
     adminPin: typeof data.adminPin === 'string' ? data.adminPin : '',
     locked: Boolean(data.locked),
     creatorUserId: sanitizeOptionalUserId(data.creatorUserId),
+    squareCount: normalizeSquareCount(data.squareCount),
   };
 }
 
 function mapPlayer(id: string, data: DocumentData): Player {
   const rawGuesses = Array.isArray(data.guesses) ? data.guesses : createEmptyGuesses();
-  const guesses: Guess[] = SQUARE_IDS.map((expectedId, idx) => {
+  const mappedLength =
+    rawGuesses.length >= LIMITS.SQUARE_COUNT_MIN && rawGuesses.length <= LIMITS.SQUARE_COUNT_MAX
+      ? rawGuesses.length
+      : LIMITS.SQUARE_COUNT_DEFAULT;
+  const guesses: Guess[] = getSquareIdsForCount(mappedLength).map((expectedId, idx) => {
     const item = rawGuesses[idx] as Partial<Guess> | undefined;
+    const crossedOff = Boolean(item?.crossedOff);
+    const status = getGuessStatus({ status: item?.status, crossedOff });
     return {
       id: typeof item?.id === 'string' ? item.id : expectedId,
       text: typeof item?.text === 'string' ? item.text : '',
-      crossedOff: Boolean(item?.crossedOff),
-      crossedDate: typeof item?.crossedDate === 'string' ? item.crossedDate : null,
+      crossedOff: status === 'confirmed',
+      crossedDate:
+        status === 'confirmed' && typeof item?.crossedDate === 'string'
+          ? item.crossedDate
+          : null,
+      status,
+      claimedAt: typeof item?.claimedAt === 'string' ? item.claimedAt : null,
+      confirmedAt: typeof item?.confirmedAt === 'string' ? item.confirmedAt : null,
+      proofNote: typeof item?.proofNote === 'string' ? item.proofNote : null,
+      captainNote: typeof item?.captainNote === 'string' ? item.captainNote : null,
     };
   });
   const status: PlayerStatus =
     data.status === 'approved' || data.status === 'rejected' ? data.status : 'pending';
   const isCoordinator = data.role === 'coordinator' || Boolean(data.isCoordinator);
   const role: PlayerRole = isCoordinator ? 'coordinator' : 'member';
+  const boardLocked = Boolean(data.boardLocked);
+  const boardStatus: BoardStatus =
+    data.boardStatus === 'draft' || data.boardStatus === 'locked' || data.boardStatus === 'rejected'
+      ? data.boardStatus
+      : boardLocked
+        ? 'locked'
+        : 'draft';
+  const rejectionReason =
+    typeof data.rejectionReason === 'string' && data.rejectionReason.trim().length > 0
+      ? data.rejectionReason.trim().slice(0, LIMITS.REJECTION_REASON_MAX)
+      : null;
 
   return {
     id,
@@ -98,7 +229,11 @@ function mapPlayer(id: string, data: DocumentData): Player {
     photoUrl: isSafePhotoUrl(data.photoUrl) ? data.photoUrl : null,
     isCoordinator,
     userId: sanitizeOptionalUserId(data.userId),
-    boardLocked: Boolean(data.boardLocked),
+    boardLocked,
+    boardStatus,
+    rejectionReason,
+    rejectedAt: data.rejectedAt ?? null,
+    factCheckFlags: sanitizeFactCheckFlags(data.factCheckFlags),
   };
 }
 
@@ -116,6 +251,7 @@ export interface CreateRoomInput {
   creatorEmail?: string;
   creatorPhotoUrl?: string | null;
   creatorUserId?: string | null;
+  squareCount?: number;
 }
 
 export async function createRoom(
@@ -131,6 +267,7 @@ export async function createRoom(
     .slice(0, LIMITS.PLAYER_EMAIL_MAX);
   const cleanPhotoUrl = isSafePhotoUrl(input.creatorPhotoUrl) ? input.creatorPhotoUrl : null;
   const cleanCreatorUserId = sanitizeOptionalUserId(input.creatorUserId);
+  const cleanSquareCount = normalizeSquareCount(input.squareCount);
 
   if (!cleanGroupName) {
     throw new Error('Please enter a group name.');
@@ -148,7 +285,7 @@ export async function createRoom(
     const roomRef = doc(database, 'rooms', code);
     const playerId = generatePlayerId();
     const playerRef = doc(database, 'rooms', code, 'players', playerId);
-    const guesses = createEmptyGuesses();
+    const guesses = createEmptyGuesses(cleanSquareCount);
 
     try {
       const existingSnap = await getDoc(roomRef);
@@ -161,6 +298,7 @@ export async function createRoom(
         adminPin: cleanPin,
         locked: false,
         creatorUserId: cleanCreatorUserId,
+        squareCount: cleanSquareCount,
       });
       batch.set(playerRef, {
         name: cleanCreatorName,
@@ -173,6 +311,9 @@ export async function createRoom(
         guesses,
         photoUrl: cleanPhotoUrl,
         boardLocked: false,
+        boardStatus: 'draft',
+        rejectionReason: null,
+        rejectedAt: null,
       });
       await batch.commit();
 
@@ -184,6 +325,7 @@ export async function createRoom(
           adminPin: cleanPin,
           locked: false,
           creatorUserId: cleanCreatorUserId,
+          squareCount: cleanSquareCount,
         },
         player: {
           id: playerId,
@@ -197,6 +339,9 @@ export async function createRoom(
           guesses,
           photoUrl: cleanPhotoUrl,
           boardLocked: false,
+          boardStatus: 'draft',
+          rejectionReason: null,
+          rejectedAt: null,
         },
       };
     } catch (error) {
@@ -215,6 +360,21 @@ export async function fetchRoom(roomCode: string): Promise<Room | null> {
     const snap = await getDoc(doc(database, 'rooms', roomCode));
     if (!snap.exists()) return null;
     return mapRoom(snap.id, snap.data());
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function fetchPlayer(roomCode: string, playerId: string): Promise<Player | null> {
+  const database = requireDb();
+  if (!LIMITS.ROOM_CODE_PATTERN.test(roomCode) || !LIMITS.PLAYER_ID_PATTERN.test(playerId)) {
+    return null;
+  }
+  const path = `rooms/${roomCode}/players/${playerId}`;
+  try {
+    const snap = await getDoc(doc(database, 'rooms', roomCode, 'players', playerId));
+    if (!snap.exists()) return null;
+    return mapPlayer(snap.id, snap.data());
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
   }
@@ -256,6 +416,36 @@ export async function setRoomLocked(roomCode: string, locked: boolean): Promise<
   }
 }
 
+export async function updateRoomSquareCount(
+  roomCode: string,
+  nextSquareCount: number,
+  playersToTrim: Player[] = [],
+): Promise<void> {
+  const database = requireDb();
+  const cleanCount = normalizeSquareCount(nextSquareCount);
+  const path = `rooms/${roomCode}`;
+  const keptIds = new Set(getSquareIdsForCount(cleanCount));
+  try {
+    const batch = writeBatch(database);
+    batch.update(doc(database, 'rooms', roomCode), { squareCount: cleanCount });
+    for (const player of playersToTrim) {
+      if (player.guesses.length > cleanCount) {
+        const trimmedGuesses = sanitizeGuesses(player.guesses.slice(0, cleanCount), cleanCount);
+        const trimmedFlags = sanitizeFactCheckFlags(player.factCheckFlags).filter((f) =>
+          keptIds.has(f.squareId),
+        );
+        batch.update(doc(database, 'rooms', roomCode, 'players', player.id), {
+          guesses: trimmedGuesses,
+          factCheckFlags: trimmedFlags,
+        });
+      }
+    }
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 export async function findPlayerByUserId(
   roomCode: string,
   userId: string,
@@ -285,6 +475,7 @@ export interface JoinRoomInput {
   email: string;
   photoUrl?: string | null;
   userId?: string | null;
+  squareCount?: number;
 }
 
 export async function joinRoom(
@@ -296,6 +487,7 @@ export async function joinRoom(
   const cleanEmail = input.email.trim().toLowerCase().slice(0, LIMITS.PLAYER_EMAIL_MAX);
   const cleanPhotoUrl = isSafePhotoUrl(input.photoUrl) ? input.photoUrl : null;
   const cleanUserId = sanitizeOptionalUserId(input.userId);
+  const cleanSquareCount = normalizeSquareCount(input.squareCount);
 
   if (!cleanName) {
     throw new Error('Please enter your name.');
@@ -309,7 +501,7 @@ export async function joinRoom(
   }
 
   const playerId = generatePlayerId();
-  const guesses = createEmptyGuesses();
+  const guesses = createEmptyGuesses(cleanSquareCount);
   const path = `rooms/${roomCode}/players/${playerId}`;
 
   try {
@@ -324,6 +516,9 @@ export async function joinRoom(
       guesses,
       photoUrl: cleanPhotoUrl,
       boardLocked: false,
+      boardStatus: 'draft',
+      rejectionReason: null,
+      rejectedAt: null,
     });
 
     return {
@@ -340,6 +535,9 @@ export async function joinRoom(
         guesses,
         photoUrl: cleanPhotoUrl,
         boardLocked: false,
+        boardStatus: 'draft',
+        rejectionReason: null,
+        rejectedAt: null,
       },
     };
   } catch (error) {
@@ -419,21 +617,133 @@ export async function updatePlayerGuesses(
   }
 }
 
+export async function submitSquareClaim(
+  roomCode: string,
+  player: Player,
+  squareIndex: number,
+  proofNote: string,
+): Promise<Guess[]> {
+  const target = player.guesses[squareIndex];
+  if (!target || !target.text.trim()) {
+    throw new Error('Add a prediction before claiming a bingo.');
+  }
+  const cleanProof = sanitizeOptionalNote(proofNote, LIMITS.PROOF_NOTE_MAX);
+  const nextGuesses = player.guesses.map((g, i) =>
+    i === squareIndex
+      ? {
+          ...g,
+          status: 'pending' as const,
+          crossedOff: false,
+          crossedDate: null,
+          claimedAt: getNowIsoTimestamp(),
+          confirmedAt: null,
+          proofNote: cleanProof,
+          captainNote: null,
+        }
+      : g,
+  );
+  await updatePlayerGuesses(roomCode, player.id, nextGuesses);
+  return nextGuesses;
+}
+
+export async function withdrawSquareClaim(
+  roomCode: string,
+  player: Player,
+  squareIndex: number,
+): Promise<Guess[]> {
+  const nextGuesses = player.guesses.map((g, i) =>
+    i === squareIndex
+      ? {
+          ...g,
+          status: 'open' as const,
+          crossedOff: false,
+          crossedDate: null,
+          claimedAt: null,
+          confirmedAt: null,
+          proofNote: null,
+          captainNote: null,
+        }
+      : g,
+  );
+  await updatePlayerGuesses(roomCode, player.id, nextGuesses);
+  return nextGuesses;
+}
+
+export async function confirmBingoSquare(
+  roomCode: string,
+  player: Player,
+  squareIndex: number,
+): Promise<Guess[]> {
+  const target = player.guesses[squareIndex];
+  if (!target || !target.text.trim()) {
+    throw new Error('Cannot confirm an empty square.');
+  }
+  const nowIso = getNowIsoTimestamp();
+  const nextGuesses = player.guesses.map((g, i) =>
+    i === squareIndex
+      ? {
+          ...g,
+          status: 'confirmed' as const,
+          crossedOff: true,
+          crossedDate: getTodayIsoDate(),
+          claimedAt: g.claimedAt ?? nowIso,
+          confirmedAt: nowIso,
+          captainNote: null,
+        }
+      : g,
+  );
+  await updatePlayerGuesses(roomCode, player.id, nextGuesses);
+  return nextGuesses;
+}
+
+export async function returnSquareToOpen(
+  roomCode: string,
+  player: Player,
+  squareIndex: number,
+  reasonNote?: string,
+): Promise<Guess[]> {
+  const cleanNote = sanitizeOptionalNote(reasonNote, LIMITS.CAPTAIN_NOTE_MAX);
+  const nextGuesses = player.guesses.map((g, i) =>
+    i === squareIndex
+      ? {
+          ...g,
+          status: 'open' as const,
+          crossedOff: false,
+          crossedDate: null,
+          claimedAt: null,
+          confirmedAt: null,
+          proofNote: null,
+          captainNote: cleanNote,
+        }
+      : g,
+  );
+  await updatePlayerGuesses(roomCode, player.id, nextGuesses);
+  return nextGuesses;
+}
+
 export async function submitPlayerBoard(
   roomCode: string,
   playerId: string,
   guesses: Guess[],
+  factCheckFlags: FactCheckFlag[] = [],
+  expectedSquareCount?: number,
 ): Promise<void> {
   const database = requireDb();
   const path = `rooms/${roomCode}/players/${playerId}`;
-  const cleanGuesses = sanitizeGuesses(guesses);
+  const targetCount = normalizeSquareCount(expectedSquareCount ?? guesses.length);
+  const cleanGuesses = sanitizeGuesses(guesses, targetCount);
   if (cleanGuesses.some((g) => g.text.length === 0)) {
-    throw new Error('Fill in all 6 predictions before submitting your board.');
+    throw new Error(`Fill in all ${targetCount} predictions before submitting your board.`);
   }
+  const cleanFlags = sanitizeFactCheckFlags(factCheckFlags);
   try {
     await updateDoc(doc(database, 'rooms', roomCode, 'players', playerId), {
       guesses: cleanGuesses,
       boardLocked: true,
+      boardStatus: 'locked',
+      rejectionReason: null,
+      rejectedAt: null,
+      factCheckFlags: cleanFlags,
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
@@ -448,7 +758,47 @@ export async function setPlayerBoardLocked(
   const database = requireDb();
   const path = `rooms/${roomCode}/players/${playerId}`;
   try {
-    await updateDoc(doc(database, 'rooms', roomCode, 'players', playerId), { boardLocked });
+    if (!boardLocked) {
+      await updateDoc(doc(database, 'rooms', roomCode, 'players', playerId), {
+        boardLocked: false,
+        boardStatus: 'draft',
+        rejectionReason: null,
+        rejectedAt: null,
+        factCheckFlags: [],
+      });
+    } else {
+      await updateDoc(doc(database, 'rooms', roomCode, 'players', playerId), {
+        boardLocked: true,
+        boardStatus: 'locked',
+        rejectionReason: null,
+        rejectedAt: null,
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function rejectPlayerBoard(
+  roomCode: string,
+  playerId: string,
+  reason: string,
+): Promise<string> {
+  const database = requireDb();
+  const path = `rooms/${roomCode}/players/${playerId}`;
+  const cleanReason = reason.trim().slice(0, LIMITS.REJECTION_REASON_MAX);
+  if (!cleanReason) {
+    throw new Error('Please add a short reason so the player knows what to fix.');
+  }
+  try {
+    await updateDoc(doc(database, 'rooms', roomCode, 'players', playerId), {
+      boardLocked: false,
+      boardStatus: 'rejected',
+      rejectionReason: cleanReason,
+      rejectedAt: serverTimestamp(),
+      factCheckFlags: [],
+    });
+    return cleanReason;
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
