@@ -397,9 +397,9 @@ export function HomeView({
                   );
                 })}
               </div>
-              <p className="text-xs text-ink-subtle mt-1.5">
-                Choose between {LIMITS.SQUARE_COUNT_MIN} and {LIMITS.SQUARE_COUNT_MAX} squares (default{' '}
-                {LIMITS.SQUARE_COUNT_DEFAULT}).
+              <p className="text-xs text-ink-subtle mt-1.5 leading-relaxed">
+                10 recommended for a livelier leaderboard. You can adjust this later in the Captain
+                Panel before anyone&apos;s board is approved.
               </p>
             </div>
 

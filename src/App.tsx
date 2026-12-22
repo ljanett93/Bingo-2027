@@ -1140,7 +1140,7 @@ function BingoApp() {
                     role="tab"
                     aria-selected={activeTab === 'banter'}
                     onClick={() => setActiveTab('banter')}
-                    className={`min-h-[42px] px-1.5 sm:px-2.5 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap inline-flex items-center justify-center gap-1 ${
+                    className={`relative min-h-[42px] px-1.5 sm:px-2.5 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap inline-flex items-center justify-center ${
                       activeTab === 'banter'
                         ? 'bg-gold text-gold-ink'
                         : 'text-ink-muted hover:text-ink'
@@ -1149,11 +1149,9 @@ function BingoApp() {
                     <span>Banter</span>
                     {unreadBanterCount > 0 && activeTab !== 'banter' && (
                       <span
-                        aria-label={`${unreadBanterCount} unread ${unreadBanterCount === 1 ? 'message' : 'messages'}`}
-                        className="inline-flex items-center justify-center min-w-[16px] h-[16px] px-1 rounded-full bg-gold text-gold-ink text-[10px] font-bold font-tabular leading-none"
-                      >
-                        {unreadBanterCount > 99 ? '99+' : unreadBanterCount}
-                      </span>
+                        aria-label="Unread banter messages"
+                        className="absolute top-1.5 right-2 w-2 h-2 rounded-full bg-red-500 ring-2 ring-surface pointer-events-none"
+                      />
                     )}
                   </button>
                 </div>

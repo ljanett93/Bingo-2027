@@ -81,21 +81,21 @@ export function Header({
                 type="button"
                 onClick={() => onSelectTab('banter')}
                 aria-current={activeTab === 'banter' ? 'page' : undefined}
-                className={`relative h-14 inline-flex items-center gap-1.5 text-sm font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold ${
+                className={`relative h-14 inline-flex items-center text-sm font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold ${
                   activeTab === 'banter'
                     ? 'text-gold-bright'
                     : 'text-ink-muted hover:text-ink'
                 }`}
               >
-                <span>Banter</span>
-                {unreadBanterCount > 0 && activeTab !== 'banter' && (
-                  <span
-                    aria-label={`${unreadBanterCount} unread ${unreadBanterCount === 1 ? 'message' : 'messages'}`}
-                    className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-gold text-gold-ink text-[10px] font-bold font-tabular leading-none"
-                  >
-                    {unreadBanterCount > 99 ? '99+' : unreadBanterCount}
-                  </span>
-                )}
+                <span className="relative inline-flex items-center pr-0.5">
+                  Banter
+                  {unreadBanterCount > 0 && activeTab !== 'banter' && (
+                    <span
+                      aria-label="Unread banter messages"
+                      className="absolute -top-0.5 -right-2 w-2 h-2 rounded-full bg-red-500 ring-2 ring-canvas pointer-events-none"
+                    />
+                  )}
+                </span>
                 {activeTab === 'banter' && (
                   <span className="absolute inset-x-0 bottom-0 h-0.5 bg-gold" />
                 )}
