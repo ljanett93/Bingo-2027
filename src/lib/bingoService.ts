@@ -692,12 +692,15 @@ export async function confirmBingoSquare(
   roomCode: string,
   player: Player,
   squareIndex: number,
+  proofNote?: string,
 ): Promise<Guess[]> {
   const target = player.guesses[squareIndex];
   if (!target || !target.text.trim()) {
     throw new Error('Cannot confirm an empty square.');
   }
   const nowIso = getNowIsoTimestamp();
+  const hasProofArg = proofNote !== undefined;
+  const cleanProof = hasProofArg ? sanitizeOptionalNote(proofNote, LIMITS.PROOF_NOTE_MAX) : null;
   const nextGuesses = player.guesses.map((g, i) =>
     i === squareIndex
       ? {
@@ -707,6 +710,7 @@ export async function confirmBingoSquare(
           crossedDate: getTodayIsoDate(),
           claimedAt: g.claimedAt ?? nowIso,
           confirmedAt: nowIso,
+          proofNote: hasProofArg ? (cleanProof ?? g.proofNote ?? null) : (g.proofNote ?? null),
           captainNote: null,
         }
       : g,

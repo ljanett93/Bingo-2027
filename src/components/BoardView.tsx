@@ -186,6 +186,7 @@ export function BoardView({
   const debounceTimerRef = useRef<number | null>(null);
   const lastSavedKeyRef = useRef<string>(baseServerGuesses.map((g) => g.text.trim()).join('\u0000'));
   const savingInFlightRef = useRef<boolean>(false);
+  const lastClaimButtonRef = useRef<HTMLElement | null>(null);
 
   draftTextsRef.current = draftTexts;
   baseServerGuessesRef.current = baseServerGuesses;
@@ -929,32 +930,35 @@ export function BoardView({
   };
 
   const handleSquareAction = (index: number, buttonEl: HTMLElement | null) => {
-    const baseGuesses = isBoardFrozen ? player.guesses : buildSanitizedGuesses();
+    if (!isBoardFrozen) return;
+    const baseGuesses = player.guesses;
     const current = baseGuesses[index];
     if (!current) return;
     const status = getGuessStatus(current);
 
-    if (!canDirectConfirm) {
-      if (!isBoardFrozen) return;
-      if (status === 'open' && current.text.trim().length === 0) return;
+    if (status === 'open') {
+      if (current.text.trim().length === 0) return;
+      lastClaimButtonRef.current = buttonEl;
       setClaimError(null);
       setError(null);
       setClaimSquareIndex(index);
       return;
     }
 
-    // Group Captain fast direct confirm / unconfirm path
+    if (!canDirectConfirm) {
+      setClaimError(null);
+      setError(null);
+      setClaimSquareIndex(index);
+      return;
+    }
+
+    // Group Captain fast direct confirm pending / undo confirmed path on locked boards
     if (status === 'confirmed') {
       void (async () => {
         setSavingIndex(index);
         setError(null);
         try {
-          const next = await returnSquareToOpen(room.code, { ...player, guesses: baseGuesses }, index);
-          if (!isBoardFrozen) {
-            const synced = next.map((g) => g.text);
-            prevServerTextsRef.current = synced;
-            setDraftTexts(synced);
-          }
+          await returnSquareToOpen(room.code, { ...player, guesses: baseGuesses }, index);
           flashSaved('Returned to open');
         } catch (err) {
           setError(formatFirestoreUserMessage(err));
@@ -971,11 +975,6 @@ export function BoardView({
       setError(null);
       try {
         const next = await confirmBingoSquare(room.code, { ...player, guesses: baseGuesses }, index);
-        if (!isBoardFrozen) {
-          const synced = next.map((g) => g.text);
-          prevServerTextsRef.current = synced;
-          setDraftTexts(synced);
-        }
         const nextTotal = countCrossedOff(next);
         const isFullCard = nextTotal === squareCount;
         setJustStampedIndex(index);
@@ -1005,9 +1004,33 @@ export function BoardView({
     setClaimError(null);
     setError(null);
     try {
-      await submitSquareClaim(room.code, player, index, proofNote);
-      setClaimSquareIndex(null);
-      flashSaved('Claim sent for approval');
+      if (canDirectConfirm) {
+        const next = await confirmBingoSquare(room.code, player, index, proofNote);
+        const anchorEl = lastClaimButtonRef.current;
+        lastClaimButtonRef.current = null;
+        setClaimSquareIndex(null);
+        const nextTotal = countCrossedOff(next);
+        const isFullCard = nextTotal === squareCount;
+        setJustStampedIndex(index);
+        window.setTimeout(() => {
+          setJustStampedIndex((prev) => (prev === index ? null : prev));
+        }, 450);
+        fireSquareConfetti(anchorEl);
+        if (isFullCard) {
+          window.setTimeout(() => fireFullCardConfetti(), 160);
+        }
+        playStampChime(isFullCard);
+        onCelebrate(
+          isFullCard
+            ? `Full card! ${player.name} hit all ${squareCount} bingos!`
+            : `Bingo confirmed! (${nextTotal}/${squareCount} hit)`,
+        );
+      } else {
+        await submitSquareClaim(room.code, player, index, proofNote);
+        lastClaimButtonRef.current = null;
+        setClaimSquareIndex(null);
+        flashSaved('Claim sent for approval');
+      }
     } catch (err) {
       const message =
         err instanceof Error && !err.message.startsWith('{')
@@ -1672,12 +1695,12 @@ export function BoardView({
       <p className={`${isBoardFrozen ? 'mt-6' : 'mt-4'} text-xs sm:text-sm text-ink-subtle`}>
         {player.boardLocked
           ? canDirectConfirm
-            ? `Your ${squareCount} predictions are locked in for 2027. As Group Captain, tap any square to confirm or undo a bingo directly.`
-            : `Your ${squareCount} predictions are locked in for 2027. Tap any open square to claim a bingo for your Group Captain to confirm.`
+            ? `Your ${squareCount} predictions are locked in for 2027. Tap "It Happened!" on any open square to confirm a bingo.`
+            : `Your ${squareCount} predictions are locked in for 2027. Tap "It Happened!" on any open square to claim a bingo for your Group Captain to review.`
           : room.locked
             ? canDirectConfirm
-              ? 'Predictions are locked by the Group Captain. Tap any square to confirm or undo a bingo directly.'
-              : 'Predictions are locked by the Group Captain. Tap any open square to claim a bingo for confirmation.'
+              ? 'Predictions are locked by the Group Captain. Tap "It Happened!" on any open square to confirm a bingo.'
+              : 'Predictions are locked by the Group Captain. Tap "It Happened!" on any open square to claim a bingo for review.'
             : isBoardRejected
               ? 'Update the prediction your Group Captain flagged, then tap Submit Board again to lock it in.'
               : `Tap any square to write or edit a prediction. Your draft auto-saves as you type — tap Submit Board once all ${squareCount} are ready.`}
@@ -1698,8 +1721,10 @@ export function BoardView({
         roomName={room.name}
         submitting={claimSubmitting}
         error={claimError}
+        isDirectConfirm={canDirectConfirm}
         onClose={() => {
           if (!claimSubmitting) {
+            lastClaimButtonRef.current = null;
             setClaimSquareIndex(null);
             setClaimError(null);
           }

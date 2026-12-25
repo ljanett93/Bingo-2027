@@ -12,6 +12,7 @@ interface SquareClaimModalProps {
   roomName: string;
   submitting: boolean;
   error: string | null;
+  isDirectConfirm?: boolean;
   onClose: () => void;
   onSubmitClaim: (squareIndex: number, proofNote: string) => Promise<void>;
   onWithdrawClaim: (squareIndex: number) => Promise<void>;
@@ -24,6 +25,7 @@ export function SquareClaimModal({
   roomName,
   submitting,
   error,
+  isDirectConfirm = false,
   onClose,
   onSubmitClaim,
   onWithdrawClaim,
@@ -128,10 +130,12 @@ export function SquareClaimModal({
         {status === 'open' ? (
           <form onSubmit={handleSubmit} className="flex flex-col min-h-0 flex-1">
             <div className="flex-1 overflow-y-auto px-5 sm:px-6 py-5 space-y-4">
-              <div className="rounded-2xl bg-canvas/85 border border-line p-4">
-                <p className="text-xs font-mono text-gold-bright mb-1">Prediction {squareNumber}</p>
+              <div className="rounded-2xl bg-canvas/85 border border-line p-4 space-y-1.5">
+                <p className="text-xs font-mono text-gold-bright">Prediction {squareNumber}</p>
                 <p className="text-sm sm:text-base font-medium text-ink leading-snug break-words">
-                  {guess.text}
+                  Claim a Bingo for{' '}
+                  <span className="font-semibold text-gold-bright">&ldquo;{guess.text}&rdquo;</span>?
+                  Your Group Captain can review it.
                 </p>
               </div>
 
@@ -159,7 +163,6 @@ export function SquareClaimModal({
                 <textarea
                   id="bingo-proof-note"
                   rows={3}
-                  autoFocus
                   maxLength={LIMITS.PROOF_NOTE_MAX}
                   value={proofNote}
                   onChange={(e) =>
@@ -169,8 +172,9 @@ export function SquareClaimModal({
                   className="w-full resize-none rounded-xl bg-canvas border border-line-strong px-3.5 py-2.5 text-sm text-ink placeholder:text-ink-subtle leading-snug focus:outline-none focus:border-gold"
                 />
                 <p className="mt-1.5 text-xs text-ink-subtle leading-snug">
-                  Your Group Captain will review and confirm this claim before it counts toward
-                  your score.
+                  {isDirectConfirm
+                    ? 'As Group Captain, confirming will mark this Bingo on your board right away.'
+                    : 'Your Group Captain will review and confirm this claim before it counts toward your score.'}
                 </p>
               </div>
 
@@ -201,12 +205,12 @@ export function SquareClaimModal({
                 {submitting ? (
                   <>
                     <Loader2 className="w-4 h-4 animate-spin shrink-0" aria-hidden="true" />
-                    <span>Submitting...</span>
+                    <span>{isDirectConfirm ? 'Confirming...' : 'Submitting...'}</span>
                   </>
                 ) : (
                   <>
                     <Check className="w-4 h-4 shrink-0" aria-hidden="true" />
-                    <span>Submit Claim</span>
+                    <span>{isDirectConfirm ? 'Confirm Bingo' : 'Submit Claim'}</span>
                   </>
                 )}
               </button>

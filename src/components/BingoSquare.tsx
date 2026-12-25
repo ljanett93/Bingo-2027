@@ -139,15 +139,19 @@ export function BingoSquare({
         ? `Undo bingo on square ${index + 1}`
         : `View confirmed bingo details for square ${index + 1}`;
     }
-    return canDirectConfirm
-      ? `Confirm square ${index + 1} as bingo`
-      : `Claim square ${index + 1} as bingo`;
+    return `Claim square ${index + 1} as bingo`;
   };
 
   return (
     <article
-      className={`relative flex flex-col justify-between rounded-2xl border backdrop-blur-xs transition-colors ${
-        compact ? 'min-h-[124px] p-3.5' : 'min-h-[214px] sm:min-h-[242px] p-4 sm:p-5'
+      className={`relative min-w-0 overflow-hidden flex flex-col justify-between rounded-2xl border backdrop-blur-xs transition-colors ${
+        isEditing ? 'max-md:col-span-2' : ''
+      } ${
+        compact
+          ? 'min-h-[124px] p-3.5'
+          : !readOnly && !locked
+            ? 'min-h-[164px] sm:min-h-[188px] p-4 sm:p-5'
+            : 'min-h-[214px] sm:min-h-[242px] p-4 sm:p-5'
       } ${
         isConfirmed
           ? 'bg-gold-soft/95 border-gold/70'
@@ -213,9 +217,9 @@ export function BingoSquare({
       </div>
 
       {/* Prediction body / inline editor */}
-      <div className="relative flex-1 flex flex-col justify-center my-1">
+      <div className="relative flex-1 min-w-0 flex flex-col justify-center my-1">
         {isEditing ? (
-          <div className="flex flex-col gap-2">
+          <div className="flex flex-col min-w-0">
             <label htmlFor={`guess-input-${guess.id}`} className="sr-only">
               Prediction {index + 1} for 2027
             </label>
@@ -243,34 +247,32 @@ export function BingoSquare({
               rows={3}
               maxLength={LIMITS.GUESS_TEXT_MAX}
               placeholder="Write your 2027 prediction..."
-              className="w-full resize-none rounded-lg bg-canvas border border-line-strong px-2.5 py-2 text-sm text-ink placeholder:text-ink-subtle leading-snug focus:outline-none focus:border-gold"
+              className="w-full min-w-0 resize-none rounded-lg bg-canvas border border-line-strong px-2.5 py-2 text-sm text-ink placeholder:text-ink-subtle leading-snug focus:outline-none focus:border-gold"
             />
-            <div className="flex items-center justify-between gap-2 text-xs">
-              <span className="text-ink-subtle font-tabular">
-                {draft.length}/{LIMITS.GUESS_TEXT_MAX}
-              </span>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={cancelDraft}
-                  className="px-2.5 py-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-surface-muted transition-colors whitespace-nowrap"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={commitDraft}
-                  className={`px-3 py-1.5 rounded-lg font-semibold transition-colors whitespace-nowrap ${
-                    onDraftChange
-                      ? 'bg-gold/15 border border-gold/55 text-gold-bright hover:bg-gold hover:text-gold-ink'
-                      : 'bg-gold text-gold-ink hover:bg-gold-hover'
-                  }`}
-                >
-                  {onDraftChange ? 'Done' : 'Save'}
-                </button>
-              </div>
+            <p className="mt-1 text-right text-[11px] leading-none text-ink-subtle font-tabular">
+              {draft.length}/{LIMITS.GUESS_TEXT_MAX}
+            </p>
+            <div className="flex items-center justify-end gap-2 mt-2">
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={cancelDraft}
+                className="px-2.5 py-1 rounded-lg text-xs text-ink-muted hover:text-ink hover:bg-surface-muted transition-colors whitespace-nowrap"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={commitDraft}
+                className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                  onDraftChange
+                    ? 'bg-gold/15 border border-gold/55 text-gold-bright hover:bg-gold hover:text-gold-ink'
+                    : 'bg-gold text-gold-ink hover:bg-gold-hover'
+                }`}
+              >
+                {onDraftChange ? 'Done' : 'Save'}
+              </button>
             </div>
           </div>
         ) : canEdit ? (
@@ -374,8 +376,8 @@ export function BingoSquare({
         )}
       </div>
 
-      {/* Footer: date stamp and/or Claim / Confirm / Withdraw action */}
-      {!isEditing && (
+      {/* Footer: date stamp and/or Claim / Confirm / Withdraw action (hidden while drafting) */}
+      {!isEditing && (readOnly || locked) && (
         <div
           className={`${compact ? 'mt-2 pt-2' : 'mt-3 pt-3'} border-t ${
             isConfirmed
@@ -467,40 +469,21 @@ export function BingoSquare({
                     <span>View Claim</span>
                   </button>
                 )
-              ) : canDirectConfirm ? (
-                <button
-                  type="button"
-                  disabled={saving || !hasText}
-                  title={!hasText ? 'Write a prediction before confirming bingo' : undefined}
-                  onClick={(e) => onToggleBingo?.(index, e.currentTarget)}
-                  className={`w-full min-h-[42px] px-3 py-2 rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold ${
-                    hasText
-                      ? 'bg-gold/15 text-gold-bright border border-gold/55 hover:bg-gold hover:text-gold-ink'
-                      : 'bg-surface-muted/60 text-ink-subtle border border-line cursor-not-allowed opacity-65'
-                  }`}
-                >
-                  <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  <span>Confirm Bingo</span>
-                </button>
-              ) : locked ? (
-                <button
-                  type="button"
-                  disabled={saving || !hasText}
-                  title={!hasText ? 'No prediction written' : 'Claim this bingo for confirmation'}
-                  onClick={(e) => onToggleBingo?.(index, e.currentTarget)}
-                  className={`w-full min-h-[42px] px-3 py-2 rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold ${
-                    hasText
-                      ? 'bg-gold/15 text-gold-bright border border-gold/55 hover:bg-gold hover:text-gold-ink'
-                      : 'bg-surface-muted/60 text-ink-subtle border border-line cursor-not-allowed opacity-65'
-                  }`}
-                >
-                  <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  <span>Claim Bingo</span>
-                </button>
               ) : (
-                <p className="min-h-[38px] flex items-center justify-center rounded-xl bg-surface-muted/45 border border-line/70 px-2.5 text-[11px] sm:text-xs font-medium text-ink-subtle text-center">
-                  {hasText ? 'Lock in board to claim' : 'Write prediction first'}
-                </p>
+                <button
+                  type="button"
+                  disabled={saving || !hasText}
+                  title={!hasText ? 'No prediction written' : 'Mark that this prediction happened'}
+                  onClick={(e) => onToggleBingo?.(index, e.currentTarget)}
+                  className={`w-full min-h-[42px] px-3 py-2 rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold ${
+                    hasText
+                      ? 'bg-gold/15 text-gold-bright border border-gold/55 hover:bg-gold hover:text-gold-ink'
+                      : 'bg-surface-muted/60 text-ink-subtle border border-line cursor-not-allowed opacity-65'
+                  }`}
+                >
+                  <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>It Happened!</span>
+                </button>
               )}
             </div>
           )}
