@@ -1,8 +1,9 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Check,
   ChevronDown,
+  Clock,
   Copy,
   Crown,
   Lock,
@@ -23,7 +24,9 @@ import {
   getMiniStripWidthClass,
   getPlayerBoardStatus,
   getProgressGridColsClass,
+  getRoomWallRevealState,
   getTodayIsoDate,
+  isPlayerBoardApproved,
   normalizeGuessesForCount,
   normalizeSquareCount,
 } from '../lib/utils';
@@ -123,14 +126,34 @@ export function GroupWallView({
     });
   }, [approvedPlayers, squareCount]);
 
+  const wallReveal = useMemo(
+    () => getRoomWallRevealState(room, approvedPlayers),
+    [room, approvedPlayers],
+  );
+  const { totalApprovedPlayers, lockedCount, wallRevealed } = wallReveal;
+
+  useEffect(() => {
+    if (wallRevealed) return;
+    setExpandedIds((prev) => {
+      const next: Record<string, boolean> = {};
+      if (currentPlayerId && prev[currentPlayerId]) {
+        next[currentPlayerId] = true;
+      }
+      return Object.keys(next).length === Object.keys(prev).length ? prev : next;
+    });
+  }, [wallRevealed, currentPlayerId]);
+
   const allExpanded =
-    rows.length > 0 && rows.every((r) => Boolean(expandedIds[r.player.id]));
+    wallRevealed && rows.length > 0 && rows.every((r) => Boolean(expandedIds[r.player.id]));
 
   const togglePlayer = (playerId: string) => {
+    const isSelf = playerId === currentPlayerId;
+    if (!wallRevealed && !isSelf) return;
     setExpandedIds((prev) => ({ ...prev, [playerId]: !prev[playerId] }));
   };
 
   const toggleAll = () => {
+    if (!wallRevealed) return;
     if (allExpanded) {
       setExpandedIds({});
     } else {
@@ -175,16 +198,25 @@ export function GroupWallView({
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
-          {rows.length > 0 && (
-            <button
-              type="button"
-              onClick={toggleAll}
-              className="min-h-[42px] px-3.5 py-2 rounded-xl text-xs sm:text-sm font-medium text-ink-muted hover:text-gold-bright hover:bg-surface-muted transition-colors whitespace-nowrap"
-            >
-              {allExpanded ? 'Collapse all' : 'Peek all boards'}
-            </button>
-          )}
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {rows.length > 0 &&
+            (wallRevealed ? (
+              <button
+                type="button"
+                onClick={toggleAll}
+                className="min-h-[42px] px-3.5 py-2 rounded-xl text-xs sm:text-sm font-medium text-ink-muted hover:text-gold-bright hover:bg-surface-muted transition-colors whitespace-nowrap"
+              >
+                {allExpanded ? 'Collapse all' : 'Peek all boards'}
+              </button>
+            ) : (
+              <span
+                aria-disabled="true"
+                className="min-h-[42px] px-3.5 py-2 rounded-xl bg-surface-muted/60 border border-line text-ink-subtle text-xs sm:text-sm font-medium inline-flex items-center gap-1.5 whitespace-nowrap select-none"
+              >
+                <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>Unlocks when everyone is approved</span>
+              </span>
+            ))}
           <button
             type="button"
             onClick={handleCopyInvite}
@@ -294,6 +326,23 @@ export function GroupWallView({
         </div>
       )}
 
+      {/* Sealed Group Wall banner */}
+      {!loading && rows.length > 0 && !wallRevealed && (
+        <div
+          role="status"
+          className="mb-5 rounded-2xl bg-surface/90 border border-line-strong px-4 py-3 sm:px-5 sm:py-3.5 flex items-start sm:items-center gap-3 text-xs sm:text-sm text-ink-muted"
+        >
+          <Lock className="w-4 h-4 text-gold-bright shrink-0 mt-0.5 sm:mt-0" aria-hidden="true" />
+          <p className="leading-snug font-tabular">
+            <span className="font-semibold text-ink">
+              Predictions sealed until everyone is approved ({lockedCount}/{totalApprovedPlayers}{' '}
+              locked)
+            </span>{' '}
+            — you can still view your own predictions anytime.
+          </p>
+        </div>
+      )}
+
       {loading ? (
         <div className="space-y-3" aria-busy="true" aria-label="Loading leaderboard">
           {[0, 1, 2].map((i) => (
@@ -320,13 +369,15 @@ export function GroupWallView({
           {rows.map(({ player, normalizedGuesses, score, pending, rank, isTied, written }) => {
             const isExpanded = Boolean(expandedIds[player.id]);
             const isYou = player.id === currentPlayerId;
+            const isSealedRow = !wallRevealed && !isYou;
             const hasAnyHits = topScore > 0;
             const isFirst = hasAnyHits && rank === 1;
             const isSecond = hasAnyHits && rank === 2 && score > 0;
             const isThird = hasAnyHits && rank === 3 && score > 0;
             const rankLabel = `${isTied ? '=' : ''}${formatOrdinal(rank)}`;
             const boardStatus = getPlayerBoardStatus(player);
-            const isLocked = player.boardLocked || room.locked;
+            const isBoardApproved = isPlayerBoardApproved(player);
+            const isPendingReview = !isBoardApproved && boardStatus !== 'rejected' && written >= squareCount;
             const flagCount = player.factCheckFlags?.length ?? 0;
             const panelId = `player-board-${player.id}`;
 
@@ -334,13 +385,16 @@ export function GroupWallView({
               <div key={player.id}>
                 <button
                   type="button"
+                  disabled={isSealedRow}
                   onClick={() => togglePlayer(player.id)}
-                  aria-expanded={isExpanded}
-                  aria-controls={panelId}
+                  aria-expanded={isSealedRow ? undefined : isExpanded}
+                  aria-controls={isSealedRow ? undefined : panelId}
                   className={`w-full min-h-[78px] px-3.5 sm:px-6 py-3.5 text-left flex items-center justify-between gap-2.5 sm:gap-4 transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-gold ${
-                    isFirst
-                      ? 'bg-gold-soft/35 hover:bg-gold-soft/55'
-                      : 'hover:bg-surface-elevated/80'
+                    isSealedRow
+                      ? 'cursor-default opacity-95'
+                      : isFirst
+                        ? 'bg-gold-soft/35 hover:bg-gold-soft/55'
+                        : 'hover:bg-surface-elevated/80'
                   }`}
                 >
                   <div className="flex items-center gap-2.5 sm:gap-4 min-w-0 flex-1">
@@ -415,17 +469,22 @@ export function GroupWallView({
                         </p>
                         {boardStatus === 'rejected' ? (
                           <RejectedBoardStamp size="sm" />
-                        ) : isLocked ? (
+                        ) : isBoardApproved ? (
                           <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-gold-soft border border-gold/55 text-[11px] font-semibold text-gold-bright leading-none whitespace-nowrap shrink-0">
                             <Lock className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-                            <span>Locked</span>
+                            <span>Approved</span>
+                          </span>
+                        ) : isPendingReview ? (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-bg border border-amber-line text-[11px] font-semibold text-amber-ink leading-none whitespace-nowrap shrink-0">
+                            <Clock className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                            <span>Pending Review</span>
                           </span>
                         ) : (
                           <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-surface-muted border border-line-strong text-[11px] font-medium text-ink-subtle leading-none whitespace-nowrap shrink-0">
                             Draft
                           </span>
                         )}
-                        {flagCount > 0 && (
+                        {!isSealedRow && flagCount > 0 && (
                           <span
                             title={`${flagCount} ${flagCount === 1 ? 'prediction' : 'predictions'} flagged as possibly already happened`}
                             className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-bg border border-amber-line text-[11px] font-semibold text-amber-ink leading-none whitespace-nowrap shrink-0"
@@ -437,11 +496,17 @@ export function GroupWallView({
                       </div>
                       <p className="text-xs text-ink-subtle font-tabular mt-0.5 truncate">
                         {written}/{squareCount} written
-                        {pending > 0 && (
+                        {!isSealedRow && pending > 0 && (
                           <span className="text-amber-ink"> · {pending} pending</span>
-                        )}{' '}
-                        · {isExpanded ? 'Hide board' : 'Tap to peek'}
+                        )}
+                        {!isSealedRow && <> · {isExpanded ? 'Hide board' : 'Tap to peek'}</>}
                       </p>
+                      {isSealedRow && (
+                        <p className="text-[11px] text-ink-subtle/90 font-tabular mt-1 leading-snug">
+                          🔒 Predictions sealed until everyone is approved ({lockedCount}/
+                          {totalApprovedPlayers} locked)
+                        </p>
+                      )}
                     </div>
                   </div>
 
@@ -457,13 +522,17 @@ export function GroupWallView({
                           <span
                             key={g.id}
                             className={`h-2 rounded-xs ${
-                              sqStatus === 'confirmed'
-                                ? 'bg-gold'
-                                : sqStatus === 'pending'
-                                  ? 'bg-amber-line'
-                                  : g.text.trim().length > 0
-                                    ? 'bg-line-strong'
-                                    : 'bg-line'
+                              isSealedRow
+                                ? g.text.trim().length > 0
+                                  ? 'bg-line-strong'
+                                  : 'bg-line'
+                                : sqStatus === 'confirmed'
+                                  ? 'bg-gold'
+                                  : sqStatus === 'pending'
+                                    ? 'bg-amber-line'
+                                    : g.text.trim().length > 0
+                                      ? 'bg-line-strong'
+                                      : 'bg-line'
                             }`}
                           />
                         );
@@ -487,16 +556,23 @@ export function GroupWallView({
                       </p>
                     </div>
 
-                    <ChevronDown
-                      className={`w-4 h-4 text-ink-subtle transition-transform duration-150 shrink-0 ${
-                        isExpanded ? 'rotate-180 text-gold-bright' : ''
-                      }`}
-                      aria-hidden="true"
-                    />
+                    {isSealedRow ? (
+                      <Lock
+                        className="w-4 h-4 text-ink-subtle/70 shrink-0"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <ChevronDown
+                        className={`w-4 h-4 text-ink-subtle transition-transform duration-150 shrink-0 ${
+                          isExpanded ? 'rotate-180 text-gold-bright' : ''
+                        }`}
+                        aria-hidden="true"
+                      />
+                    )}
                   </div>
                 </button>
 
-                {isExpanded && (
+                {isExpanded && !isSealedRow && (
                   <div
                     id={panelId}
                     className="px-4 sm:px-6 pb-5 pt-1 bg-canvas/65 border-t border-line/80"
@@ -514,7 +590,7 @@ export function GroupWallView({
                             (f) => f.squareId === guess.id,
                           )}
                           onBanter={
-                            onDisputeSquare && guess.text.trim().length > 0
+                            wallRevealed && onDisputeSquare && guess.text.trim().length > 0
                               ? () =>
                                   onDisputeSquare({
                                     playerName: player.name,

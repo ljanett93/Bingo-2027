@@ -26,6 +26,7 @@ import {
   setPlayerBoardLocked,
   setPlayerStatus,
   setRoomLocked,
+  setRoomRevealBoardsEarly,
   updatePlayerProfile,
   updateRoomSquareCount,
 } from '../lib/bingoService';
@@ -43,6 +44,7 @@ import {
   formatIsoTimestampDate,
   getGuessStatus,
   getPlayerBoardStatus,
+  getRoomWallRevealState,
   isCoordinatorPlayer,
   isValidEmail,
   normalizeSquareCount,
@@ -104,6 +106,7 @@ export function CoordinatorDrawer({
   const [returnReason, setReturnReason] = useState('');
   const [expandedSquaresId, setExpandedSquaresId] = useState<string | null>(null);
   const [togglingLock, setTogglingLock] = useState(false);
+  const [togglingRevealEarly, setTogglingRevealEarly] = useState(false);
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
@@ -130,6 +133,10 @@ export function CoordinatorDrawer({
     [allKnownPlayers],
   );
   const boardSizeLocked = room.locked || hasLockedPlayerBoard;
+  const wallReveal = useMemo(
+    () => getRoomWallRevealState(room, approvedPlayers),
+    [room, approvedPlayers],
+  );
   const affectedTrimPlayers = useMemo(() => {
     if (boardSizeDraft >= squareCount) return [];
     return allKnownPlayers.filter((p) =>
@@ -302,6 +309,25 @@ export function CoordinatorDrawer({
       setActionError(formatFirestoreUserMessage(err));
     } finally {
       setTogglingLock(false);
+    }
+  };
+
+  const handleToggleRevealEarly = async () => {
+    setTogglingRevealEarly(true);
+    setActionError(null);
+    setActionNote(null);
+    const nextValue = !wallReveal.revealedEarly;
+    try {
+      await setRoomRevealBoardsEarly(room.code, nextValue);
+      setActionNote(
+        nextValue
+          ? 'Group Wall unlocked early — players can now view everyone’s predictions.'
+          : 'Group Wall sealed again until every approved player is locked in.',
+      );
+    } catch (err) {
+      setActionError(formatFirestoreUserMessage(err));
+    } finally {
+      setTogglingRevealEarly(false);
     }
   };
 
@@ -1023,6 +1049,43 @@ export function CoordinatorDrawer({
                     }`}
                   />
                 </button>
+              </div>
+
+              {/* Group Wall reveal override */}
+              <div className="pt-4 border-t border-line/70 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+                <p className="text-ink-muted leading-snug font-tabular min-w-0">
+                  {wallReveal.allBoardsApproved ? (
+                    <span className="text-pine-ink font-medium">
+                      All {wallReveal.totalApprovedPlayers} approved boards are locked — Group Wall is revealed.
+                    </span>
+                  ) : wallReveal.revealedEarly ? (
+                    <span className="text-gold-bright font-medium">
+                      Group Wall unlocked early ({wallReveal.lockedCount}/{wallReveal.totalApprovedPlayers} locked).
+                    </span>
+                  ) : (
+                    <>
+                      Group Wall sealed until everyone is approved ({wallReveal.lockedCount}/
+                      {wallReveal.totalApprovedPlayers} locked).
+                    </>
+                  )}
+                </p>
+                {!wallReveal.allBoardsApproved && (
+                  <button
+                    type="button"
+                    disabled={togglingRevealEarly}
+                    onClick={() => void handleToggleRevealEarly()}
+                    className="inline-flex items-center gap-1.5 font-semibold text-gold-bright hover:underline underline-offset-2 disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    {togglingRevealEarly && (
+                      <Loader2 className="w-3 h-3 animate-spin shrink-0" aria-hidden="true" />
+                    )}
+                    <span>
+                      {wallReveal.revealedEarly
+                        ? 'Seal Group Wall again'
+                        : 'Unlock Group Wall early'}
+                    </span>
+                  </button>
+                )}
               </div>
 
               {/* Pending Requests */}

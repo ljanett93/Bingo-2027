@@ -7,6 +7,7 @@ import {
   limit,
   onSnapshot,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -40,6 +41,7 @@ import {
   getTodayIsoDate,
   isSafePhotoUrl,
   normalizeSquareCount,
+  WALL_REVEAL_BANTER_TEXT,
 } from './utils';
 
 function requireDb() {
@@ -176,6 +178,8 @@ function mapRoom(code: string, data: DocumentData): Room {
     locked: Boolean(data.locked),
     creatorUserId: sanitizeOptionalUserId(data.creatorUserId),
     squareCount: normalizeSquareCount(data.squareCount),
+    revealBoardsEarly: Boolean(data.revealBoardsEarly),
+    wallRevealPosted: Boolean(data.wallRevealPosted),
   };
 }
 
@@ -415,6 +419,50 @@ export async function setRoomLocked(roomCode: string, locked: boolean): Promise<
     await updateDoc(doc(database, 'rooms', roomCode), { locked });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function setRoomRevealBoardsEarly(
+  roomCode: string,
+  revealBoardsEarly: boolean,
+): Promise<void> {
+  const database = requireDb();
+  const path = `rooms/${roomCode}`;
+  try {
+    await updateDoc(doc(database, 'rooms', roomCode), {
+      revealBoardsEarly: Boolean(revealBoardsEarly),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function postWallRevealMessageOnce(roomCode: string): Promise<boolean> {
+  const database = requireDb();
+  if (!LIMITS.ROOM_CODE_PATTERN.test(roomCode)) return false;
+  const roomRef = doc(database, 'rooms', roomCode);
+  const messageId = 'wall-reveal-msg';
+  const msgRef = doc(database, 'rooms', roomCode, 'messages', messageId);
+  try {
+    return await runTransaction(database, async (tx) => {
+      const snap = await tx.get(roomRef);
+      if (!snap.exists()) return false;
+      if (snap.data().wallRevealPosted === true) return false;
+      tx.update(roomRef, { wallRevealPosted: true });
+      tx.set(msgRef, {
+        type: 'system',
+        authorName: '2027 Bingo',
+        authorAvatar: null,
+        playerId: null,
+        text: WALL_REVEAL_BANTER_TEXT,
+        quoteText: null,
+        createdAt: serverTimestamp(),
+      });
+      return true;
+    });
+  } catch (err) {
+    console.error('Failed to post Group Wall reveal announcement:', err);
+    return false;
   }
 }
 

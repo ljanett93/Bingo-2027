@@ -40,6 +40,8 @@ export interface Room {
   locked: boolean;
   creatorUserId: string | null;
   squareCount: number;
+  revealBoardsEarly?: boolean;
+  wallRevealPosted?: boolean;
 }
 
 export interface FactCheckFlag {

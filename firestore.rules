@@ -171,7 +171,9 @@ service cloud.firestore {
           'adminPin',
           'locked',
           'creatorUserId',
-          'squareCount'
+          'squareCount',
+          'revealBoardsEarly',
+          'wallRevealPosted'
         ])
         && data.name is string
         && data.name.size() >= 1
@@ -189,6 +191,14 @@ service cloud.firestore {
         && (
           !('squareCount' in data)
           || (data.squareCount is int && data.squareCount >= 3 && data.squareCount <= 10)
+        )
+        && (
+          !('revealBoardsEarly' in data)
+          || data.revealBoardsEarly is bool
+        )
+        && (
+          !('wallRevealPosted' in data)
+          || data.wallRevealPosted is bool
         );
     }
 
@@ -482,6 +492,8 @@ service cloud.firestore {
       allow create: if isValidRoomCode(roomCode)
         && isValidRoom(incoming())
         && incoming().locked == false
+        && (!('revealBoardsEarly' in incoming()) || incoming().revealBoardsEarly == false)
+        && (!('wallRevealPosted' in incoming()) || incoming().wallRevealPosted == false)
         && incoming().createdAt == request.time
         && (
           !('creatorUserId' in incoming())
@@ -501,6 +513,12 @@ service cloud.firestore {
             existing().locked == false
             && incoming().locked == false
             && incoming().diff(existing()).affectedKeys().hasOnly(['squareCount'])
+          )
+          || incoming().diff(existing()).affectedKeys().hasOnly(['revealBoardsEarly'])
+          || (
+            (!('wallRevealPosted' in existing()) || existing().wallRevealPosted == false)
+            && incoming().wallRevealPosted == true
+            && incoming().diff(existing()).affectedKeys().hasOnly(['wallRevealPosted'])
           )
         );
 

@@ -82,6 +82,14 @@
         "squareCount": {
           "type": "integer",
           "description": "Configurable number of Bingo squares per board for this group (defaults to 6 for existing rooms; min 3, max 10)."
+        },
+        "revealBoardsEarly": {
+          "type": "boolean",
+          "description": "Optional Group Captain manual override to reveal all players' predictions on the Group Wall before everyone has locked in (defaults to false)."
+        },
+        "wallRevealPosted": {
+          "type": "boolean",
+          "description": "Internal one-way flag set to true once the automatic Group Wall reveal system message has been posted to Banter."
         }
       },
       "required": ["name", "createdAt", "adminPin", "locked"]

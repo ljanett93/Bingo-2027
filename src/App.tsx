@@ -18,6 +18,7 @@ import {
   fetchApprovedPlayers,
   findPlayerByUserId,
   linkPlayerToUser,
+  postWallRevealMessageOnce,
   resubmitRejectedApplication,
   restoreCoordinatorPlayer,
   subscribeBanterMessages,
@@ -45,6 +46,7 @@ import {
   computeUnseenBingoSummary,
   EMPTY_USER_PROFILE,
   findRecentGroup,
+  getRoomWallRevealState,
   isCoordinatorPlayer,
   loadLocalUserProfile,
   loadRecentGroups,
@@ -139,6 +141,7 @@ function BingoApp() {
   const linkedPlayerIdsRef = useRef<Set<string>>(new Set());
   const restoringIdsRef = useRef<Set<string>>(new Set());
   const toastTimerRef = useRef<number | null>(null);
+  const revealingWallRoomRef = useRef<string | null>(null);
 
   const showCelebrateToast = useCallback((message: string) => {
     setToastMessage(message);
@@ -482,6 +485,23 @@ function BingoApp() {
     );
     return unsubscribe;
   }, [shouldLoadApproved, roomCode]);
+
+  // Auto-post a single system announcement to Banter once all approved boards are locked (or Captain unlocks early)
+  useEffect(() => {
+    if (!roomCode || !activeRoom || approvedLoading || approvedPlayers.length === 0) return;
+    const { wallRevealed } = getRoomWallRevealState(activeRoom, approvedPlayers);
+    if (!wallRevealed) {
+      revealingWallRoomRef.current = null;
+      return;
+    }
+    if (activeRoom.wallRevealPosted) return;
+    if (revealingWallRoomRef.current === roomCode) return;
+
+    revealingWallRoomRef.current = roomCode;
+    void postWallRevealMessageOnce(roomCode).catch(() => {
+      revealingWallRoomRef.current = null;
+    });
+  }, [roomCode, activeRoom, approvedLoading, approvedPlayers]);
 
   // Subscribe to pending and rejected players only when coordinator has unlocked this room
   useEffect(() => {
@@ -914,6 +934,9 @@ function BingoApp() {
 
   const handleDisputeSquareFromWall = useCallback(
     (target: { playerName: string; predictionText: string; isConfirmed: boolean }) => {
+      if (!activeRoom) return;
+      const { wallRevealed } = getRoomWallRevealState(activeRoom, approvedPlayers);
+      if (!wallRevealed) return;
       setBanterDraftQuote({
         playerName: target.playerName,
         predictionText: target.predictionText,
@@ -925,7 +948,7 @@ function BingoApp() {
         window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'smooth' });
       }, 90);
     },
-    [],
+    [activeRoom, approvedPlayers],
   );
 
   const activeUnseenBingo = useMemo(() => {

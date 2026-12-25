@@ -7,6 +7,7 @@ import {
   type Guess,
   type Player,
   type RecentGroup,
+  type Room,
   type SquareStatus,
   type UserProfile,
 } from '../types/bingo';
@@ -376,6 +377,40 @@ export function getPlayerBoardStatus(
     return player.boardStatus;
   }
   return player.boardLocked ? 'locked' : 'draft';
+}
+
+export const WALL_REVEAL_BANTER_TEXT =
+  '🎉 All boards are locked and approved! Predictions are now revealed on the Group Wall.';
+
+export function isPlayerBoardApproved(
+  player: Pick<Player, 'boardStatus' | 'boardLocked'>,
+): boolean {
+  return player.boardStatus === 'locked' || player.boardLocked === true;
+}
+
+export interface RoomWallRevealState {
+  totalApprovedPlayers: number;
+  lockedCount: number;
+  allBoardsApproved: boolean;
+  revealedEarly: boolean;
+  wallRevealed: boolean;
+}
+
+export function getRoomWallRevealState(
+  room: Pick<Room, 'revealBoardsEarly'>,
+  approvedPlayers: Pick<Player, 'boardStatus' | 'boardLocked'>[],
+): RoomWallRevealState {
+  const totalApprovedPlayers = approvedPlayers.length;
+  const lockedCount = approvedPlayers.filter(isPlayerBoardApproved).length;
+  const allBoardsApproved = totalApprovedPlayers > 0 && lockedCount === totalApprovedPlayers;
+  const revealedEarly = Boolean(room.revealBoardsEarly);
+  return {
+    totalApprovedPlayers,
+    lockedCount,
+    allBoardsApproved,
+    revealedEarly,
+    wallRevealed: allBoardsApproved || revealedEarly,
+  };
 }
 
 export function getNowIsoTimestamp(): string {
