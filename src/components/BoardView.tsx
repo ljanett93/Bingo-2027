@@ -41,6 +41,7 @@ import {
   buildInviteUrl,
   buildMailtoUrl,
   buildPlayerUrl,
+  clearLocalDraft,
   copyToClipboard,
   countCrossedOff,
   countPendingSquares,
@@ -57,8 +58,10 @@ import {
   normalizeGuessesForCount,
   normalizeSquareCount,
   playStampChime,
+  readLocalDraft,
   type UnseenBingoSummary,
   validateProfileImageFile,
+  writeLocalDraft,
 } from '../lib/utils';
 import { BingoSquare } from './BingoSquare';
 import { CopyFromGroupModal } from './CopyFromGroupModal';
@@ -127,11 +130,28 @@ export function BoardView({
   const [claimSubmitting, setClaimSubmitting] = useState(false);
   const [claimError, setClaimError] = useState<string | null>(null);
   const squareCount = normalizeSquareCount(room.squareCount);
+  const boardStatus = getPlayerBoardStatus(player);
+  const isBoardRejected = boardStatus === 'rejected';
+  const isBoardFrozen = player.boardLocked || room.locked;
+  const baseServerGuesses = normalizeGuessesForCount(player.guesses, squareCount);
+  const serverTextsKey = baseServerGuesses.map((g) => g.text).join('\u0000');
+
   const [ideasOpen, setIdeasOpen] = useState(false);
   const [copyModalOpen, setCopyModalOpen] = useState(false);
-  const [draftTexts, setDraftTexts] = useState<string[]>(() =>
-    normalizeGuessesForCount(player.guesses, squareCount).map((g) => g.text),
-  );
+  const [draftTexts, setDraftTexts] = useState<string[]>(() => {
+    const serverTexts = baseServerGuesses.map((g) => g.text);
+    if (isBoardFrozen) return serverTexts;
+    const saved = readLocalDraft(room.code, player.id, squareCount);
+    return saved ?? serverTexts;
+  });
+  const [autoSaveStatus, setAutoSaveStatus] = useState<'idle' | 'saving' | 'saved'>(() => {
+    if (isBoardFrozen) return 'idle';
+    const saved = readLocalDraft(room.code, player.id, squareCount);
+    if (!saved) return 'idle';
+    const serverTexts = baseServerGuesses.map((g) => g.text);
+    const hasDiff = serverTexts.some((srv, idx) => (saved[idx] ?? '').trim() !== srv.trim());
+    return hasDiff ? 'saving' : 'saved';
+  });
   const [savingPhoto, setSavingPhoto] = useState(false);
   const [pendingPhotoFile, setPendingPhotoFile] = useState<File | null>(null);
   const [justStampedIndex, setJustStampedIndex] = useState<number | null>(null);
@@ -153,18 +173,163 @@ export function BoardView({
   const [reapplying, setReapplying] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const isMountedRef = useRef(true);
   const prevPlayerIdRef = useRef(player.id);
-  const baseServerGuesses = normalizeGuessesForCount(player.guesses, squareCount);
+  const prevRoomCodeRef = useRef(room.code);
+  const prevBoardStatusRef = useRef(boardStatus);
   const prevServerTextsRef = useRef<string[]>(baseServerGuesses.map((g) => g.text));
+  const draftTextsRef = useRef<string[]>(draftTexts);
+  const baseServerGuessesRef = useRef<Guess[]>(baseServerGuesses);
+  const isBoardFrozenRef = useRef<boolean>(isBoardFrozen);
+  const roomCodeRef = useRef<string>(room.code);
+  const playerIdRef = useRef<string>(player.id);
+  const debounceTimerRef = useRef<number | null>(null);
+  const lastSavedKeyRef = useRef<string>(baseServerGuesses.map((g) => g.text.trim()).join('\u0000'));
+  const savingInFlightRef = useRef<boolean>(false);
+
+  draftTextsRef.current = draftTexts;
+  baseServerGuessesRef.current = baseServerGuesses;
+  isBoardFrozenRef.current = isBoardFrozen;
+  roomCodeRef.current = room.code;
+  playerIdRef.current = player.id;
+
   const isCoordinator = isCoordinatorPlayer(player);
   const canDirectConfirm = isCoordinator || coordinatorUnlocked;
-  const boardStatus = getPlayerBoardStatus(player);
-  const isBoardRejected = boardStatus === 'rejected';
-  const isBoardFrozen = player.boardLocked || room.locked;
   const otherSavedGroups = recentGroups.filter(
     (g) => g.roomCode !== room.code && Boolean(g.playerId),
   );
-  const serverTextsKey = baseServerGuesses.map((g) => g.text).join('\u0000');
+
+  const buildSanitizedGuessesFrom = useCallback((serverGuesses: Guess[], texts: string[]): Guess[] => {
+    return serverGuesses.map((g, i) => {
+      const text = (texts[i] ?? g.text).trim().slice(0, LIMITS.GUESS_TEXT_MAX);
+      const cleared = text.length === 0;
+      if (!cleared) {
+        return { ...g, text };
+      }
+      return {
+        ...g,
+        text,
+        crossedOff: false,
+        crossedDate: null,
+        status: 'open',
+        claimedAt: null,
+        confirmedAt: null,
+        proofNote: null,
+        captainNote: null,
+      };
+    });
+  }, []);
+
+  const clearPendingDebounce = useCallback(() => {
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+  }, []);
+
+  const flushDraftToFirestore = useCallback(async () => {
+    clearPendingDebounce();
+    if (isBoardFrozenRef.current) return;
+    if (savingInFlightRef.current) return;
+
+    const targetRoomCode = roomCodeRef.current;
+    const targetPlayerId = playerIdRef.current;
+    const currentTexts = draftTextsRef.current;
+    const serverGuesses = baseServerGuessesRef.current;
+    const nextGuesses = buildSanitizedGuessesFrom(serverGuesses, currentTexts);
+    const nextKey = nextGuesses.map((g) => g.text).join('\u0000');
+    const serverKey = serverGuesses.map((g) => g.text.trim()).join('\u0000');
+
+    if (nextKey === serverKey && nextKey === lastSavedKeyRef.current) {
+      if (isMountedRef.current) {
+        setAutoSaveStatus((prev) => (prev === 'saving' ? 'saved' : prev));
+      }
+      return;
+    }
+    if (nextKey === lastSavedKeyRef.current) {
+      if (isMountedRef.current) {
+        setAutoSaveStatus('saved');
+      }
+      return;
+    }
+
+    savingInFlightRef.current = true;
+    if (isMountedRef.current) {
+      setSavingDraft(true);
+      setAutoSaveStatus('saving');
+    }
+
+    try {
+      await updatePlayerGuesses(targetRoomCode, targetPlayerId, nextGuesses);
+      lastSavedKeyRef.current = nextKey;
+      prevServerTextsRef.current = nextGuesses.map((g) => g.text);
+      if (isMountedRef.current) {
+        const currentKey = draftTextsRef.current
+          .map((t) => t.trim().slice(0, LIMITS.GUESS_TEXT_MAX))
+          .join('\u0000');
+        setAutoSaveStatus(currentKey === nextKey ? 'saved' : 'saving');
+        setError(null);
+      }
+    } catch (err) {
+      if (isMountedRef.current) {
+        setAutoSaveStatus('idle');
+        setError(formatFirestoreUserMessage(err));
+      }
+    } finally {
+      savingInFlightRef.current = false;
+      if (isMountedRef.current) {
+        setSavingDraft(false);
+      }
+      // If user kept typing while the write was in flight, schedule one more flush
+      if (!isBoardFrozenRef.current) {
+        const latestKey = draftTextsRef.current
+          .map((t) => t.trim().slice(0, LIMITS.GUESS_TEXT_MAX))
+          .join('\u0000');
+        if (latestKey !== lastSavedKeyRef.current && debounceTimerRef.current === null) {
+          debounceTimerRef.current = window.setTimeout(() => {
+            void flushDraftToFirestore();
+          }, 800);
+        }
+      }
+    }
+  }, [buildSanitizedGuessesFrom, clearPendingDebounce]);
+
+  const scheduleDraftAutoSave = useCallback(
+    (nextTexts: string[]) => {
+      if (isBoardFrozenRef.current) return;
+      writeLocalDraft(roomCodeRef.current, playerIdRef.current, nextTexts);
+      setAutoSaveStatus('saving');
+      clearPendingDebounce();
+      debounceTimerRef.current = window.setTimeout(() => {
+        void flushDraftToFirestore();
+      }, 800);
+    },
+    [clearPendingDebounce, flushDraftToFirestore],
+  );
+
+  // Track mount lifecycle and flush pending changes on unmount / tab switch / page hide
+  useEffect(() => {
+    isMountedRef.current = true;
+    const handleVisibilityOrUnload = () => {
+      if (document.visibilityState === 'hidden') {
+        void flushDraftToFirestore();
+      }
+    };
+    const handleBeforeUnload = () => {
+      void flushDraftToFirestore();
+    };
+    document.addEventListener('visibilitychange', handleVisibilityOrUnload);
+    window.addEventListener('pagehide', handleBeforeUnload);
+    window.addEventListener('beforeunload', handleBeforeUnload);
+
+    return () => {
+      isMountedRef.current = false;
+      document.removeEventListener('visibilitychange', handleVisibilityOrUnload);
+      window.removeEventListener('pagehide', handleBeforeUnload);
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+      void flushDraftToFirestore();
+    };
+  }, [flushDraftToFirestore]);
 
   useEffect(() => {
     setConfirmWithdraw(false);
@@ -178,29 +343,97 @@ export function BoardView({
 
   useEffect(() => {
     const serverTexts = serverTextsKey.split('\u0000');
-    const switchedPlayer = prevPlayerIdRef.current !== player.id;
+    const serverTrimmedKey = serverTexts.map((t) => t.trim()).join('\u0000');
+    const switchedIdentity =
+      prevPlayerIdRef.current !== player.id || prevRoomCodeRef.current !== room.code;
+    const justRejectedByCaptain =
+      prevBoardStatusRef.current !== 'rejected' && boardStatus === 'rejected';
     const prevServer = prevServerTextsRef.current;
 
-    if (switchedPlayer || isBoardFrozen) {
+    if (isBoardFrozen) {
+      clearPendingDebounce();
+      clearLocalDraft(room.code, player.id);
       setDraftTexts(serverTexts);
+      lastSavedKeyRef.current = serverTrimmedKey;
+      setAutoSaveStatus('idle');
+      setConfirmSubmitOpen(false);
+      setFactWarningOpen(false);
+      setFactCheckFlags([]);
+      setSubmitError(null);
+    } else if (justRejectedByCaptain) {
+      clearPendingDebounce();
+      clearLocalDraft(room.code, player.id);
+      setDraftTexts(serverTexts);
+      lastSavedKeyRef.current = serverTrimmedKey;
+      setAutoSaveStatus('idle');
+    } else if (switchedIdentity) {
+      clearPendingDebounce();
+      const savedLocal = readLocalDraft(room.code, player.id, squareCount);
+      const initialTexts = savedLocal ?? serverTexts;
+      setDraftTexts(initialTexts);
+      lastSavedKeyRef.current = serverTrimmedKey;
+      const differsFromServer = serverTexts.some(
+        (srv, idx) => (initialTexts[idx] ?? '').trim() !== srv.trim(),
+      );
+      if (differsFromServer) {
+        setAutoSaveStatus('saving');
+        debounceTimerRef.current = window.setTimeout(() => {
+          void flushDraftToFirestore();
+        }, 800);
+      } else {
+        setAutoSaveStatus('idle');
+      }
       setConfirmSubmitOpen(false);
       setFactWarningOpen(false);
       setFactCheckFlags([]);
       setSubmitError(null);
     } else {
-      setDraftTexts((curr) =>
-        serverTexts.map((srv, idx) => {
+      setDraftTexts((curr) => {
+        const next = serverTexts.map((srv, idx) => {
           const prev = prevServer[idx] ?? '';
           const local = curr[idx] ?? '';
           // Adopt remote updates only for squares the user hasn't modified locally
           return srv !== prev && local === prev ? srv : local;
-        }),
-      );
+        });
+        if (next.length !== curr.length) {
+          writeLocalDraft(room.code, player.id, next);
+        }
+        return next;
+      });
+      if (serverTrimmedKey === draftTextsRef.current.map((t) => t.trim()).join('\u0000')) {
+        lastSavedKeyRef.current = serverTrimmedKey;
+      }
     }
 
     prevPlayerIdRef.current = player.id;
+    prevRoomCodeRef.current = room.code;
+    prevBoardStatusRef.current = boardStatus;
     prevServerTextsRef.current = serverTexts;
-  }, [player.id, isBoardFrozen, serverTextsKey, squareCount]);
+  }, [
+    room.code,
+    player.id,
+    boardStatus,
+    isBoardFrozen,
+    serverTextsKey,
+    squareCount,
+    clearPendingDebounce,
+    flushDraftToFirestore,
+  ]);
+
+  // If mounted with recovered local draft edits that differ from Firestore, sync them up shortly
+  useEffect(() => {
+    if (isBoardFrozen) return;
+    const localKey = draftTexts.map((t) => t.trim()).join('\u0000');
+    const serverKey = baseServerGuesses.map((g) => g.text.trim()).join('\u0000');
+    if (localKey !== serverKey && debounceTimerRef.current === null && !savingInFlightRef.current) {
+      setAutoSaveStatus('saving');
+      debounceTimerRef.current = window.setTimeout(() => {
+        void flushDraftToFirestore();
+      }, 800);
+    }
+    // Run once on initial mount to recover unsynced local drafts
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     if (!confirmSubmitOpen) return;
@@ -218,9 +451,12 @@ export function BoardView({
     (index: number, nextText: string) => {
       if (isBoardFrozen) return;
       const clamped = nextText.slice(0, LIMITS.GUESS_TEXT_MAX);
-      setDraftTexts((prev) => prev.map((t, i) => (i === index ? clamped : t)));
+      const next = draftTextsRef.current.map((t, i) => (i === index ? clamped : t));
+      draftTextsRef.current = next;
+      setDraftTexts(next);
+      scheduleDraftAutoSave(next);
     },
-    [isBoardFrozen],
+    [isBoardFrozen, scheduleDraftAutoSave],
   );
 
   const flashSaved = useCallback((label: string) => {
@@ -628,20 +864,7 @@ export function BoardView({
 
   const handleSaveDraft = async () => {
     if (isBoardFrozen || savingDraft || submittingBoard || checkingFacts) return;
-    const nextGuesses = buildSanitizedGuesses();
-    setSavingDraft(true);
-    setError(null);
-    try {
-      await updatePlayerGuesses(room.code, player.id, nextGuesses);
-      const synced = nextGuesses.map((g) => g.text);
-      prevServerTextsRef.current = synced;
-      setDraftTexts(synced);
-      flashSaved('Draft saved');
-    } catch (err) {
-      setError(formatFirestoreUserMessage(err));
-    } finally {
-      setSavingDraft(false);
-    }
+    await flushDraftToFirestore();
   };
 
   const handleOpenSubmitConfirm = async () => {
@@ -675,6 +898,7 @@ export function BoardView({
     setSubmitError(null);
     setError(null);
     try {
+      clearPendingDebounce();
       await submitPlayerBoard(
         room.code,
         player.id,
@@ -683,9 +907,12 @@ export function BoardView({
         squareCount,
         player.name,
       );
+      clearLocalDraft(room.code, player.id);
       const synced = nextGuesses.map((g) => g.text);
       prevServerTextsRef.current = synced;
+      lastSavedKeyRef.current = synced.map((t) => t.trim()).join('\u0000');
       setDraftTexts(synced);
+      setAutoSaveStatus('idle');
       setConfirmSubmitOpen(false);
       setFactWarningOpen(false);
       setFactCheckFlags([]);
@@ -813,37 +1040,41 @@ export function BoardView({
 
   const handleUseIdea = (idea: string): number | null => {
     if (isBoardFrozen) return null;
-    const targetIdx = draftTexts.findIndex((t) => !t.trim());
+    const current = draftTextsRef.current;
+    const targetIdx = current.findIndex((t) => !t.trim());
     if (targetIdx === -1) return null;
     const clamped = idea.trim().slice(0, LIMITS.GUESS_TEXT_MAX);
-    setDraftTexts((prev) => prev.map((t, i) => (i === targetIdx ? clamped : t)));
+    const next = current.map((t, i) => (i === targetIdx ? clamped : t));
+    draftTextsRef.current = next;
+    setDraftTexts(next);
+    scheduleDraftAutoSave(next);
     return targetIdx;
   };
 
   const handleCopyFromGroup = (selectedTexts: string[], overwriteFilled: boolean) => {
     if (isBoardFrozen || selectedTexts.length === 0) return;
     let copiedCount = 0;
-    setDraftTexts((prev) => {
-      const next = [...prev];
-      const usedSlots = new Set<number>();
-      for (const raw of selectedTexts) {
-        const cleaned = raw.trim().slice(0, LIMITS.GUESS_TEXT_MAX);
-        if (!cleaned) continue;
-        // Fill empty slots first
-        let targetIdx = next.findIndex((t, i) => !usedSlots.has(i) && !t.trim());
-        if (targetIdx === -1 && overwriteFilled) {
-          targetIdx = next.findIndex((_, i) => !usedSlots.has(i));
-        }
-        if (targetIdx === -1) break;
-        next[targetIdx] = cleaned;
-        usedSlots.add(targetIdx);
-        copiedCount += 1;
+    const next = [...draftTextsRef.current];
+    const usedSlots = new Set<number>();
+    for (const raw of selectedTexts) {
+      const cleaned = raw.trim().slice(0, LIMITS.GUESS_TEXT_MAX);
+      if (!cleaned) continue;
+      // Fill empty slots first
+      let targetIdx = next.findIndex((t, i) => !usedSlots.has(i) && !t.trim());
+      if (targetIdx === -1 && overwriteFilled) {
+        targetIdx = next.findIndex((_, i) => !usedSlots.has(i));
       }
-      return next;
-    });
+      if (targetIdx === -1) break;
+      next[targetIdx] = cleaned;
+      usedSlots.add(targetIdx);
+      copiedCount += 1;
+    }
     if (copiedCount > 0) {
+      draftTextsRef.current = next;
+      setDraftTexts(next);
+      scheduleDraftAutoSave(next);
       flashSaved(
-        `Copied ${copiedCount} ${copiedCount === 1 ? 'prediction' : 'predictions'} — tap Save Draft`,
+        `Copied ${copiedCount} ${copiedCount === 1 ? 'prediction' : 'predictions'}`,
       );
     }
   };
@@ -1172,14 +1403,37 @@ export function BoardView({
                   </button>
                 </>
               )}
-              {saveNote && (
+              {saveNote ? (
                 <>
                   <span aria-hidden="true">·</span>
                   <span className="text-gold-bright font-medium" role="status">
                     {saveNote}
                   </span>
                 </>
-              )}
+              ) : !isBoardFrozen && autoSaveStatus === 'saving' ? (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span
+                    className="inline-flex items-center gap-1 text-amber-ink font-medium"
+                    role="status"
+                    aria-live="polite"
+                  >
+                    <Loader2 className="w-3 h-3 animate-spin shrink-0" aria-hidden="true" />
+                    <span>Saving...</span>
+                  </span>
+                </>
+              ) : !isBoardFrozen && autoSaveStatus === 'saved' ? (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span
+                    className="text-pine-ink font-medium"
+                    role="status"
+                    aria-live="polite"
+                  >
+                    Saved ✓
+                  </span>
+                </>
+              ) : null}
             </div>
           </div>
         </div>
@@ -1318,7 +1572,7 @@ export function BoardView({
               index={idx}
               guess={guess}
               locked={isBoardFrozen}
-              saving={savingIndex === idx || savingDraft || submittingBoard || checkingFacts}
+              saving={savingIndex === idx || submittingBoard || checkingFacts}
               justStamped={justStampedIndex === idx}
               canDirectConfirm={canDirectConfirm}
               factCheckFlag={squareFlag}
@@ -1334,23 +1588,24 @@ export function BoardView({
       {!isBoardFrozen && (
         <div className="mt-6 pt-5 border-t border-line flex flex-col sm:flex-row sm:items-center justify-between gap-3.5">
           <p className="text-xs sm:text-sm font-tabular leading-snug">
-            {hasUnsavedChanges ? (
-              <>
-                <span className="text-amber-ink font-medium">Unsaved draft changes</span>
-                <span className="text-ink-subtle">
+            {autoSaveStatus === 'saving' || savingDraft ? (
+              <span className="inline-flex items-center gap-1.5 text-amber-ink font-medium">
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
+                <span>Saving...</span>
+                <span className="text-ink-subtle font-normal">
                   {allSquaresFilled
                     ? ' · Ready to submit'
                     : ` · ${remainingCount} more to submit`}
                 </span>
-              </>
+              </span>
             ) : allSquaresFilled ? (
               <span className="text-gold-bright font-medium">
-                Draft saved · Ready to submit and lock in
+                Saved ✓ · Ready to submit and lock in
               </span>
             ) : writtenCount > 0 ? (
               <span className="text-ink-subtle">
-                Draft saved · Fill in {remainingCount} more{' '}
-                {remainingCount === 1 ? 'square' : 'squares'} to submit
+                <span className="text-pine-ink font-medium">Saved ✓</span> · Fill in{' '}
+                {remainingCount} more {remainingCount === 1 ? 'square' : 'squares'} to submit
               </span>
             ) : (
               <span className="text-ink-subtle">
@@ -1425,7 +1680,7 @@ export function BoardView({
               : 'Predictions are locked by the Group Captain. Tap any open square to claim a bingo for confirmation.'
             : isBoardRejected
               ? 'Update the prediction your Group Captain flagged, then tap Submit Board again to lock it in.'
-              : `Tap any square to write or edit a prediction. Save Draft anytime, then tap Submit Board once all ${squareCount} are ready.`}
+              : `Tap any square to write or edit a prediction. Your draft auto-saves as you type — tap Submit Board once all ${squareCount} are ready.`}
       </p>
 
       <ImageCropModal

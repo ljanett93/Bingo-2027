@@ -1140,4 +1140,59 @@ export function buildQuoteSnippet(playerName: string, predictionText: string): s
   return `${full.slice(0, LIMITS.QUOTE_TEXT_MAX - 1).trimEnd()}…`;
 }
 
+function localDraftKey(roomCode: string, playerId: string): string {
+  return `bingo_draft_${roomCode.trim().toUpperCase()}_${playerId.trim()}`;
+}
+
+export function readLocalDraft(
+  roomCode: string,
+  playerId: string,
+  squareCount: number,
+): string[] | null {
+  if (!roomCode || !playerId || typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(localDraftKey(roomCode, playerId));
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    const list = Array.isArray(parsed)
+      ? parsed
+      : parsed && typeof parsed === 'object' && Array.isArray((parsed as { texts?: unknown }).texts)
+        ? (parsed as { texts: unknown[] }).texts
+        : null;
+    if (!list) return null;
+    const safeCount = normalizeSquareCount(squareCount);
+    return Array.from({ length: safeCount }, (_, i) => {
+      const value = list[i];
+      return typeof value === 'string' ? value.slice(0, LIMITS.GUESS_TEXT_MAX) : '';
+    });
+  } catch {
+    return null;
+  }
+}
+
+export function writeLocalDraft(roomCode: string, playerId: string, texts: string[]): void {
+  if (!roomCode || !playerId || typeof window === 'undefined') return;
+  try {
+    const cleaned = texts.map((t) =>
+      typeof t === 'string' ? t.slice(0, LIMITS.GUESS_TEXT_MAX) : '',
+    );
+    window.localStorage.setItem(
+      localDraftKey(roomCode, playerId),
+      JSON.stringify({ texts: cleaned, updatedAt: Date.now() }),
+    );
+  } catch {
+    // Ignore storage quota or restricted-context failures.
+  }
+}
+
+export function clearLocalDraft(roomCode: string, playerId: string): void {
+  if (!roomCode || !playerId || typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(localDraftKey(roomCode, playerId));
+  } catch {
+    // Ignore storage failures in restricted contexts.
+  }
+}
+
+
 
