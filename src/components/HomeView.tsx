@@ -10,7 +10,12 @@ import {
 } from '../types/bingo';
 import { createRoom, fetchRoom } from '../lib/bingoService';
 import { formatFirestoreUserMessage } from '../lib/firebase';
-import { isValidEmail, normalizeRoomCode, type UnseenBingoSummary } from '../lib/utils';
+import {
+  isValidEmail,
+  normalizeRoomCode,
+  normalizeSeasonYear,
+  type UnseenBingoSummary,
+} from '../lib/utils';
 import { GoldenBellsEmblem } from './FestiveBackdrop';
 import { NewBingoTag } from './NewBingoTag';
 import { PlayerAvatar } from './PlayerAvatar';
@@ -52,6 +57,9 @@ export function HomeView({
   const [groupName, setGroupName] = useState('');
   const [adminPin, setAdminPin] = useState('');
   const [squareCount, setSquareCount] = useState<number>(LIMITS.SQUARE_COUNT_DEFAULT);
+  const [seasonYearInput, setSeasonYearInput] = useState<string>(
+    String(LIMITS.DEFAULT_SEASON_YEAR),
+  );
   const [showPin, setShowPin] = useState(true);
   const [creatorName, setCreatorName] = useState(userProfile.name);
   const [creatorEmail, setCreatorEmail] = useState(userProfile.email);
@@ -75,9 +83,11 @@ export function HomeView({
 
   useEffect(() => {
     if (mode === 'create') {
-      setEditingProfileInline(userProfile.name.trim().length === 0);
+      setEditingProfileInline(
+        userProfile.name.trim().length === 0 || !isValidEmail(userProfile.email.trim()),
+      );
     }
-  }, [mode, userProfile.name]);
+  }, [mode, userProfile.name, userProfile.email]);
 
   const switchMode = (next: HomeMode) => {
     setError(null);
@@ -106,9 +116,14 @@ export function HomeView({
       setError('Enter your name so we can set up your board.');
       return;
     }
-    if (effectiveEmail && !isValidEmail(effectiveEmail)) {
+    if (!effectiveEmail) {
       setEditingProfileInline(true);
-      setError('Enter a valid email address, or leave it blank.');
+      setError('Enter a valid email address for the Group Captain.');
+      return;
+    }
+    if (!isValidEmail(effectiveEmail)) {
+      setEditingProfileInline(true);
+      setError('Enter a valid email address for the Group Captain.');
       return;
     }
 
@@ -120,6 +135,15 @@ export function HomeView({
         photoUrl: effectivePhoto,
       });
 
+      const parsedYear = Number(seasonYearInput.trim());
+      const resolvedSeasonYear =
+        seasonYearInput.trim().length > 0 &&
+        Number.isInteger(parsedYear) &&
+        parsedYear >= LIMITS.SEASON_YEAR_MIN &&
+        parsedYear <= LIMITS.SEASON_YEAR_MAX
+          ? parsedYear
+          : normalizeSeasonYear(LIMITS.DEFAULT_SEASON_YEAR);
+
       const created = await createRoom({
         groupName: trimmedGroupName,
         adminPin,
@@ -128,10 +152,12 @@ export function HomeView({
         creatorPhotoUrl: effectivePhoto,
         creatorUserId: authUserId,
         squareCount,
+        seasonYear: resolvedSeasonYear,
       });
       setGroupName('');
       setAdminPin('');
       setSquareCount(LIMITS.SQUARE_COUNT_DEFAULT);
+      setSeasonYearInput(String(LIMITS.DEFAULT_SEASON_YEAR));
       setPhotoError(null);
       setEditingProfileInline(false);
       onRoomCreated(created);
@@ -174,10 +200,18 @@ export function HomeView({
     return (
       <main className="min-h-screen flex items-center justify-center px-5 py-16">
         <section className="w-full max-w-md flex flex-col items-center text-center animate-sheet-up">
-          <GoldenBellsEmblem className="w-20 h-14 sm:w-24 sm:h-16 mb-5" />
-          <h1 className="text-[clamp(2.75rem,9vw,4.5rem)] font-bold leading-none tracking-tight text-ink headline-balance mb-10">
-            2027 Bingo
+          <GoldenBellsEmblem className="w-20 h-14 sm:w-24 sm:h-16 mb-3" />
+          <h1 className="text-[clamp(2.75rem,9vw,4.5rem)] font-bold leading-none tracking-tight text-ink headline-balance">
+            Bells Bingo
           </h1>
+          <div className="mt-3.5 inline-flex items-center px-4 py-1 rounded-full bg-gold-soft/90 border border-gold/80 shadow-[0_0_24px_rgba(228,189,98,0.22)]">
+            <span className="font-display text-lg sm:text-xl font-bold tracking-[0.2em] text-gold-bright font-tabular pl-[0.2em]">
+              {LIMITS.DEFAULT_SEASON_YEAR}
+            </span>
+          </div>
+          <p className="mt-4 mb-9 text-sm sm:text-base text-ink-muted tracking-wide">
+            Make your calls before the bells.
+          </p>
 
           <div className="w-full max-w-sm flex flex-col gap-3.5">
             <button
@@ -311,9 +345,32 @@ export function HomeView({
                 maxLength={LIMITS.ROOM_NAME_MAX}
                 value={groupName}
                 onChange={(e) => setGroupName(e.target.value)}
-                placeholder="e.g. Edinburgh Crew 2027"
+                placeholder={`e.g. Edinburgh Crew ${LIMITS.DEFAULT_SEASON_YEAR}`}
                 className="w-full min-h-[48px] px-4 py-3 rounded-xl bg-canvas border border-line-strong text-sm text-ink placeholder:text-ink-subtle focus:outline-none focus:border-gold"
               />
+            </div>
+
+            <div>
+              <label
+                htmlFor="season-year"
+                className="block text-sm font-medium text-ink mb-1.5"
+              >
+                Season Year <span className="text-ink-subtle font-normal">(optional)</span>
+              </label>
+              <input
+                id="season-year"
+                type="number"
+                inputMode="numeric"
+                min={LIMITS.SEASON_YEAR_MIN}
+                max={LIMITS.SEASON_YEAR_MAX}
+                value={seasonYearInput}
+                onChange={(e) => setSeasonYearInput(e.target.value.slice(0, 4))}
+                placeholder={String(LIMITS.DEFAULT_SEASON_YEAR)}
+                className="w-full min-h-[48px] px-4 py-3 rounded-xl bg-canvas border border-line-strong text-sm font-mono font-tabular text-ink placeholder:text-ink-subtle focus:outline-none focus:border-gold"
+              />
+              <p className="text-xs text-ink-subtle mt-1.5">
+                Defaults to {LIMITS.DEFAULT_SEASON_YEAR} — set to {LIMITS.DEFAULT_SEASON_YEAR + 1} for next season.
+              </p>
             </div>
 
             <div>
@@ -336,7 +393,7 @@ export function HomeView({
                   onChange={(e) =>
                     setAdminPin(e.target.value.replace(/\D/g, '').slice(0, 4))
                   }
-                  placeholder="2027"
+                  placeholder={String(LIMITS.DEFAULT_SEASON_YEAR)}
                   className="w-full min-h-[48px] pl-4 pr-12 py-3 rounded-xl bg-canvas border border-line-strong font-mono text-base tracking-[0.35em] font-tabular text-ink placeholder:text-ink-subtle focus:outline-none focus:border-gold"
                 />
                 <button
@@ -493,11 +550,12 @@ export function HomeView({
                       htmlFor="creator-email"
                       className="block text-sm font-medium text-ink mb-1.5"
                     >
-                      Email (optional — to save your return link)
+                      Email address <span className="text-rose-accent">*</span>
                     </label>
                     <input
                       id="creator-email"
                       type="email"
+                      required
                       autoComplete="email"
                       maxLength={LIMITS.PLAYER_EMAIL_MAX}
                       value={creatorEmail}
@@ -505,6 +563,10 @@ export function HomeView({
                       placeholder="jordan@example.com"
                       className="w-full min-h-[48px] px-4 py-3 rounded-xl bg-canvas border border-line-strong text-sm text-ink placeholder:text-ink-subtle focus:outline-none focus:border-gold"
                     />
+                    <p className="text-xs text-ink-subtle mt-1.5 leading-snug">
+                      Required for Captains — we&apos;ll send one daily summary when players,
+                      boards, or bingo claims need your review.
+                    </p>
                   </div>
                 </div>
               )}

@@ -90,6 +90,44 @@
         "wallRevealPosted": {
           "type": "boolean",
           "description": "Internal one-way flag set to true once the automatic Group Wall reveal system message has been posted to Banter."
+        },
+        "captainId": {
+          "type": "string",
+          "description": "Optional player document ID of the original Group Captain (or null for legacy rooms until resolved).",
+          "minLength": 8,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "viceCaptainId": {
+          "type": "string",
+          "description": "Optional player document ID of the delegated Vice Captain (or null).",
+          "minLength": 8,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "delegatedToVice": {
+          "type": "boolean",
+          "description": "When true, admin control is currently delegated to viceCaptainId until the original Captain reclaims control."
+        },
+        "finishAt": {
+          "type": "string",
+          "description": "Configurable local finish date and time in YYYY-MM-DDTHH:mm format (defaults to 2027-12-31T23:59).",
+          "minLength": 16,
+          "maxLength": 16,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}$"
+        },
+        "gameFinalised": {
+          "type": "boolean",
+          "description": "True only once finishAt has passed and the Group Captain or active Vice Captain confirms all bingos are in."
+        },
+        "gameFinalisedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set when the game is officially finalised and the season Champion is crowned (or null)."
+        },
+        "seasonYear": {
+          "type": "integer",
+          "description": "Optional season year for the room (defaults to 2027 for new and existing rooms; min 2025, max 2100)."
         }
       },
       "required": ["name", "createdAt", "adminPin", "locked"]
@@ -126,8 +164,8 @@
         },
         "status": {
           "type": "string",
-          "description": "Square confirmation workflow state.",
-          "enum": ["open", "pending", "confirmed"]
+          "description": "Square confirmation and forced-replacement workflow state.",
+          "enum": ["open", "pending", "confirmed", "replacement_required", "replacement_pending"]
         },
         "claimedAt": {
           "type": "string",
@@ -318,6 +356,340 @@
         }
       },
       "required": ["type", "authorName", "playerId", "text", "createdAt"]
+    },
+    "FactCheckCacheEntry": {
+      "title": "FactCheckCacheEntry",
+      "description": "Cached past-event fact-check result keyed by SHA-256 hash of normalized prediction text.",
+      "type": "object",
+      "properties": {
+        "textHash": {
+          "type": "string",
+          "description": "Lowercase hex SHA-256 prefix matching the document ID.",
+          "minLength": 16,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{16,64}$"
+        },
+        "possiblyAlreadyHappened": {
+          "type": "boolean",
+          "description": "Whether the prediction appears to have already occurred."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Short reason when flagged as possibly already happened (or null).",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "checkedDate": {
+          "type": "string",
+          "format": "date",
+          "description": "YYYY-MM-DD UTC date when the check ran.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest check."
+        }
+      },
+      "required": ["textHash", "possiblyAlreadyHappened", "checkedDate", "updatedAt"]
+    },
+    "StaleIdeaEntry": {
+      "title": "StaleIdeaEntry",
+      "description": "Shared verification cache for built-in 2027 Ideas drawer entries.",
+      "type": "object",
+      "properties": {
+        "ideaText": {
+          "type": "string",
+          "description": "Idea text that was checked.",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "alreadyHappened": {
+          "type": "boolean",
+          "description": "True when the idea describes an event that already happened.",
+          "enum": [true, false]
+        },
+        "reason": {
+          "type": "string",
+          "description": "Short reason if flagged as stale (or null).",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "checkedDate": {
+          "type": "string",
+          "format": "date",
+          "description": "YYYY-MM-DD UTC date when the idea was verified.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the verification."
+        }
+      },
+      "required": ["ideaText", "alreadyHappened", "checkedDate", "updatedAt"]
+    },
+    "Dispute": {
+      "title": "Dispute",
+      "description": "A formal card challenge or bingo claim referral inside a room's Disputes Tribunal.",
+      "type": "object",
+      "properties": {
+        "source": {
+          "type": "string",
+          "description": "Whether referred by the Group Captain/Vice Captain or raised by a player.",
+          "enum": ["captain_referral", "player_dispute"]
+        },
+        "kind": {
+          "type": "string",
+          "description": "Category of the disputed item.",
+          "enum": ["bingo_claim", "card_challenge", "granted_bingo_challenge"]
+        },
+        "status": {
+          "type": "string",
+          "description": "Current lifecycle status of the dispute.",
+          "enum": ["open", "awaiting_captain", "resolved"]
+        },
+        "outcome": {
+          "type": "string",
+          "description": "Final decision once resolved (or null while open/escalated).",
+          "enum": ["granted", "rejected", "kept", "removed", "claim_removed"]
+        },
+        "raisedByPlayerId": {
+          "type": "string",
+          "description": "Optional player document ID of who raised or referred the dispute (or null).",
+          "minLength": 8,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "raisedByName": {
+          "type": "string",
+          "description": "Display name of who raised or referred the dispute.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "raisedByAvatar": {
+          "type": "string",
+          "description": "Optional client-cropped 256x256 JPEG/WebP base64 data URL (or null).",
+          "minLength": 28,
+          "maxLength": 60000,
+          "pattern": "^data:image/(jpeg|webp);base64,[A-Za-z0-9+/=]+$"
+        },
+        "targetPlayerId": {
+          "type": "string",
+          "description": "Player document ID owning the disputed square or claim.",
+          "minLength": 8,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "targetPlayerName": {
+          "type": "string",
+          "description": "Display name of the target player.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "squareIndex": {
+          "type": "integer",
+          "description": "Zero-based index of the disputed square (0 through 9)."
+        },
+        "squareId": {
+          "type": "string",
+          "description": "Square slot identifier (sq-1 through sq-10).",
+          "minLength": 4,
+          "maxLength": 5,
+          "pattern": "^sq-([1-9]|10)$"
+        },
+        "predictionText": {
+          "type": "string",
+          "description": "Snapshot of the disputed prediction text.",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "reason": {
+          "type": "string",
+          "description": "Short explanation of why the dispute was opened.",
+          "minLength": 1,
+          "maxLength": 280
+        },
+        "votes": {
+          "type": "object",
+          "description": "Map of voter playerId to 'keep' or 'remove' (max 100 entries)."
+        },
+        "resolutionNote": {
+          "type": "string",
+          "description": "Optional short summary of how the dispute was resolved or escalated (or null).",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "resolvedByName": {
+          "type": "string",
+          "description": "Display name of the Captain/Vice Captain who closed the dispute (or null).",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the dispute was opened."
+        },
+        "resolvedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the dispute was closed (or null)."
+        }
+      },
+      "required": [
+        "source",
+        "kind",
+        "status",
+        "raisedByName",
+        "targetPlayerId",
+        "targetPlayerName",
+        "squareIndex",
+        "squareId",
+        "predictionText",
+        "reason",
+        "votes",
+        "createdAt"
+      ]
+    },
+    "DisputeMessage": {
+      "title": "DisputeMessage",
+      "description": "A real-time chat message scoped to a single dispute in the Disputes Tribunal.",
+      "type": "object",
+      "properties": {
+        "authorName": {
+          "type": "string",
+          "description": "Display name of the message author.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "authorAvatar": {
+          "type": "string",
+          "description": "Optional client-cropped 256x256 JPEG/WebP base64 data URL (or null).",
+          "minLength": 28,
+          "maxLength": 60000,
+          "pattern": "^data:image/(jpeg|webp);base64,[A-Za-z0-9+/=]+$"
+        },
+        "playerId": {
+          "type": "string",
+          "description": "Optional player document ID of the author (or null).",
+          "minLength": 8,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "text": {
+          "type": "string",
+          "description": "Message text inside the dispute mini-chat.",
+          "minLength": 1,
+          "maxLength": 280
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the message was sent."
+        }
+      },
+      "required": ["authorName", "playerId", "text", "createdAt"]
+    },
+    "EmailOutboxItem": {
+      "title": "EmailOutboxItem",
+      "description": "Queued notification email pooled into daily Captain digests or sent immediately for Vice Captain assignments.",
+      "type": "object",
+      "properties": {
+        "recipientEmail": {
+          "type": "string",
+          "format": "email",
+          "description": "Destination email address.",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "recipientName": {
+          "type": "string",
+          "description": "Recipient display name.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "type": {
+          "type": "string",
+          "description": "Category of notification email.",
+          "enum": ["captain_pending_actions", "vice_captain_assigned"]
+        },
+        "roomCode": {
+          "type": "string",
+          "description": "Uppercase room code associated with the alert.",
+          "minLength": 4,
+          "maxLength": 12,
+          "pattern": "^[A-Z0-9]+$"
+        },
+        "roomName": {
+          "type": "string",
+          "description": "Display name of the room.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "subject": {
+          "type": "string",
+          "description": "Short email subject line.",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "summary": {
+          "type": "string",
+          "description": "Human-readable summary line pooled into daily digests.",
+          "minLength": 1,
+          "maxLength": 400
+        },
+        "actionUrl": {
+          "type": "string",
+          "description": "Direct link to open the room.",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "status": {
+          "type": "string",
+          "description": "Delivery status of the outbox entry.",
+          "enum": ["pending", "sent", "failed"]
+        },
+        "digestDate": {
+          "type": "string",
+          "format": "date",
+          "description": "YYYY-MM-DD UTC date used to deduplicate daily alerts per room.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "pendingCounts": {
+          "type": "object",
+          "description": "Structured pending action counts for Captain summaries."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the outbox entry was queued."
+        },
+        "sentAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the email was delivered (or null while pending)."
+        }
+      },
+      "required": [
+        "recipientEmail",
+        "recipientName",
+        "type",
+        "roomCode",
+        "roomName",
+        "subject",
+        "summary",
+        "actionUrl",
+        "status",
+        "digestDate",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -336,6 +708,26 @@
     "/rooms/{roomCode}/messages/{messageId}": {
       "schema": { "$ref": "#/entities/BanterMessage" },
       "description": "Real-time Banter Board chat messages, quoted square disputes, and system activity cards for a room."
+    },
+    "/rooms/{roomCode}/disputes/{disputeId}": {
+      "schema": { "$ref": "#/entities/Dispute" },
+      "description": "Active, escalated, and resolved Disputes Tribunal entries for a room."
+    },
+    "/rooms/{roomCode}/disputes/{disputeId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/DisputeMessage" },
+      "description": "Real-time mini-chat messages scoped to an individual dispute."
+    },
+    "/factCheckCache/{textHash}": {
+      "schema": { "$ref": "#/entities/FactCheckCacheEntry" },
+      "description": "Cached past-event fact-check results keyed by normalized prediction text hash."
+    },
+    "/staleIdeas/{ideaHash}": {
+      "schema": { "$ref": "#/entities/StaleIdeaEntry" },
+      "description": "Cached verification status for built-in 2027 Ideas drawer entries."
+    },
+    "/emailOutbox/{emailId}": {
+      "schema": { "$ref": "#/entities/EmailOutboxItem" },
+      "description": "Queued Captain daily digest alerts and Vice Captain assignment emails."
     }
   }
 }

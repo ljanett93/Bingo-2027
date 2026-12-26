@@ -95,6 +95,119 @@ service cloud.firestore {
         && messageId.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidCacheHash(hash) {
+      return hash is string
+        && hash.size() >= 16
+        && hash.size() <= 64
+        && hash.matches('^[a-f0-9]+$');
+    }
+
+    function isValidIsoDateString(value) {
+      return value is string
+        && value.size() == 10
+        && value.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isValidFactCheckCache(data, docId) {
+      return data.keys().hasAll(['textHash', 'possiblyAlreadyHappened', 'checkedDate', 'updatedAt'])
+        && data.keys().hasOnly(['textHash', 'possiblyAlreadyHappened', 'reason', 'checkedDate', 'updatedAt'])
+        && isValidCacheHash(data.textHash)
+        && data.textHash == docId
+        && data.possiblyAlreadyHappened is bool
+        && (
+          !('reason' in data)
+          || data.reason == null
+          || (data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 240)
+        )
+        && isValidIsoDateString(data.checkedDate)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStaleIdea(data) {
+      return data.keys().hasAll(['ideaText', 'alreadyHappened', 'checkedDate', 'updatedAt'])
+        && data.keys().hasOnly(['ideaText', 'alreadyHappened', 'reason', 'checkedDate', 'updatedAt'])
+        && data.ideaText is string
+        && data.ideaText.size() >= 1
+        && data.ideaText.size() <= 140
+        && data.alreadyHappened is bool
+        && (
+          !('reason' in data)
+          || data.reason == null
+          || (data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 240)
+        )
+        && isValidIsoDateString(data.checkedDate)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmailOutboxId(emailId) {
+      return emailId is string
+        && emailId.size() >= 8
+        && emailId.size() <= 80
+        && emailId.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmailOutboxItem(data) {
+      return data.keys().hasAll([
+        'recipientEmail',
+        'recipientName',
+        'type',
+        'roomCode',
+        'roomName',
+        'subject',
+        'summary',
+        'actionUrl',
+        'status',
+        'digestDate',
+        'createdAt'
+      ])
+        && data.keys().hasOnly([
+          'recipientEmail',
+          'recipientName',
+          'type',
+          'roomCode',
+          'roomName',
+          'subject',
+          'summary',
+          'actionUrl',
+          'status',
+          'digestDate',
+          'pendingCounts',
+          'createdAt',
+          'sentAt'
+        ])
+        && data.recipientEmail is string
+        && data.recipientEmail.size() >= 3
+        && data.recipientEmail.size() <= 160
+        && data.recipientEmail.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$')
+        && data.recipientName is string
+        && data.recipientName.size() >= 1
+        && data.recipientName.size() <= 80
+        && data.type in ['captain_pending_actions', 'vice_captain_assigned']
+        && isValidRoomCode(data.roomCode)
+        && data.roomName is string
+        && data.roomName.size() >= 1
+        && data.roomName.size() <= 80
+        && data.subject is string
+        && data.subject.size() >= 1
+        && data.subject.size() <= 160
+        && data.summary is string
+        && data.summary.size() >= 1
+        && data.summary.size() <= 400
+        && data.actionUrl is string
+        && data.actionUrl.size() >= 1
+        && data.actionUrl.size() <= 512
+        && data.actionUrl.matches('^https?://.+')
+        && data.status in ['pending', 'sent', 'failed']
+        && isValidIsoDateString(data.digestDate)
+        && (
+          !('pendingCounts' in data)
+          || data.pendingCounts == null
+          || (data.pendingCounts is map && data.pendingCounts.size() <= 6)
+        )
+        && data.createdAt is timestamp
+        && (!('sentAt' in data) || data.sentAt == null || data.sentAt is timestamp);
+    }
+
     function isValidOptionalAvatarUrl(value) {
       return value == null
         || (
@@ -142,6 +255,124 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidDispute(data) {
+      return data.keys().hasAll([
+        'source',
+        'kind',
+        'status',
+        'raisedByName',
+        'targetPlayerId',
+        'targetPlayerName',
+        'squareIndex',
+        'squareId',
+        'predictionText',
+        'reason',
+        'votes',
+        'createdAt'
+      ])
+        && data.keys().hasOnly([
+          'source',
+          'kind',
+          'status',
+          'outcome',
+          'raisedByPlayerId',
+          'raisedByName',
+          'raisedByAvatar',
+          'targetPlayerId',
+          'targetPlayerName',
+          'squareIndex',
+          'squareId',
+          'predictionText',
+          'reason',
+          'votes',
+          'resolutionNote',
+          'resolvedByName',
+          'createdAt',
+          'resolvedAt'
+        ])
+        && data.source in ['captain_referral', 'player_dispute']
+        && data.kind in ['bingo_claim', 'card_challenge', 'granted_bingo_challenge']
+        && data.status in ['open', 'awaiting_captain', 'resolved']
+        && (
+          !('outcome' in data)
+          || data.outcome == null
+          || data.outcome in ['granted', 'rejected', 'kept', 'removed', 'claim_removed']
+        )
+        && (
+          !('raisedByPlayerId' in data)
+          || data.raisedByPlayerId == null
+          || isValidPlayerId(data.raisedByPlayerId)
+        )
+        && data.raisedByName is string
+        && data.raisedByName.size() >= 1
+        && data.raisedByName.size() <= 80
+        && (!('raisedByAvatar' in data) || isValidOptionalAvatarUrl(data.raisedByAvatar))
+        && isValidPlayerId(data.targetPlayerId)
+        && data.targetPlayerName is string
+        && data.targetPlayerName.size() >= 1
+        && data.targetPlayerName.size() <= 80
+        && data.squareIndex is int
+        && data.squareIndex >= 0
+        && data.squareIndex <= 9
+        && data.squareId is string
+        && data.squareId.size() >= 4
+        && data.squareId.size() <= 5
+        && data.squareId.matches('^sq-([1-9]|10)$')
+        && data.predictionText is string
+        && data.predictionText.size() >= 1
+        && data.predictionText.size() <= 140
+        && data.reason is string
+        && data.reason.size() >= 1
+        && data.reason.size() <= 280
+        && data.votes is map
+        && data.votes.size() <= 100
+        && (
+          !('resolutionNote' in data)
+          || data.resolutionNote == null
+          || (data.resolutionNote is string && data.resolutionNote.size() >= 1 && data.resolutionNote.size() <= 240)
+        )
+        && (
+          !('resolvedByName' in data)
+          || data.resolvedByName == null
+          || (data.resolvedByName is string && data.resolvedByName.size() >= 1 && data.resolvedByName.size() <= 80)
+        )
+        && data.createdAt is timestamp
+        && (!('resolvedAt' in data) || data.resolvedAt == null || data.resolvedAt is timestamp);
+    }
+
+    function isValidDisputeMessage(data) {
+      return data.keys().hasAll(['authorName', 'playerId', 'text', 'createdAt'])
+        && data.keys().hasOnly([
+          'authorName',
+          'authorAvatar',
+          'playerId',
+          'text',
+          'createdAt'
+        ])
+        && data.authorName is string
+        && data.authorName.size() >= 1
+        && data.authorName.size() <= 80
+        && (!('authorAvatar' in data) || isValidOptionalAvatarUrl(data.authorAvatar))
+        && (data.playerId == null || isValidPlayerId(data.playerId))
+        && data.text is string
+        && data.text.size() >= 1
+        && data.text.size() <= 280
+        && data.createdAt is timestamp;
+    }
+
+    function disputeImmutableFieldsUnchanged() {
+      return incoming().source == existing().source
+        && incoming().kind == existing().kind
+        && incoming().raisedByName == existing().raisedByName
+        && incoming().targetPlayerId == existing().targetPlayerId
+        && incoming().targetPlayerName == existing().targetPlayerName
+        && incoming().squareIndex == existing().squareIndex
+        && incoming().squareId == existing().squareId
+        && incoming().predictionText == existing().predictionText
+        && incoming().reason == existing().reason
+        && incoming().createdAt == existing().createdAt;
+    }
+
     function isValidUserProfile(data) {
       return data.keys().hasAll(['userId', 'name', 'email', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
@@ -163,6 +394,12 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidFinishAtString(value) {
+      return value is string
+        && value.size() == 16
+        && value.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}$');
+    }
+
     function isValidRoom(data) {
       return data.keys().hasAll(['name', 'createdAt', 'adminPin', 'locked'])
         && data.keys().hasOnly([
@@ -173,7 +410,14 @@ service cloud.firestore {
           'creatorUserId',
           'squareCount',
           'revealBoardsEarly',
-          'wallRevealPosted'
+          'wallRevealPosted',
+          'captainId',
+          'viceCaptainId',
+          'delegatedToVice',
+          'finishAt',
+          'gameFinalised',
+          'gameFinalisedAt',
+          'seasonYear'
         ])
         && data.name is string
         && data.name.size() >= 1
@@ -199,6 +443,39 @@ service cloud.firestore {
         && (
           !('wallRevealPosted' in data)
           || data.wallRevealPosted is bool
+        )
+        && (
+          !('captainId' in data)
+          || data.captainId == null
+          || isValidPlayerId(data.captainId)
+        )
+        && (
+          !('viceCaptainId' in data)
+          || data.viceCaptainId == null
+          || isValidPlayerId(data.viceCaptainId)
+        )
+        && (
+          !('delegatedToVice' in data)
+          || data.delegatedToVice is bool
+        )
+        && (
+          !('finishAt' in data)
+          || data.finishAt == null
+          || isValidFinishAtString(data.finishAt)
+        )
+        && (
+          !('gameFinalised' in data)
+          || data.gameFinalised is bool
+        )
+        && (
+          !('gameFinalisedAt' in data)
+          || data.gameFinalisedAt == null
+          || data.gameFinalisedAt is timestamp
+        )
+        && (
+          !('seasonYear' in data)
+          || data.seasonYear == null
+          || (data.seasonYear is int && data.seasonYear >= 2025 && data.seasonYear <= 2100)
         );
     }
 
@@ -230,7 +507,7 @@ service cloud.firestore {
         && guess.text is string
         && guess.text.size() <= 140
         && guess.crossedOff is bool
-        && (!('status' in guess) || guess.status in ['open', 'pending', 'confirmed'])
+        && (!('status' in guess) || guess.status in ['open', 'pending', 'confirmed', 'replacement_required', 'replacement_pending'])
         && (
           !('claimedAt' in guess)
           || guess.claimedAt == null
@@ -259,7 +536,14 @@ service cloud.firestore {
           )
           || (
             ('status' in guess)
-            && guess.status == 'pending'
+            && guess.status == 'replacement_required'
+            && guess.crossedOff == false
+            && guess.crossedDate == null
+            && guess.text == ''
+          )
+          || (
+            ('status' in guess)
+            && guess.status in ['pending', 'replacement_pending']
             && guess.crossedOff == false
             && guess.crossedDate == null
             && guess.text.size() >= 1
@@ -309,6 +593,40 @@ service cloud.firestore {
         && (guesses.size() < 8 || isGuessCleanOnCreate(guesses[7]))
         && (guesses.size() < 9 || isGuessCleanOnCreate(guesses[8]))
         && (guesses.size() < 10 || isGuessCleanOnCreate(guesses[9]));
+    }
+
+    function isSlotValidForLockedEdit(nextG, prevG) {
+      return nextG.text == prevG.text
+        || (
+          ('status' in nextG)
+          && nextG.status == 'replacement_required'
+          && nextG.text == ''
+          && nextG.crossedOff == false
+          && nextG.crossedDate == null
+        )
+        || (
+          ('status' in prevG)
+          && prevG.status in ['replacement_required', 'replacement_pending']
+          && ('status' in nextG)
+          && nextG.status == 'replacement_pending'
+          && nextG.text.size() >= 1
+          && nextG.crossedOff == false
+          && nextG.crossedDate == null
+        );
+    }
+
+    function guessLockedEditAllowed(nextGuesses, prevGuesses) {
+      return nextGuesses.size() == prevGuesses.size()
+        && isSlotValidForLockedEdit(nextGuesses[0], prevGuesses[0])
+        && isSlotValidForLockedEdit(nextGuesses[1], prevGuesses[1])
+        && isSlotValidForLockedEdit(nextGuesses[2], prevGuesses[2])
+        && (nextGuesses.size() < 4 || isSlotValidForLockedEdit(nextGuesses[3], prevGuesses[3]))
+        && (nextGuesses.size() < 5 || isSlotValidForLockedEdit(nextGuesses[4], prevGuesses[4]))
+        && (nextGuesses.size() < 6 || isSlotValidForLockedEdit(nextGuesses[5], prevGuesses[5]))
+        && (nextGuesses.size() < 7 || isSlotValidForLockedEdit(nextGuesses[6], prevGuesses[6]))
+        && (nextGuesses.size() < 8 || isSlotValidForLockedEdit(nextGuesses[7], prevGuesses[7]))
+        && (nextGuesses.size() < 9 || isSlotValidForLockedEdit(nextGuesses[8], prevGuesses[8]))
+        && (nextGuesses.size() < 10 || isSlotValidForLockedEdit(nextGuesses[9], prevGuesses[9]));
     }
 
     function guessTextsUnchanged(nextGuesses, prevGuesses) {
@@ -494,6 +812,10 @@ service cloud.firestore {
         && incoming().locked == false
         && (!('revealBoardsEarly' in incoming()) || incoming().revealBoardsEarly == false)
         && (!('wallRevealPosted' in incoming()) || incoming().wallRevealPosted == false)
+        && (!('delegatedToVice' in incoming()) || incoming().delegatedToVice == false)
+        && (!('viceCaptainId' in incoming()) || incoming().viceCaptainId == null)
+        && (!('gameFinalised' in incoming()) || incoming().gameFinalised == false)
+        && (!('gameFinalisedAt' in incoming()) || incoming().gameFinalisedAt == null)
         && incoming().createdAt == request.time
         && (
           !('creatorUserId' in incoming())
@@ -519,6 +841,40 @@ service cloud.firestore {
             (!('wallRevealPosted' in existing()) || existing().wallRevealPosted == false)
             && incoming().wallRevealPosted == true
             && incoming().diff(existing()).affectedKeys().hasOnly(['wallRevealPosted'])
+          )
+          || (
+            (
+              !('captainId' in existing())
+              || existing().captainId == null
+              || incoming().captainId == existing().captainId
+            )
+            && (
+              !('delegatedToVice' in incoming())
+              || incoming().delegatedToVice == false
+              || (
+                ('viceCaptainId' in incoming())
+                && incoming().viceCaptainId != null
+                && isValidPlayerId(incoming().viceCaptainId)
+              )
+            )
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'captainId',
+              'viceCaptainId',
+              'delegatedToVice'
+            ])
+          )
+          || (
+            (!('gameFinalised' in existing()) || existing().gameFinalised == false)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['finishAt'])
+          )
+          || (
+            (!('gameFinalised' in existing()) || existing().gameFinalised == false)
+            && incoming().gameFinalised == true
+            && incoming().gameFinalisedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'gameFinalised',
+              'gameFinalisedAt'
+            ])
           )
         );
 
@@ -581,13 +937,13 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && roomExists(roomCode)
           && (
-            // Action 1: Player edits predictions (when room and board are unlocked), submits/withdraws bingo claims, or Group Captain confirms/returns squares.
+            // Action 1: Player edits predictions (when room and board are unlocked), submits/withdraws bingo claims, runs forced single-square replacements, or Group Captain confirms/returns/approves squares.
             (
               existing().status in ['pending', 'approved']
               && incoming().diff(existing()).affectedKeys().hasOnly(['guesses'])
               && (
                 (getRoom(roomCode).locked == false && !isBoardLocked(existing()))
-                || guessTextsUnchanged(incoming().guesses, existing().guesses)
+                || guessLockedEditAllowed(incoming().guesses, existing().guesses)
               )
             )
             // Action 2: Add, replace, or remove square profile photo (allowed even when locked).
@@ -741,6 +1097,168 @@ service cloud.firestore {
           && existing().type in ['chat', 'system', 'dispute']
           && roomExists(roomCode);
       }
+
+      match /disputes/{disputeId} {
+        allow get: if isValidRoomCode(roomCode)
+          && isValidMessageId(disputeId)
+          && roomExists(roomCode);
+
+        allow list: if isValidRoomCode(roomCode)
+          && request.query.limit != null
+          && request.query.limit <= 100
+          && resource.data.status in ['open', 'awaiting_captain', 'resolved']
+          && roomExists(roomCode);
+
+        allow create: if isValidRoomCode(roomCode)
+          && isValidMessageId(disputeId)
+          && isValidDispute(incoming())
+          && incoming().status == 'open'
+          && (!('outcome' in incoming()) || incoming().outcome == null)
+          && (!('resolvedAt' in incoming()) || incoming().resolvedAt == null)
+          && incoming().votes.size() == 0
+          && incoming().createdAt == request.time
+          && roomExists(roomCode);
+
+        allow update: if isValidRoomCode(roomCode)
+          && isValidMessageId(disputeId)
+          && isValidDispute(incoming())
+          && disputeImmutableFieldsUnchanged()
+          && roomExists(roomCode)
+          && (
+            (
+              existing().status == 'open'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['votes'])
+            )
+            || (
+              existing().status == 'open'
+              && incoming().status == 'awaiting_captain'
+              && (!('outcome' in incoming()) || incoming().outcome == null)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'status',
+                'resolutionNote',
+                'resolvedByName'
+              ])
+            )
+            || (
+              existing().status in ['open', 'awaiting_captain']
+              && incoming().status == 'resolved'
+              && incoming().outcome in ['granted', 'rejected', 'kept', 'removed', 'claim_removed']
+              && incoming().resolvedAt == request.time
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'status',
+                'outcome',
+                'resolutionNote',
+                'resolvedByName',
+                'resolvedAt'
+              ])
+            )
+          );
+
+        allow delete: if false;
+
+        match /messages/{messageId} {
+          allow get: if isValidRoomCode(roomCode)
+            && isValidMessageId(disputeId)
+            && isValidMessageId(messageId)
+            && exists(/databases/$(database)/documents/rooms/$(roomCode)/disputes/$(disputeId));
+
+          allow list: if isValidRoomCode(roomCode)
+            && isValidMessageId(disputeId)
+            && request.query.limit != null
+            && request.query.limit <= 100
+            && resource.data.text.size() >= 1
+            && exists(/databases/$(database)/documents/rooms/$(roomCode)/disputes/$(disputeId));
+
+          allow create: if isValidRoomCode(roomCode)
+            && isValidMessageId(disputeId)
+            && isValidMessageId(messageId)
+            && isValidDisputeMessage(incoming())
+            && incoming().createdAt == request.time
+            && exists(/databases/$(database)/documents/rooms/$(roomCode)/disputes/$(disputeId));
+
+          allow update: if false;
+
+          allow delete: if isValidRoomCode(roomCode)
+            && isValidMessageId(disputeId)
+            && isValidMessageId(messageId)
+            && existing().text.size() >= 1
+            && exists(/databases/$(database)/documents/rooms/$(roomCode)/disputes/$(disputeId));
+        }
+      }
+    }
+
+    // Shared past-event fact-check cache keyed by SHA-256 hash of normalized text.
+    match /factCheckCache/{textHash} {
+      allow get: if isValidCacheHash(textHash);
+      allow list: if false;
+
+      allow create, update: if isValidCacheHash(textHash)
+        && isValidFactCheckCache(incoming(), textHash)
+        && incoming().updatedAt == request.time;
+
+      allow delete: if false;
+    }
+
+    // Shared verification cache for the built-in 2027 Ideas drawer entries.
+    match /staleIdeas/{ideaHash} {
+      allow get: if isValidCacheHash(ideaHash);
+
+      allow list: if request.query.limit != null
+        && request.query.limit <= 100
+        && resource.data.alreadyHappened in [true, false];
+
+      allow create, update: if isValidCacheHash(ideaHash)
+        && isValidStaleIdea(incoming())
+        && incoming().updatedAt == request.time;
+
+      allow delete: if false;
+    }
+
+    // Outbox queue for daily Captain pending-action digests and Vice Captain assignment alerts.
+    match /emailOutbox/{emailId} {
+      allow get: if isValidEmailOutboxId(emailId);
+
+      allow list: if request.query.limit != null
+        && request.query.limit <= 100
+        && resource.data.status in ['pending', 'sent', 'failed'];
+
+      allow create: if isValidEmailOutboxId(emailId)
+        && isValidEmailOutboxItem(incoming())
+        && incoming().status == 'pending'
+        && (!('sentAt' in incoming()) || incoming().sentAt == null)
+        && incoming().createdAt == request.time;
+
+      allow update: if isValidEmailOutboxId(emailId)
+        && isValidEmailOutboxItem(incoming())
+        && incoming().roomCode == existing().roomCode
+        && incoming().type == existing().type
+        && incoming().digestDate == existing().digestDate
+        && incoming().createdAt == existing().createdAt
+        && (
+          (
+            existing().status == 'pending'
+            && incoming().status == 'pending'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'recipientEmail',
+              'recipientName',
+              'roomName',
+              'subject',
+              'summary',
+              'actionUrl',
+              'pendingCounts'
+            ])
+          )
+          || (
+            existing().status in ['pending', 'failed']
+            && incoming().status in ['sent', 'failed']
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status',
+              'sentAt'
+            ])
+          )
+        );
+
+      allow delete: if false;
     }
   }
 }

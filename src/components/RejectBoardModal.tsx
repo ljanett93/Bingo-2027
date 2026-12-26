@@ -256,6 +256,28 @@ export function RejectBoardModal({
                 >
                   Reason (so they know what to fix)
                 </label>
+                <div className="flex flex-wrap items-center gap-1.5 mb-2">
+                  {(['Not specific enough', 'Already happened in 2026'] as const).map((preset) => {
+                    const selected = reason.trim() === preset;
+                    return (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => {
+                          setReason(preset);
+                          if (error) setError(null);
+                        }}
+                        className={`px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors ${
+                          selected
+                            ? 'bg-rose-bg border-rose-accent text-rose-accent'
+                            : 'bg-canvas border-line-strong text-ink-muted hover:text-ink hover:border-rose-line'
+                        }`}
+                      >
+                        {preset}
+                      </button>
+                    );
+                  })}
+                </div>
                 <textarea
                   id="reject-board-reason"
                   required
@@ -267,7 +289,7 @@ export function RejectBoardModal({
                     setReason(e.target.value.slice(0, LIMITS.REJECTION_REASON_MAX));
                     if (error) setError(null);
                   }}
-                  placeholder="e.g. Already happened in 2026! or Too vague—be specific!"
+                  placeholder="Or write a custom note..."
                   className="w-full px-3.5 py-2.5 rounded-xl bg-canvas border border-line-strong text-sm text-ink placeholder:text-ink-subtle focus:outline-none focus:border-rose-accent resize-none leading-snug"
                 />
                 <div className="mt-1 flex items-center justify-between text-[11px] text-ink-subtle font-tabular">

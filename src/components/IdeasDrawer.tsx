@@ -1,92 +1,77 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, Lightbulb, Plus, X } from 'lucide-react';
+import { Check, Lightbulb, Loader2, Plus, RefreshCw, X } from 'lucide-react';
+import { IDEA_TABS, type IdeaCategory } from '../data/ideasPool';
+import { LIMITS } from '../types/bingo';
+import {
+  loadStaleIdeasFromFirestore,
+  normalizeIdeaKey,
+  readLocalStaleIdeaKeys,
+  verifyIdeasBatch,
+} from '../lib/factCheck';
 
-type IdeaCategory = 'sport' | 'morbid' | 'politics' | 'climate' | 'ai' | 'pop' | 'wildcards';
+const IDEAS_PER_BATCH = 7;
 
-interface IdeaTab {
-  id: IdeaCategory;
-  label: string;
-  tagline: string;
-  ideas: string[];
+function shuffleArray<T>(items: T[]): T[] {
+  const copy = [...items];
+  for (let i = copy.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
 }
 
-const IDEA_TABS: IdeaTab[] = [
-  {
-    id: 'sport',
-    label: 'Sport',
-    tagline: 'Concrete 2027 sporting calls.',
-    ideas: [
-      "France win the Men's Rugby World Cup",
-      'England lose The Ashes',
-      'Europe win the Ryder Cup in Ireland',
-    ],
-  },
-  {
-    id: 'morbid',
-    label: 'Morbid',
-    tagline: 'Straight-up Hogmanay death pool picks.',
-    ideas: [
-      'David Attenborough dies',
-      'Keith Richards dies',
-      'Clint Eastwood dies',
-    ],
-  },
-  {
-    id: 'politics',
-    label: 'UK & Politics',
-    tagline: 'Major political shifts and leadership shake-ups.',
-    ideas: [
-      'Donald Trump leaves office early or is impeached',
-      'Andy Burnham calls a snap General Election in 2027',
-      'A UK Chancellor resigns or is replaced in 2027',
-    ],
-  },
-  {
-    id: 'climate',
-    label: 'Climate',
-    tagline: 'Extreme weather and headline climate records.',
-    ideas: [
-      'A massive snowstorm (Beast from the East-style) hits the UK',
-      'The UK breaks its all-time hottest temperature record (over 40.3°C)',
-      'A Met Office red weather warning hits Edinburgh or central Scotland',
-    ],
-  },
-  {
-    id: 'ai',
-    label: 'Future & AI',
-    tagline: 'Tech milestones you can verify on the news.',
-    ideas: [
-      'An AI-generated song reaches UK Official Chart #1',
-      'Fully driverless robotaxis (no safety driver) launch publicly in London',
-      'Apple launches smart glasses',
-    ],
-  },
-  {
-    id: 'pop',
-    label: 'Pop Culture',
-    tagline: 'Big launches, tour drama, and awards-season swings.',
-    ideas: [
-      'GTA 6 Online officially launches before the end of 2027',
-      "Oasis cancel or postpone a date on their Live '27 tour",
-      'A film based on a video game wins a major Oscar in 2027',
-    ],
-  },
-  {
-    id: 'wildcards',
-    label: 'Wildcards',
-    tagline: 'High-drama swings for 2027.',
-    ideas: [
-      'Bitcoin hits $150,000 (or drops below $40,000)',
-      'A major UK airline or bank suffers a 24-hour outage in 2027',
-      'A bright Northern Lights display is clearly visible from Edinburgh in 2027',
-    ],
-  },
-];
+function sameOrder(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false;
+  return a.every((val, idx) => val === b[idx]);
+}
+
+function dealFreshIdeas(
+  pool: string[],
+  excludedTextsLower: Set<string>,
+  staleKeys: Set<string>,
+  previousBatch: string[],
+  count = IDEAS_PER_BATCH,
+): string[] {
+  const available = pool.filter((idea) => {
+    const key = normalizeIdeaKey(idea);
+    return !excludedTextsLower.has(key) && !staleKeys.has(key);
+  });
+  if (available.length === 0) return [];
+  if (available.length === 1) return available;
+
+  const targetCount = Math.min(count, available.length);
+  const prevSet = new Set(previousBatch);
+  const unseen = available.filter((idea) => !prevSet.has(idea));
+  const seen = available.filter((idea) => prevSet.has(idea));
+
+  let candidate: string[];
+  if (unseen.length >= targetCount) {
+    candidate = shuffleArray(unseen).slice(0, targetCount);
+  } else {
+    candidate = [
+      ...shuffleArray(unseen),
+      ...shuffleArray(seen).slice(0, targetCount - unseen.length),
+    ];
+    candidate = shuffleArray(candidate);
+  }
+
+  let attempts = 0;
+  while (sameOrder(candidate, previousBatch) && attempts < 8) {
+    candidate = shuffleArray(available).slice(0, targetCount);
+    attempts += 1;
+  }
+  if (sameOrder(candidate, previousBatch) && candidate.length >= 2) {
+    candidate = [...candidate.slice(1), candidate[0]];
+  }
+
+  return candidate;
+}
 
 interface IdeasDrawerProps {
   open: boolean;
   currentDraftTexts: string[];
+  seasonYear?: number;
   onClose: () => void;
   onUseIdea: (idea: string) => number | null;
 }
@@ -94,17 +79,134 @@ interface IdeasDrawerProps {
 export function IdeasDrawer({
   open,
   currentDraftTexts,
+  seasonYear = LIMITS.DEFAULT_SEASON_YEAR,
   onClose,
   onUseIdea,
 }: IdeasDrawerProps) {
   const [activeTab, setActiveTab] = useState<IdeaCategory>('sport');
+  const [displayedIdeas, setDisplayedIdeas] = useState<string[]>([]);
   const [addedNote, setAddedNote] = useState<string | null>(null);
+  const [isSpinning, setIsSpinning] = useState(false);
+  const [verifying, setVerifying] = useState(false);
+
+  const lastBatchByTabRef = useRef<Partial<Record<IdeaCategory, string[]>>>({});
+  const currentDraftTextsRef = useRef<string[]>(currentDraftTexts);
+  const staleKeysRef = useRef<Set<string>>(readLocalStaleIdeaKeys());
+  const spinTimerRef = useRef<number | null>(null);
+  const verifyRunRef = useRef(0);
+
+  currentDraftTextsRef.current = currentDraftTexts;
+
+  const verifyDisplayedBatch = useCallback(async (tabId: IdeaCategory, batch: string[]) => {
+    if (batch.length === 0) return;
+    const runId = ++verifyRunRef.current;
+    setVerifying(true);
+    try {
+      const stale = await verifyIdeasBatch(batch);
+      if (verifyRunRef.current !== runId) return;
+      stale.forEach((key) => staleKeysRef.current.add(key));
+
+      const flaggedInBatch = batch.filter((idea) => stale.has(normalizeIdeaKey(idea)));
+      if (flaggedInBatch.length > 0) {
+        const tab = IDEA_TABS.find((t) => t.id === tabId) ?? IDEA_TABS[0];
+        const excluded = new Set(
+          currentDraftTextsRef.current
+            .map((t) => normalizeIdeaKey(t))
+            .filter((t) => t.length > 0),
+        );
+        const kept = batch.filter((idea) => !stale.has(normalizeIdeaKey(idea)));
+        const usedKeys = new Set(kept.map((idea) => normalizeIdeaKey(idea)));
+        const replacementsPool = shuffleArray(
+          tab.ideas.filter((idea) => {
+            const key = normalizeIdeaKey(idea);
+            return (
+              !excluded.has(key) &&
+              !staleKeysRef.current.has(key) &&
+              !usedKeys.has(key)
+            );
+          }),
+        );
+        const needed = Math.max(0, IDEAS_PER_BATCH - kept.length);
+        const replaced = [...kept, ...replacementsPool.slice(0, needed)];
+        lastBatchByTabRef.current[tabId] = replaced;
+        setDisplayedIdeas(replaced);
+      }
+    } finally {
+      if (verifyRunRef.current === runId) {
+        setVerifying(false);
+      }
+    }
+  }, []);
+
+  const dealForTab = useCallback(
+    (tabId: IdeaCategory) => {
+      const tab = IDEA_TABS.find((t) => t.id === tabId) ?? IDEA_TABS[0];
+      const excluded = new Set(
+        currentDraftTextsRef.current
+          .map((t) => normalizeIdeaKey(t))
+          .filter((t) => t.length > 0),
+      );
+      const prev = lastBatchByTabRef.current[tab.id] ?? [];
+      const nextBatch = dealFreshIdeas(
+        tab.ideas,
+        excluded,
+        staleKeysRef.current,
+        prev,
+        IDEAS_PER_BATCH,
+      );
+      lastBatchByTabRef.current[tab.id] = nextBatch;
+      setDisplayedIdeas(nextBatch);
+      void verifyDisplayedBatch(tab.id, nextBatch);
+    },
+    [verifyDisplayedBatch],
+  );
 
   useEffect(() => {
-    if (!open) {
+    if (open) {
+      let cancelled = false;
+      void loadStaleIdeasFromFirestore().then(({ stale }) => {
+        if (cancelled) return;
+        stale.forEach((key) => staleKeysRef.current.add(key));
+        // If any currently displayed idea was discovered stale in Firestore, re-deal immediately
+        setDisplayedIdeas((curr) => {
+          const hasStale = curr.some((idea) => staleKeysRef.current.has(normalizeIdeaKey(idea)));
+          if (!hasStale) return curr;
+          const tab = IDEA_TABS.find((t) => t.id === activeTab) ?? IDEA_TABS[0];
+          const excluded = new Set(
+            currentDraftTextsRef.current
+              .map((t) => normalizeIdeaKey(t))
+              .filter((t) => t.length > 0),
+          );
+          const refreshed = dealFreshIdeas(
+            tab.ideas,
+            excluded,
+            staleKeysRef.current,
+            curr,
+            IDEAS_PER_BATCH,
+          );
+          lastBatchByTabRef.current[tab.id] = refreshed;
+          return refreshed;
+        });
+      });
+      dealForTab(activeTab);
+      return () => {
+        cancelled = true;
+      };
+    } else {
+      verifyRunRef.current += 1;
+      setVerifying(false);
       setAddedNote(null);
+      setIsSpinning(false);
     }
-  }, [open]);
+  }, [open, activeTab, dealForTab]);
+
+  useEffect(() => {
+    return () => {
+      if (spinTimerRef.current !== null) {
+        window.clearTimeout(spinTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -124,6 +226,32 @@ export function IdeasDrawer({
   const emptyCount = currentDraftTexts.filter((t) => !t.trim()).length;
   const boardFull = emptyCount === 0;
   const currentTab = IDEA_TABS.find((t) => t.id === activeTab) ?? IDEA_TABS[0];
+
+  const excludedNow = new Set(
+    currentDraftTexts
+      .map((t) => normalizeIdeaKey(t))
+      .filter((t) => t.length > 0),
+  );
+  const validPool = currentTab.ideas.filter((idea) => {
+    const key = normalizeIdeaKey(idea);
+    return !staleKeysRef.current.has(key);
+  });
+  const availablePoolCount = validPool.filter(
+    (idea) => !excludedNow.has(normalizeIdeaKey(idea)),
+  ).length;
+
+  const handleShuffle = () => {
+    if (availablePoolCount === 0) return;
+    dealForTab(activeTab);
+    setIsSpinning(true);
+    if (spinTimerRef.current !== null) {
+      window.clearTimeout(spinTimerRef.current);
+    }
+    spinTimerRef.current = window.setTimeout(() => {
+      setIsSpinning(false);
+      spinTimerRef.current = null;
+    }, 320);
+  };
 
   const handleUse = (idea: string) => {
     const slotIndex = onUseIdea(idea);
@@ -156,7 +284,7 @@ export function IdeasDrawer({
             aria-hidden="true"
             className="sm:hidden w-10 h-1 rounded-full bg-line-strong mx-auto mb-3"
           />
-          <div className="flex items-start justify-between gap-4">
+          <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
               <p className="text-xs text-ink-subtle font-tabular mb-0.5">
                 {boardFull
@@ -171,17 +299,35 @@ export function IdeasDrawer({
                 className="text-xl sm:text-2xl font-bold text-ink flex items-center gap-2"
               >
                 <Lightbulb className="w-5 h-5 text-gold shrink-0" aria-hidden="true" />
-                <span>2027 Ideas</span>
+                <span>{seasonYear} Ideas</span>
               </h2>
             </div>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close"
-              className="min-h-[40px] min-w-[40px] -mr-1.5 flex items-center justify-center rounded-xl text-ink-muted hover:text-ink hover:bg-surface-muted transition-colors"
-            >
-              <X className="w-5 h-5" aria-hidden="true" />
-            </button>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={handleShuffle}
+                disabled={availablePoolCount === 0}
+                aria-label="Shuffle ideas"
+                className="min-h-[36px] px-2.5 py-1.5 rounded-xl bg-surface-muted border border-line-strong text-xs font-semibold text-ink hover:border-gold/60 hover:text-gold-bright transition-colors inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 shrink-0 transition-transform duration-300 ${
+                    isSpinning ? 'rotate-180' : ''
+                  }`}
+                  aria-hidden="true"
+                />
+                <span>Shuffle</span>
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Close"
+                className="min-h-[40px] min-w-[40px] -mr-1.5 flex items-center justify-center rounded-xl text-ink-muted hover:text-ink hover:bg-surface-muted transition-colors"
+              >
+                <X className="w-5 h-5" aria-hidden="true" />
+              </button>
+            </div>
           </div>
 
           {/* 7 horizontally scrollable category pills */}
@@ -226,55 +372,74 @@ export function IdeasDrawer({
             </p>
           )}
 
-          <p className="text-xs text-ink-subtle">{currentTab.tagline}</p>
+          <div className="flex items-center justify-between gap-2 text-xs text-ink-subtle">
+            <p className="min-w-0 truncate">{currentTab.tagline}</p>
+            <span className="font-tabular shrink-0 inline-flex items-center gap-1.5">
+              {verifying && (
+                <Loader2 className="w-3 h-3 animate-spin text-gold-bright shrink-0" aria-hidden="true" />
+              )}
+              <span>
+                Showing {displayedIdeas.length} of {validPool.length}
+              </span>
+            </span>
+          </div>
 
-          <ul className="space-y-2.5">
-            {currentTab.ideas.map((idea) => {
-              const alreadyUsed = currentDraftTexts.some(
-                (t) => t.trim().toLowerCase() === idea.toLowerCase(),
-              );
-              return (
-                <li
-                  key={idea}
-                  className={`rounded-2xl border p-3.5 flex items-center justify-between gap-3 transition-colors ${
-                    alreadyUsed
-                      ? 'bg-gold-soft/65 border-gold/45'
-                      : 'bg-canvas/75 border-line hover:border-line-strong'
-                  }`}
-                >
-                  <p className="text-sm text-ink leading-snug break-words min-w-0 flex-1">
-                    {idea}
-                  </p>
-                  <button
-                    type="button"
-                    disabled={alreadyUsed || boardFull}
-                    onClick={() => handleUse(idea)}
-                    className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors inline-flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-50 ${
+          {displayedIdeas.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-line-strong bg-canvas/55 px-4 py-8 text-center">
+              <p className="text-sm font-medium text-ink">
+                You&apos;ve already used every idea in {currentTab.label}!
+              </p>
+              <p className="text-xs text-ink-subtle mt-1">
+                Try switching to another category for fresh picks.
+              </p>
+            </div>
+          ) : (
+            <ul className="space-y-2.5">
+              {displayedIdeas.map((idea) => {
+                const alreadyUsed = excludedNow.has(normalizeIdeaKey(idea));
+                return (
+                  <li
+                    key={idea}
+                    className={`rounded-2xl border p-3.5 flex items-center justify-between gap-3 transition-colors ${
                       alreadyUsed
-                        ? 'bg-canvas/70 border border-gold/50 text-gold-bright'
-                        : 'bg-gold/15 border border-gold/60 text-gold-bright hover:bg-gold hover:text-gold-ink'
+                        ? 'bg-gold-soft/65 border-gold/45'
+                        : 'bg-canvas/75 border-line hover:border-line-strong'
                     }`}
                   >
-                    {alreadyUsed ? (
-                      <>
-                        <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                        <span>Added</span>
-                      </>
-                    ) : (
-                      <>
-                        <Plus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                        <span>Use</span>
-                      </>
-                    )}
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
+                    <p className="text-sm text-ink leading-snug break-words min-w-0 flex-1">
+                      {idea}
+                    </p>
+                    <button
+                      type="button"
+                      disabled={alreadyUsed || boardFull}
+                      onClick={() => handleUse(idea)}
+                      className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors inline-flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-50 ${
+                        alreadyUsed
+                          ? 'bg-canvas/70 border border-gold/50 text-gold-bright'
+                          : 'bg-gold/15 border border-gold/60 text-gold-bright hover:bg-gold hover:text-gold-ink'
+                      }`}
+                    >
+                      {alreadyUsed ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          <span>Added</span>
+                        </>
+                      ) : (
+                        <>
+                          <Plus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          <span>Use</span>
+                        </>
+                      )}
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
         </div>
 
         <div className="px-5 sm:px-6 py-3.5 border-t border-line bg-canvas/70 shrink-0 flex items-center justify-between gap-3">
-          <p className="text-xs text-ink-subtle">Tap Save Draft after adding ideas.</p>
+          <p className="text-xs text-ink-subtle">Ideas auto-save to your board.</p>
           <button
             type="button"
             onClick={onClose}

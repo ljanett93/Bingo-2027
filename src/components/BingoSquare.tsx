@@ -3,17 +3,20 @@ import {
   AlertTriangle,
   Check,
   Clock,
+  Flag,
   MessageSquareWarning,
   Pencil,
   RotateCcw,
   Sparkles,
 } from 'lucide-react';
-import { LIMITS, type FactCheckFlag, type Guess } from '../types/bingo';
+import { LIMITS, type FactCheckFlag, type Guess, type LiveSquareWarning } from '../types/bingo';
 import {
   formatCrossedDate,
   formatHitDate,
   formatIsoTimestampDate,
   getGuessStatus,
+  normalizeSeasonYear,
+  type SelfDuplicateConflict,
 } from '../lib/utils';
 import { NoteText } from './NoteText';
 
@@ -27,10 +30,19 @@ interface BingoSquareProps {
   justStamped?: boolean;
   canDirectConfirm?: boolean;
   factCheckFlag?: FactCheckFlag;
+  liveWarning?: LiveSquareWarning;
+  selfDuplicate?: SelfDuplicateConflict | null;
+  warningFlashing?: boolean;
   onDraftChange?: (index: number, nextText: string) => void;
+  onCommitEdit?: (index: number, nextText: string) => void;
   onSaveText?: (index: number, nextText: string) => void;
   onToggleBingo?: (index: number, buttonEl: HTMLElement | null) => void;
+  onReplacementDraftChange?: (index: number, nextText: string) => void;
+  onSubmitReplacement?: (index: number, nextText: string) => void | Promise<void>;
+  onApproveReplacement?: (index: number) => void | Promise<void>;
   onBanter?: () => void;
+  onFlagDispute?: () => void;
+  seasonYear?: number;
   className?: string;
 }
 
@@ -44,21 +56,41 @@ export function BingoSquare({
   justStamped = false,
   canDirectConfirm = false,
   factCheckFlag,
+  liveWarning,
+  selfDuplicate = null,
+  warningFlashing = false,
   onDraftChange,
+  onCommitEdit,
   onSaveText,
   onToggleBingo,
+  onReplacementDraftChange,
+  onSubmitReplacement,
+  onApproveReplacement,
   onBanter,
+  onFlagDispute,
+  seasonYear,
   className = '',
 }: BingoSquareProps) {
+  const displayYear = normalizeSeasonYear(seasonYear);
+  const squareStatus = getGuessStatus(guess);
+  const isConfirmed = squareStatus === 'confirmed';
+  const isPending = squareStatus === 'pending';
+  const isOpen = squareStatus === 'open';
+  const isReplacementRequired = squareStatus === 'replacement_required';
+  const isReplacementPending = squareStatus === 'replacement_pending';
+
   const [isEditing, setIsEditing] = useState(false);
   const [draft, setDraft] = useState(guess.text);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const editStartValueRef = useRef(guess.text);
   const skipBlurSaveRef = useRef(false);
+  const idleCheckTimerRef = useRef<number | null>(null);
+  const lastIdleCheckedRef = useRef<string>('');
 
   useEffect(() => {
     if (!isEditing) {
       setDraft(guess.text);
+      lastIdleCheckedRef.current = guess.text.trim();
     }
   }, [guess.text, isEditing]);
 
@@ -71,33 +103,84 @@ export function BingoSquare({
   }, [isEditing]);
 
   useEffect(() => {
-    if (locked && isEditing) {
+    if (locked && !isReplacementRequired && isEditing) {
       setIsEditing(false);
       setDraft(guess.text);
     }
-  }, [locked, isEditing, guess.text]);
+  }, [locked, isReplacementRequired, isEditing, guess.text]);
 
   const squareNumber = String(index + 1).padStart(2, '0');
   const hasText = guess.text.trim().length > 0;
-  const squareStatus = getGuessStatus(guess);
-  const isConfirmed = squareStatus === 'confirmed';
-  const isPending = squareStatus === 'pending';
-  const isOpen = squareStatus === 'open';
-  const canEdit = !readOnly && !locked;
-  const canInteractLocked = !readOnly && locked && (hasText || isConfirmed || isPending);
+  const hasDraftText = draft.trim().length > 0;
+  const canEditReplacement = !readOnly && isReplacementRequired && Boolean(onSubmitReplacement);
+  const canEdit = (!readOnly && !locked && !isReplacementPending) || canEditReplacement;
+  const canInteractLocked =
+    !readOnly &&
+    locked &&
+    !isReplacementRequired &&
+    !isReplacementPending &&
+    (hasText || isConfirmed || isPending);
   const formattedDate = formatCrossedDate(guess.crossedDate);
   const formattedHitDate = formatHitDate(guess.confirmedAt || guess.crossedDate);
   const formattedClaimedDate = formatIsoTimestampDate(guess.claimedAt);
   const proofNote = isConfirmed && guess.proofNote ? guess.proofNote.trim() : '';
-  const captainNote = isOpen && guess.captainNote ? guess.captainNote.trim() : '';
+  const captainNote =
+    (isOpen || isReplacementRequired) && guess.captainNote ? guess.captainNote.trim() : '';
+
+  useEffect(() => {
+    if (!isEditing || !onCommitEdit) {
+      if (idleCheckTimerRef.current !== null) {
+        window.clearTimeout(idleCheckTimerRef.current);
+        idleCheckTimerRef.current = null;
+      }
+      return;
+    }
+    const cleaned = draft.trim().slice(0, LIMITS.GUESS_TEXT_MAX);
+    if (cleaned.length < 10 || cleaned === editStartValueRef.current.trim()) {
+      return;
+    }
+    if (cleaned === lastIdleCheckedRef.current) {
+      return;
+    }
+    if (idleCheckTimerRef.current !== null) {
+      window.clearTimeout(idleCheckTimerRef.current);
+    }
+    idleCheckTimerRef.current = window.setTimeout(() => {
+      idleCheckTimerRef.current = null;
+      lastIdleCheckedRef.current = cleaned;
+      onCommitEdit(index, cleaned);
+    }, 2000);
+    return () => {
+      if (idleCheckTimerRef.current !== null) {
+        window.clearTimeout(idleCheckTimerRef.current);
+        idleCheckTimerRef.current = null;
+      }
+    };
+  }, [isEditing, draft, index, onCommitEdit]);
 
   const commitDraft = () => {
+    if (idleCheckTimerRef.current !== null) {
+      window.clearTimeout(idleCheckTimerRef.current);
+      idleCheckTimerRef.current = null;
+    }
     const cleaned = draft.trim().slice(0, LIMITS.GUESS_TEXT_MAX);
     setIsEditing(false);
     setDraft(cleaned);
+    if (isReplacementRequired) {
+      onReplacementDraftChange?.(index, cleaned);
+      if (cleaned !== lastIdleCheckedRef.current) {
+        lastIdleCheckedRef.current = cleaned;
+        onCommitEdit?.(index, cleaned);
+      }
+      return;
+    }
     if (onDraftChange) {
       if (cleaned !== guess.text) {
         onDraftChange(index, cleaned);
+      }
+      if (cleaned !== lastIdleCheckedRef.current) {
+        lastIdleCheckedRef.current = cleaned;
+        onCommitEdit?.(index, cleaned);
       }
       return;
     }
@@ -106,13 +189,37 @@ export function BingoSquare({
     } else {
       setDraft(guess.text);
     }
+    onCommitEdit?.(index, cleaned);
+  };
+
+  const handleReplacementSubmitClick = () => {
+    if (idleCheckTimerRef.current !== null) {
+      window.clearTimeout(idleCheckTimerRef.current);
+      idleCheckTimerRef.current = null;
+    }
+    const cleaned = (isEditing ? draft : guess.text || draft).trim().slice(0, LIMITS.GUESS_TEXT_MAX);
+    if (!cleaned || !onSubmitReplacement || saving) return;
+    skipBlurSaveRef.current = true;
+    setIsEditing(false);
+    setDraft(cleaned);
+    void onSubmitReplacement(index, cleaned);
+    window.setTimeout(() => {
+      skipBlurSaveRef.current = false;
+    }, 0);
   };
 
   const cancelDraft = () => {
     skipBlurSaveRef.current = true;
-    const reverted = onDraftChange ? editStartValueRef.current : guess.text;
+    if (idleCheckTimerRef.current !== null) {
+      window.clearTimeout(idleCheckTimerRef.current);
+      idleCheckTimerRef.current = null;
+    }
+    const reverted = isReplacementRequired || onDraftChange ? editStartValueRef.current : guess.text;
     setDraft(reverted);
-    if (onDraftChange && reverted !== guess.text) {
+    lastIdleCheckedRef.current = reverted.trim();
+    if (isReplacementRequired) {
+      onReplacementDraftChange?.(index, reverted);
+    } else if (onDraftChange && reverted !== guess.text) {
       onDraftChange(index, reverted);
     }
     setIsEditing(false);
@@ -142,10 +249,18 @@ export function BingoSquare({
     return `Claim square ${index + 1} as bingo`;
   };
 
+  const hasPastWarning = Boolean(liveWarning?.possiblyAlreadyHappened && liveWarning.reason);
+  const hasDuplicateWarning = Boolean(liveWarning?.similarToTeammate);
+  const hasSelfDuplicate = Boolean(selfDuplicate && !readOnly);
+  const hasActiveWarning =
+    hasPastWarning || hasDuplicateWarning || hasSelfDuplicate || Boolean(factCheckFlag);
+
   return (
     <article
       className={`relative min-w-0 overflow-hidden flex flex-col justify-between rounded-2xl border backdrop-blur-xs transition-colors ${
         isEditing ? 'max-md:col-span-2' : ''
+      } ${
+        warningFlashing ? 'animate-warning-flash' : ''
       } ${
         compact
           ? 'min-h-[124px] p-3.5'
@@ -153,17 +268,31 @@ export function BingoSquare({
             ? 'min-h-[164px] sm:min-h-[188px] p-4 sm:p-5'
             : 'min-h-[214px] sm:min-h-[242px] p-4 sm:p-5'
       } ${
-        isConfirmed
-          ? 'bg-gold-soft/95 border-gold/70'
-          : isPending
-            ? 'bg-amber-bg/90 border-amber-line hover:border-gold/75'
-            : isEditing
-              ? 'bg-surface border-gold ring-2 ring-gold/25'
-              : hasText
-                ? canInteractLocked
-                  ? 'bg-surface/95 border-line hover:border-gold/65'
-                  : 'bg-surface/95 border-line hover:border-line-strong'
-                : 'bg-surface/80 border-dashed border-line-strong hover:border-gold/65'
+        hasSelfDuplicate
+          ? isEditing
+            ? 'bg-surface border-amber-500 ring-2 ring-amber-500/40'
+            : isConfirmed
+              ? 'bg-gold-soft/95 border-amber-500 ring-1 ring-amber-500/35'
+              : 'bg-amber-bg/75 border-amber-500 ring-1 ring-amber-500/35'
+          : isConfirmed
+            ? 'bg-gold-soft/95 border-gold/70'
+            : isReplacementRequired
+              ? 'bg-amber-bg/70 border-amber-400 ring-1 ring-amber-400/35'
+              : isReplacementPending
+                ? 'bg-amber-bg/85 border-amber-line'
+                : isPending
+                  ? 'bg-amber-bg/90 border-amber-line hover:border-gold/75'
+                  : isEditing
+                    ? warningFlashing
+                      ? 'bg-surface border-amber-400 ring-2 ring-amber-400/45'
+                      : 'bg-surface border-gold ring-2 ring-gold/25'
+                    : hasActiveWarning && !readOnly && !locked
+                      ? 'bg-surface/95 border-amber-line/90 hover:border-amber-400'
+                      : hasText
+                        ? canInteractLocked
+                          ? 'bg-surface/95 border-line hover:border-gold/65'
+                          : 'bg-surface/95 border-line hover:border-line-strong'
+                        : 'bg-surface/80 border-dashed border-line-strong hover:border-gold/65'
       } ${className}`}
     >
       {/* Top hairline meta row */}
@@ -172,15 +301,37 @@ export function BingoSquare({
           className={`font-mono text-xs font-medium font-tabular ${
             isConfirmed
               ? 'text-gold-bright'
-              : isPending
-                ? 'text-amber-ink'
-                : 'text-ink-subtle'
+              : isReplacementRequired
+                ? 'text-amber-400 font-semibold'
+                : isPending || isReplacementPending
+                  ? 'text-amber-ink'
+                  : 'text-ink-subtle'
           }`}
         >
           {squareNumber}
         </span>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          {isReplacementRequired && (
+            <span
+              aria-label="Replacement prediction required"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-400/20 border border-amber-400/70 text-[10px] sm:text-[11px] font-semibold text-amber-ink leading-none whitespace-nowrap select-none"
+            >
+              <AlertTriangle className="w-2.5 h-2.5 shrink-0 text-amber-400" aria-hidden="true" />
+              <span>Replacement Required</span>
+            </span>
+          )}
+
+          {isReplacementPending && (
+            <span
+              aria-label="Replacement pending Group Captain approval"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-gold/15 border border-amber-line text-[10px] sm:text-[11px] font-semibold text-amber-ink leading-none whitespace-nowrap select-none"
+            >
+              <Clock className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+              <span>Pending Approval</span>
+            </span>
+          )}
+
           {isPending && (
             <span
               aria-label="Claim pending Group Captain approval"
@@ -191,11 +342,15 @@ export function BingoSquare({
             </span>
           )}
 
-          {isOpen && canEdit && hasText && !isEditing && (
+          {(isOpen || isReplacementRequired) && canEdit && hasText && !isEditing && (
             <button
               type="button"
               onClick={startEditing}
-              aria-label={`Edit prediction ${index + 1}`}
+              aria-label={
+                isReplacementRequired
+                  ? `Edit replacement prediction ${index + 1}`
+                  : `Edit prediction ${index + 1}`
+              }
               className="text-ink-subtle hover:text-gold-bright transition-colors p-1 -m-1 rounded focus-visible:outline-2 focus-visible:outline-gold"
             >
               <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
@@ -206,11 +361,23 @@ export function BingoSquare({
             <button
               type="button"
               onClick={onBanter}
-              aria-label={`Banter or dispute prediction ${index + 1}`}
-              title="Banter / dispute"
+              aria-label={`Banter about prediction ${index + 1}`}
+              title="Banter in chat"
               className="text-ink-subtle/75 hover:text-gold-bright transition-colors p-1 -m-1 rounded focus-visible:outline-2 focus-visible:outline-gold"
             >
               <MessageSquareWarning className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          )}
+
+          {readOnly && hasText && onFlagDispute && (
+            <button
+              type="button"
+              onClick={onFlagDispute}
+              aria-label={`Dispute prediction ${index + 1} in Tribunal`}
+              title="Dispute in Tribunal"
+              className="text-ink-subtle/75 hover:text-rose-accent transition-colors p-1 -m-1 rounded focus-visible:outline-2 focus-visible:outline-gold"
+            >
+              <Flag className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
           )}
         </div>
@@ -221,7 +388,7 @@ export function BingoSquare({
         {isEditing ? (
           <div className="flex flex-col min-w-0">
             <label htmlFor={`guess-input-${guess.id}`} className="sr-only">
-              Prediction {index + 1} for 2027
+              Prediction {index + 1} for {displayYear}
             </label>
             <textarea
               ref={textareaRef}
@@ -230,7 +397,11 @@ export function BingoSquare({
               onChange={(e) => {
                 const next = e.target.value.slice(0, LIMITS.GUESS_TEXT_MAX);
                 setDraft(next);
-                onDraftChange?.(index, next);
+                if (isReplacementRequired) {
+                  onReplacementDraftChange?.(index, next);
+                } else {
+                  onDraftChange?.(index, next);
+                }
               }}
               onBlur={() => {
                 if (!skipBlurSaveRef.current) commitDraft();
@@ -241,18 +412,26 @@ export function BingoSquare({
                   cancelDraft();
                 } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
                   e.preventDefault();
-                  commitDraft();
+                  if (isReplacementRequired) {
+                    handleReplacementSubmitClick();
+                  } else {
+                    commitDraft();
+                  }
                 }
               }}
               rows={3}
               maxLength={LIMITS.GUESS_TEXT_MAX}
-              placeholder="Write your 2027 prediction..."
+              placeholder={
+                isReplacementRequired
+                  ? `Write a new ${displayYear} replacement prediction...`
+                  : `Write your ${displayYear} prediction...`
+              }
               className="w-full min-w-0 resize-none rounded-lg bg-canvas border border-line-strong px-2.5 py-2 text-sm text-ink placeholder:text-ink-subtle leading-snug focus:outline-none focus:border-gold"
             />
             <p className="mt-1 text-right text-[11px] leading-none text-ink-subtle font-tabular">
               {draft.length}/{LIMITS.GUESS_TEXT_MAX}
             </p>
-            <div className="flex items-center justify-end gap-2 mt-2">
+            <div className="flex flex-wrap items-center justify-end gap-2 mt-2">
               <button
                 type="button"
                 onMouseDown={(e) => e.preventDefault()}
@@ -261,18 +440,30 @@ export function BingoSquare({
               >
                 Cancel
               </button>
-              <button
-                type="button"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={commitDraft}
-                className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
-                  onDraftChange
-                    ? 'bg-gold/15 border border-gold/55 text-gold-bright hover:bg-gold hover:text-gold-ink'
-                    : 'bg-gold text-gold-ink hover:bg-gold-hover'
-                }`}
-              >
-                {onDraftChange ? 'Done' : 'Save'}
-              </button>
+              {isReplacementRequired ? (
+                <button
+                  type="button"
+                  disabled={saving || !hasDraftText || hasSelfDuplicate}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={handleReplacementSubmitClick}
+                  className="px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap bg-gold text-gold-ink hover:bg-gold-hover disabled:opacity-50"
+                >
+                  Submit Replacement
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={commitDraft}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                    onDraftChange
+                      ? 'bg-gold/15 border border-gold/55 text-gold-bright hover:bg-gold hover:text-gold-ink'
+                      : 'bg-gold text-gold-ink hover:bg-gold-hover'
+                  }`}
+                >
+                  {onDraftChange ? 'Done' : 'Save'}
+                </button>
+              )}
             </div>
           </div>
         ) : canEdit ? (
@@ -292,8 +483,14 @@ export function BingoSquare({
                 {guess.text}
               </p>
             ) : (
-              <span className="text-xs sm:text-sm text-ink-subtle leading-snug">
-                Tap to write a 2027 prediction
+              <span
+                className={`text-xs sm:text-sm leading-snug ${
+                  isReplacementRequired ? 'text-amber-ink font-medium' : 'text-ink-subtle'
+                }`}
+              >
+                {isReplacementRequired
+                  ? `Tap to enter a new ${displayYear} prediction`
+                  : `Tap to write a ${displayYear} prediction`}
               </span>
             )}
           </button>
@@ -328,7 +525,11 @@ export function BingoSquare({
                 {guess.text}
               </p>
             ) : (
-              <p className="text-xs text-ink-subtle italic">No prediction yet</p>
+              <p className="text-xs text-ink-subtle italic">
+                {isReplacementRequired
+                  ? 'Waiting for a replacement prediction'
+                  : 'No prediction yet'}
+              </p>
             )}
           </div>
         )}
@@ -350,41 +551,95 @@ export function BingoSquare({
           </div>
         )}
 
-        {!isEditing && factCheckFlag && (
+        {hasPastWarning && liveWarning?.reason ? (
           <div
-            title={factCheckFlag.reason}
-            className="mt-2 rounded-lg bg-amber-bg/90 border border-amber-line/80 px-2 py-1 space-y-0.5 min-w-0"
+            role="status"
+            title={liveWarning.reason}
+            className="mt-2 rounded-lg bg-amber-bg/95 border border-amber-400/70 px-2.5 py-1.5 space-y-0.5 min-w-0"
           >
-            <p className="inline-flex items-center gap-1 text-[10px] sm:text-[11px] font-semibold text-amber-ink leading-tight">
-              <AlertTriangle className="w-3 h-3 shrink-0" aria-hidden="true" />
-              <span>Possibly already happened</span>
+            <p className="inline-flex items-start gap-1 text-[10px] sm:text-[11px] font-medium text-amber-ink leading-snug break-words">
+              <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5 text-amber-400" aria-hidden="true" />
+              <span>
+                Looks like this may have already happened in 2026: {liveWarning.reason}
+              </span>
             </p>
-            <p
-              className={`text-[10px] sm:text-[11px] leading-snug text-amber-ink/85 break-words ${
-                compact ? 'line-clamp-2' : ''
-              }`}
+          </div>
+        ) : (
+          !isEditing &&
+          factCheckFlag && (
+            <div
+              title={factCheckFlag.reason}
+              className="mt-2 rounded-lg bg-amber-bg/90 border border-amber-line/80 px-2 py-1 space-y-0.5 min-w-0"
             >
-              {factCheckFlag.reason}
+              <p className="inline-flex items-center gap-1 text-[10px] sm:text-[11px] font-semibold text-amber-ink leading-tight">
+                <AlertTriangle className="w-3 h-3 shrink-0" aria-hidden="true" />
+                <span>Possibly already happened</span>
+              </p>
+              <p
+                className={`text-[10px] sm:text-[11px] leading-snug text-amber-ink/85 break-words ${
+                  compact ? 'line-clamp-2' : ''
+                }`}
+              >
+                {factCheckFlag.reason}
+              </p>
+            </div>
+          )
+        )}
+
+        {hasSelfDuplicate && selfDuplicate && (
+          <div
+            role="status"
+            className="mt-2 rounded-lg bg-amber-bg/95 border border-amber-500/80 px-2.5 py-1.5 min-w-0"
+          >
+            <p className="text-[10px] sm:text-[11px] font-medium text-amber-ink leading-snug break-words">
+              ⚠️ Duplicate of square #{selfDuplicate.otherSquareNumber} — tweak one so every
+              prediction is unique.
+            </p>
+          </div>
+        )}
+
+        {hasDuplicateWarning && !readOnly && (
+          <div
+            role="status"
+            className="mt-2 rounded-lg bg-amber-bg/95 border border-amber-400/70 px-2.5 py-1.5 min-w-0"
+          >
+            <p className="inline-flex items-start gap-1 text-[10px] sm:text-[11px] font-medium text-amber-ink leading-snug break-words">
+              <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5 text-amber-400" aria-hidden="true" />
+              <span>
+                Someone else in your group already picked something very similar — tweak yours so
+                it&apos;s unique!
+              </span>
             </p>
           </div>
         )}
 
         {!isEditing && !readOnly && captainNote && (
-          <p className="mt-2 rounded-lg bg-rose-bg/85 border border-rose-line/80 px-2.5 py-1.5 text-[11px] leading-snug text-rose-accent break-words">
-            <span className="font-semibold">Not yet:</span> {captainNote}
+          <p
+            className={`mt-2 rounded-lg px-2.5 py-1.5 text-[11px] leading-snug break-words ${
+              isReplacementRequired
+                ? 'bg-amber-bg/95 border border-amber-400/60 text-amber-ink'
+                : 'bg-rose-bg/85 border border-rose-line/80 text-rose-accent'
+            }`}
+          >
+            <span className="font-semibold">
+              {isReplacementRequired ? 'Captain note:' : 'Not yet:'}
+            </span>{' '}
+            {captainNote}
           </p>
         )}
       </div>
 
-      {/* Footer: date stamp and/or Claim / Confirm / Withdraw action (hidden while drafting) */}
-      {!isEditing && (readOnly || locked) && (
+      {/* Footer: date stamp and/or Claim / Confirm / Replacement / Withdraw action */}
+      {!isEditing && (readOnly || locked || isReplacementRequired || isReplacementPending) && (
         <div
           className={`${compact ? 'mt-2 pt-2' : 'mt-3 pt-3'} border-t ${
             isConfirmed
               ? 'border-gold-line/60'
-              : isPending
-                ? 'border-amber-line/60'
-                : 'border-line/80'
+              : isReplacementRequired
+                ? 'border-amber-400/50'
+                : isPending || isReplacementPending
+                  ? 'border-amber-line/60'
+                  : 'border-line/80'
           }`}
         >
           {readOnly ? (
@@ -404,7 +659,11 @@ export function BingoSquare({
               </div>
             ) : (
               <p className="text-[11px] sm:text-xs font-tabular text-ink-subtle truncate">
-                {isPending ? (
+                {isReplacementRequired ? (
+                  <span className="text-amber-ink font-medium">Replacement required</span>
+                ) : isReplacementPending ? (
+                  <span className="text-amber-ink font-medium">Replacement pending</span>
+                ) : isPending ? (
                   <span className="text-amber-ink font-medium">
                     {formattedClaimedDate ? `Pending · ${formattedClaimedDate}` : 'Pending'}
                   </span>
@@ -413,6 +672,53 @@ export function BingoSquare({
                 )}
               </p>
             )
+          ) : isReplacementRequired ? (
+            <div className="flex flex-col gap-1.5">
+              {hasText && onSubmitReplacement ? (
+                <button
+                  type="button"
+                  disabled={saving || hasSelfDuplicate}
+                  onClick={handleReplacementSubmitClick}
+                  className="w-full min-h-[42px] px-3 py-2 rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap bg-gold text-gold-ink hover:bg-gold-hover disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
+                >
+                  <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>{saving ? 'Submitting...' : 'Submit Replacement'}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={saving || !canEdit}
+                  onClick={startEditing}
+                  className="w-full min-h-[42px] px-3 py-2 rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap bg-amber-400/20 text-amber-ink border border-amber-400/65 hover:bg-amber-400/30 disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
+                >
+                  <Pencil className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>Write Replacement</span>
+                </button>
+              )}
+            </div>
+          ) : isReplacementPending ? (
+            <div className="flex flex-col gap-1.5">
+              {formattedClaimedDate && (
+                <p className="text-[11px] sm:text-xs text-amber-ink/90 font-medium font-tabular truncate">
+                  Submitted {formattedClaimedDate}
+                </p>
+              )}
+              {canDirectConfirm && onApproveReplacement ? (
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void onApproveReplacement(index)}
+                  className="w-full min-h-[42px] px-3 py-2 rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap bg-gold text-gold-ink hover:bg-gold-hover disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
+                >
+                  <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>Approve Replacement</span>
+                </button>
+              ) : (
+                <p className="text-[11px] sm:text-xs text-amber-ink/90 font-medium leading-snug">
+                  Waiting for Group Captain approval
+                </p>
+              )}
+            </div>
           ) : (
             <div className="flex flex-col gap-1.5">
               {isConfirmed && formattedDate && (

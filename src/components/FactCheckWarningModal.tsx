@@ -1,11 +1,12 @@
 import { useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertTriangle, Loader2, Lock, Pencil, X } from 'lucide-react';
-import { SQUARE_IDS, type FactCheckFlag } from '../types/bingo';
+import { LIMITS, SQUARE_IDS, type FactCheckFlag } from '../types/bingo';
 
 interface FactCheckWarningModalProps {
   open: boolean;
   roomName: string;
+  seasonYear?: number;
   flags: FactCheckFlag[];
   submitting: boolean;
   error: string | null;
@@ -16,6 +17,7 @@ interface FactCheckWarningModalProps {
 export function FactCheckWarningModal({
   open,
   roomName,
+  seasonYear = LIMITS.DEFAULT_SEASON_YEAR,
   flags,
   submitting,
   error,
@@ -84,7 +86,7 @@ export function FactCheckWarningModal({
         <div className="flex-1 overflow-y-auto px-5 sm:px-6 py-5 space-y-4">
           <p className="text-sm text-ink-muted leading-relaxed">
             Our quick check spotted {flags.length === 1 ? 'a prediction' : 'predictions'} that may
-            have already happened before 2027. You can edit{' '}
+            have already happened before {seasonYear}. You can edit{' '}
             {flags.length === 1 ? 'it' : 'them'} now, or submit anyway for your Group Captain to
             review.
           </p>

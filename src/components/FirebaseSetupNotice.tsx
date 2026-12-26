@@ -4,7 +4,7 @@ export function FirebaseSetupNotice() {
   return (
     <div className="min-h-screen bg-canvas text-ink flex items-center justify-center px-6 py-16">
       <div className="max-w-lg w-full bg-surface border border-line rounded-2xl p-6 sm:p-8">
-        <p className="text-xs font-medium text-gold-bright mb-2">2027 Bingo</p>
+        <p className="text-xs font-medium text-gold-bright mb-2">Bells Bingo</p>
         <h1 className="text-2xl sm:text-3xl font-bold text-ink headline-balance mb-3">
           Connect Firebase to start
         </h1>

@@ -4,6 +4,9 @@ import {
   SQUARE_IDS,
   type AppRoute,
   type BoardStatus,
+  type Dispute,
+  type DisputeKind,
+  type DisputeOutcome,
   type Guess,
   type Player,
   type RecentGroup,
@@ -205,9 +208,11 @@ export function buildMailtoUrl(params: {
   personalUrl: string;
   guesses: Guess[];
   squareCount?: number;
+  seasonYear?: number;
 }): string {
   const count = normalizeSquareCount(params.squareCount ?? params.guesses.length);
-  const subject = `My 2027 Bingo Card – ${params.groupName}`;
+  const year = normalizeSeasonYear(params.seasonYear);
+  const subject = `Bells Bingo: My ${year} Card – ${params.groupName}`;
   const predictionLines = getSquareIdsForCount(count).map((_, index) => {
     const guess = params.guesses[index];
     const text = guess?.text.trim() ? guess.text.trim() : '[blank]';
@@ -230,20 +235,21 @@ export function buildMailtoUrl(params: {
     'Personal return link (open anytime to view or update your card):',
     params.personalUrl,
     '',
-    'My 2027 predictions:',
+    `My ${year} predictions:`,
     ...predictionLines,
   ].join('\r\n');
 
   return `mailto:${encodeURIComponent(params.email.trim())}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
 }
 
-export function buildA3PdfFilename(groupName: string, roomCode: string): string {
+export function buildA3PdfFilename(groupName: string, roomCode: string, seasonYear?: number): string {
+  const year = normalizeSeasonYear(seasonYear);
   const safe = groupName
     .trim()
     .replace(/[^a-zA-Z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 48);
-  return `2027-Bingo-${safe || roomCode}-A3.pdf`;
+  return `Bells-Bingo-${year}-${safe || roomCode}-A3.pdf`;
 }
 
 export function buildA3ExportMailtoUrl(params: {
@@ -254,12 +260,14 @@ export function buildA3ExportMailtoUrl(params: {
   pageCount: number;
   filename: string;
   groupUrl: string;
+  seasonYear?: number;
 }): string {
-  const subject = `2027 Bingo A3 Printable Sheet – ${params.groupName}`;
+  const year = normalizeSeasonYear(params.seasonYear);
+  const subject = `Bells Bingo: ${year} A3 Printable Sheet – ${params.groupName}`;
   const playerLabel = params.playerCount === 1 ? '1 approved player' : `${params.playerCount} approved players`;
   const sheetLabel = params.pageCount === 1 ? '1 A3 landscape sheet' : `${params.pageCount} A3 landscape sheets`;
   const body = [
-    `Hi! Here is our finished 2027 Bingo printable board.`,
+    `Hi! Here is our finished Bells Bingo (${year}) printable board.`,
     '',
     `Group: ${params.groupName}`,
     `Room Code: ${params.roomCode}`,
@@ -282,11 +290,11 @@ export function buildRejectionMailtoUrl(params: {
   reason: string;
   returnUrl: string;
 }): string {
-  const subject = 'Try again buddy! Your 2027 Bingo board was rejected';
+  const subject = 'Bells Bingo: Try again buddy! Your board needs a tweak';
   const body = [
     `Hey ${params.name},`,
     '',
-    `Try again buddy! Your Group Captain sent your 2027 Bingo board for "${params.roomName}" (${params.roomCode}) back for a quick tweak.`,
+    `Try again buddy! Your Group Captain sent your Bells Bingo board for "${params.roomName}" (${params.roomCode}) back for a quick tweak.`,
     '',
     `Reason: ${params.reason}`,
     '',
@@ -360,7 +368,13 @@ export function getGuessStatus(
   guess: Pick<Guess, 'status' | 'crossedOff'> | undefined,
 ): SquareStatus {
   if (!guess) return 'open';
-  if (guess.status === 'pending' || guess.status === 'confirmed' || guess.status === 'open') {
+  if (
+    guess.status === 'pending' ||
+    guess.status === 'confirmed' ||
+    guess.status === 'open' ||
+    guess.status === 'replacement_required' ||
+    guess.status === 'replacement_pending'
+  ) {
     return guess.status;
   }
   return guess.crossedOff ? 'confirmed' : 'open';
@@ -411,6 +425,107 @@ export function getRoomWallRevealState(
     revealedEarly,
     wallRevealed: allBoardsApproved || revealedEarly,
   };
+}
+
+export function normalizeSeasonYear(value: unknown): number {
+  const num =
+    typeof value === 'number'
+      ? value
+      : typeof value === 'string' && value.trim().length > 0
+        ? Number(value.trim())
+        : Number.NaN;
+  if (
+    Number.isInteger(num) &&
+    num >= LIMITS.SEASON_YEAR_MIN &&
+    num <= LIMITS.SEASON_YEAR_MAX
+  ) {
+    return num;
+  }
+  return LIMITS.DEFAULT_SEASON_YEAR;
+}
+
+export function getDefaultFinishAtForYear(seasonYear?: number): string {
+  return `${normalizeSeasonYear(seasonYear)}-12-31T23:59`;
+}
+
+export function normalizeFinishAt(value: unknown, seasonYear?: number): string {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (LIMITS.FINISH_AT_PATTERN.test(trimmed)) {
+      return trimmed;
+    }
+  }
+  return getDefaultFinishAtForYear(seasonYear);
+}
+
+export function parseFinishAtDate(
+  finishAt: string | null | undefined,
+  seasonYear?: number,
+): Date | null {
+  const safe = normalizeFinishAt(finishAt, seasonYear);
+  const [datePart, timePart] = safe.split('T');
+  if (!datePart || !timePart) return null;
+  const [yearStr, monthStr, dayStr] = datePart.split('-');
+  const [hourStr, minStr] = timePart.split(':');
+  const date = new Date(
+    Number(yearStr),
+    Number(monthStr) - 1,
+    Number(dayStr),
+    Number(hourStr),
+    Number(minStr),
+    0,
+    0,
+  );
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+export function formatFinishAt(
+  finishAt: string | null | undefined,
+  seasonYear?: number,
+): string {
+  const year = normalizeSeasonYear(seasonYear);
+  const safe = normalizeFinishAt(finishAt, year);
+  const date = parseFinishAtDate(safe, year);
+  if (!date) return `31 Dec ${year}, 23:59`;
+  const dateText = new Intl.DateTimeFormat('en-GB', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  }).format(date);
+  const timeText = safe.slice(11, 16);
+  return `${dateText}, ${timeText}`;
+}
+
+export function hasFinishAtPassed(
+  finishAt: string | null | undefined,
+  seasonYear?: number,
+): boolean {
+  const date = parseFinishAtDate(finishAt, seasonYear);
+  if (!date) return false;
+  return Date.now() >= date.getTime();
+}
+
+export function resolveOriginalCaptainId(
+  room: Pick<Room, 'captainId'>,
+  players: Pick<Player, 'id' | 'isCoordinator' | 'role'>[],
+): string | null {
+  if (room.captainId && LIMITS.PLAYER_ID_PATTERN.test(room.captainId)) {
+    return room.captainId;
+  }
+  const coord = players.find((p) => p.isCoordinator || p.role === 'coordinator');
+  return coord?.id ?? null;
+}
+
+export function isActiveViceCaptain(
+  room: Pick<Room, 'viceCaptainId' | 'delegatedToVice'>,
+  playerId: string | null | undefined,
+): boolean {
+  return Boolean(
+    playerId &&
+      room.delegatedToVice === true &&
+      room.viceCaptainId &&
+      room.viceCaptainId === playerId,
+  );
 }
 
 export function getNowIsoTimestamp(): string {
@@ -464,6 +579,136 @@ export function collectPendingBingoClaims(players: Player[]): PendingBingoClaim[
     if (nameDiff !== 0) return nameDiff;
     return a.squareIndex - b.squareIndex;
   });
+}
+
+export interface PendingSquareReplacement {
+  player: Player;
+  squareIndex: number;
+  guess: Guess;
+  submittedAtMs: number;
+}
+
+export function collectPendingSquareReplacements(
+  players: Player[],
+): PendingSquareReplacement[] {
+  const items: PendingSquareReplacement[] = [];
+  for (const player of players) {
+    player.guesses.forEach((guess, squareIndex) => {
+      if (getGuessStatus(guess) !== 'replacement_pending') return;
+      if (!guess.text.trim()) return;
+      const parsedMs = guess.claimedAt ? Date.parse(guess.claimedAt) : Number.NaN;
+      items.push({
+        player,
+        squareIndex,
+        guess,
+        submittedAtMs: Number.isFinite(parsedMs) ? parsedMs : 0,
+      });
+    });
+  }
+  return items.sort((a, b) => {
+    if (a.submittedAtMs !== b.submittedAtMs) return a.submittedAtMs - b.submittedAtMs;
+    const nameDiff = a.player.name.localeCompare(b.player.name, undefined, { sensitivity: 'base' });
+    if (nameDiff !== 0) return nameDiff;
+    return a.squareIndex - b.squareIndex;
+  });
+}
+
+export function countReplacementRequired(guesses: Guess[]): number {
+  return guesses.reduce(
+    (sum, g) => sum + (getGuessStatus(g) === 'replacement_required' ? 1 : 0),
+    0,
+  );
+}
+
+export function countReplacementPending(guesses: Guess[]): number {
+  return guesses.reduce(
+    (sum, g) => sum + (getGuessStatus(g) === 'replacement_pending' ? 1 : 0),
+    0,
+  );
+}
+
+export interface SelfDuplicateConflict {
+  otherIndex: number;
+  otherSquareNumber: string;
+}
+
+export function normalizeForSelfDuplicate(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/['’]/g, '')
+    .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function arePredictionsSelfDuplicate(a: string, b: string): boolean {
+  const normA = normalizeForSelfDuplicate(a);
+  const normB = normalizeForSelfDuplicate(b);
+  if (!normA || !normB) return false;
+  if (normA === normB) return true;
+
+  const shorter = normA.length <= normB.length ? normA : normB;
+  const longer = normA.length <= normB.length ? normB : normA;
+  if (shorter.length >= 4 && longer.includes(shorter)) {
+    return true;
+  }
+
+  const wordsA = new Set(normA.split(' ').filter(Boolean));
+  const wordsB = new Set(normB.split(' ').filter(Boolean));
+  if (wordsA.size === 0 || wordsB.size === 0) return false;
+
+  let intersection = 0;
+  for (const w of wordsA) {
+    if (wordsB.has(w)) intersection += 1;
+  }
+  const union = wordsA.size + wordsB.size - intersection;
+  return union > 0 && intersection / union >= 0.65;
+}
+
+export function findSelfDuplicateMap(texts: string[]): Record<number, SelfDuplicateConflict> {
+  const conflicts: Record<number, SelfDuplicateConflict> = {};
+  for (let i = 0; i < texts.length; i += 1) {
+    const textI = texts[i] ?? '';
+    if (!normalizeForSelfDuplicate(textI)) continue;
+    for (let j = i + 1; j < texts.length; j += 1) {
+      const textJ = texts[j] ?? '';
+      if (!normalizeForSelfDuplicate(textJ)) continue;
+      if (arePredictionsSelfDuplicate(textI, textJ)) {
+        if (!(i in conflicts)) {
+          conflicts[i] = {
+            otherIndex: j,
+            otherSquareNumber: String(j + 1).padStart(2, '0'),
+          };
+        }
+        if (!(j in conflicts)) {
+          conflicts[j] = {
+            otherIndex: i,
+            otherSquareNumber: String(i + 1).padStart(2, '0'),
+          };
+        }
+      }
+    }
+  }
+  return conflicts;
+}
+
+export function findSelfDuplicateAgainstIndex(
+  index: number,
+  candidateText: string,
+  allTexts: string[],
+): SelfDuplicateConflict | null {
+  if (!normalizeForSelfDuplicate(candidateText)) return null;
+  for (let otherIndex = 0; otherIndex < allTexts.length; otherIndex += 1) {
+    if (otherIndex === index) continue;
+    const otherText = allTexts[otherIndex] ?? '';
+    if (arePredictionsSelfDuplicate(candidateText, otherText)) {
+      return {
+        otherIndex,
+        otherSquareNumber: String(otherIndex + 1).padStart(2, '0'),
+      };
+    }
+  }
+  return null;
 }
 
 export interface NoteSegment {
@@ -1229,5 +1474,99 @@ export function clearLocalDraft(roomCode: string, playerId: string): void {
   }
 }
 
+export function getDisputeKindLabel(kind: DisputeKind): string {
+  switch (kind) {
+    case 'bingo_claim':
+      return 'Bingo Claim';
+    case 'granted_bingo_challenge':
+      return 'Granted Bingo Challenge';
+    case 'card_challenge':
+    default:
+      return 'Card Challenge';
+  }
+}
 
+export function getDisputeVoteLabels(kind: DisputeKind): {
+  keep: string;
+  remove: string;
+} {
+  if (kind === 'bingo_claim') {
+    return { keep: 'Grant', remove: 'Reject' };
+  }
+  if (kind === 'granted_bingo_challenge') {
+    return { keep: 'Uphold', remove: 'Overturn' };
+  }
+  return { keep: 'Keep', remove: 'Remove' };
+}
 
+export function getDisputeOutcomeLabel(outcome: DisputeOutcome | null): string {
+  switch (outcome) {
+    case 'granted':
+      return 'Bingo Granted';
+    case 'rejected':
+      return 'Claim Rejected';
+    case 'kept':
+      return 'Kept As Is';
+    case 'claim_removed':
+      return 'Bingo Claim Removed';
+    case 'removed':
+      return 'Square Removed (Replacement Required)';
+    default:
+      return 'Resolved';
+  }
+}
+
+export function tallyDisputeVotes(
+  votes: Record<string, 'keep' | 'remove'> | undefined,
+): { keepCount: number; removeCount: number; totalVotes: number } {
+  let keepCount = 0;
+  let removeCount = 0;
+  if (votes && typeof votes === 'object') {
+    for (const val of Object.values(votes)) {
+      if (val === 'keep') keepCount += 1;
+      else if (val === 'remove') removeCount += 1;
+    }
+  }
+  return { keepCount, removeCount, totalVotes: keepCount + removeCount };
+}
+
+function seenDisputesStorageKey(roomCode: string): string {
+  return `bingo_seen_dispute_${roomCode.trim().toUpperCase()}`;
+}
+
+export function readSeenDisputeIds(roomCode: string): Set<string> {
+  if (!roomCode || typeof window === 'undefined') return new Set();
+  try {
+    const raw = window.localStorage.getItem(seenDisputesStorageKey(roomCode));
+    if (!raw) return new Set();
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((item): item is string => typeof item === 'string'));
+  } catch {
+    return new Set();
+  }
+}
+
+export function writeSeenDisputeIds(roomCode: string, disputeIds: string[]): void {
+  if (!roomCode || typeof window === 'undefined') return;
+  try {
+    const unique = Array.from(new Set(disputeIds.filter(Boolean))).slice(-150);
+    window.localStorage.setItem(seenDisputesStorageKey(roomCode), JSON.stringify(unique));
+  } catch {
+    // Ignore storage failures in restricted contexts.
+  }
+}
+
+export function hasUnseenOpenDispute(
+  roomCode: string,
+  disputes: Dispute[],
+  currentPlayerId: string | null | undefined,
+): boolean {
+  const seen = readSeenDisputeIds(roomCode);
+  return disputes.some((d) => {
+    if (d.status !== 'open') return false;
+    const hasVoted = Boolean(currentPlayerId && d.votes[currentPlayerId]);
+    if (hasVoted) return false;
+    return !seen.has(d.id);
+  });
+}

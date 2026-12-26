@@ -22,6 +22,13 @@ import {
   type BanterMessage,
   type BanterMessageType,
   type BoardStatus,
+  type Dispute,
+  type DisputeKind,
+  type DisputeMessage,
+  type DisputeOutcome,
+  type DisputeSource,
+  type DisputeStatus,
+  type DisputeVoteChoice,
   type FactCheckFlag,
   type Guess,
   type Player,
@@ -40,9 +47,21 @@ import {
   getSquareIdsForCount,
   getTodayIsoDate,
   isSafePhotoUrl,
+  getDefaultFinishAtForYear,
+  normalizeFinishAt,
+  normalizeSeasonYear,
   normalizeSquareCount,
+  tallyDisputeVotes,
   WALL_REVEAL_BANTER_TEXT,
 } from './utils';
+import {
+  buildCaptainOutboxDocId,
+  computePendingCaptainCounts,
+  formatPendingActionsSummary,
+  getTodayUtcIsoDate,
+  isBasicValidEmail,
+  resolveActiveLeaderForEmail,
+} from './emailHelpers';
 
 function requireDb() {
   if (!db) {
@@ -106,6 +125,19 @@ function sanitizeGuesses(guesses: Guess[], targetCount?: number): Guess[] {
     const safeProofNote = sanitizeOptionalNote(item?.proofNote, LIMITS.PROOF_NOTE_MAX);
 
     if (text.length === 0) {
+      if (derivedStatus === 'replacement_required') {
+        return {
+          id: expectedId,
+          text: '',
+          crossedOff: false,
+          crossedDate: null,
+          status: 'replacement_required',
+          claimedAt: null,
+          confirmedAt: null,
+          proofNote: null,
+          captainNote: safeCaptainNote,
+        };
+      }
       return {
         id: expectedId,
         text: '',
@@ -139,7 +171,7 @@ function sanitizeGuesses(guesses: Guess[], targetCount?: number): Guess[] {
       }
     }
 
-    if (derivedStatus === 'pending') {
+    if (derivedStatus === 'pending' || derivedStatus === 'replacement_pending') {
       const claimedAt =
         sanitizeOptionalIsoTimestamp(item?.claimedAt) ?? getNowIsoTimestamp();
       return {
@@ -147,7 +179,7 @@ function sanitizeGuesses(guesses: Guess[], targetCount?: number): Guess[] {
         text,
         crossedOff: false,
         crossedDate: null,
-        status: 'pending',
+        status: derivedStatus,
         claimedAt,
         confirmedAt: null,
         proofNote: safeProofNote,
@@ -169,18 +201,32 @@ function sanitizeGuesses(guesses: Guess[], targetCount?: number): Guess[] {
   });
 }
 
+function sanitizeOptionalPlayerId(id: unknown): string | null {
+  if (typeof id !== 'string') return null;
+  const trimmed = id.trim();
+  return LIMITS.PLAYER_ID_PATTERN.test(trimmed) ? trimmed : null;
+}
+
 function mapRoom(code: string, data: DocumentData): Room {
-  return {
-    code,
-    name: typeof data.name === 'string' ? data.name : '',
-    createdAt: data.createdAt ?? null,
-    adminPin: typeof data.adminPin === 'string' ? data.adminPin : '',
-    locked: Boolean(data.locked),
-    creatorUserId: sanitizeOptionalUserId(data.creatorUserId),
-    squareCount: normalizeSquareCount(data.squareCount),
-    revealBoardsEarly: Boolean(data.revealBoardsEarly),
-    wallRevealPosted: Boolean(data.wallRevealPosted),
-  };
+    const seasonYear = normalizeSeasonYear(data.seasonYear);
+    return {
+      code,
+      name: typeof data.name === 'string' ? data.name : '',
+      createdAt: data.createdAt ?? null,
+      adminPin: typeof data.adminPin === 'string' ? data.adminPin : '',
+      locked: Boolean(data.locked),
+      creatorUserId: sanitizeOptionalUserId(data.creatorUserId),
+      squareCount: normalizeSquareCount(data.squareCount),
+      revealBoardsEarly: Boolean(data.revealBoardsEarly),
+      wallRevealPosted: Boolean(data.wallRevealPosted),
+      captainId: sanitizeOptionalPlayerId(data.captainId),
+      viceCaptainId: sanitizeOptionalPlayerId(data.viceCaptainId),
+      delegatedToVice: Boolean(data.delegatedToVice),
+      finishAt: normalizeFinishAt(data.finishAt, seasonYear),
+      gameFinalised: Boolean(data.gameFinalised),
+      gameFinalisedAt: data.gameFinalisedAt ?? null,
+      seasonYear,
+    };
 }
 
 function mapPlayer(id: string, data: DocumentData): Player {
@@ -258,6 +304,7 @@ export interface CreateRoomInput {
   creatorPhotoUrl?: string | null;
   creatorUserId?: string | null;
   squareCount?: number;
+  seasonYear?: number;
 }
 
 export async function createRoom(
@@ -274,6 +321,8 @@ export async function createRoom(
   const cleanPhotoUrl = isSafePhotoUrl(input.creatorPhotoUrl) ? input.creatorPhotoUrl : null;
   const cleanCreatorUserId = sanitizeOptionalUserId(input.creatorUserId);
   const cleanSquareCount = normalizeSquareCount(input.squareCount);
+  const cleanSeasonYear = normalizeSeasonYear(input.seasonYear);
+  const defaultFinishAt = getDefaultFinishAtForYear(cleanSeasonYear);
 
   if (!cleanGroupName) {
     throw new Error('Please enter a group name.');
@@ -283,6 +332,9 @@ export async function createRoom(
   }
   if (!cleanCreatorName) {
     throw new Error('Please enter your name.');
+  }
+  if (!isBasicValidEmail(cleanCreatorEmail)) {
+    throw new Error('Enter a valid email address for the Group Captain.');
   }
 
   for (let attempt = 0; attempt < 6; attempt += 1) {
@@ -305,6 +357,13 @@ export async function createRoom(
         locked: false,
         creatorUserId: cleanCreatorUserId,
         squareCount: cleanSquareCount,
+        captainId: playerId,
+        viceCaptainId: null,
+        delegatedToVice: false,
+        finishAt: defaultFinishAt,
+        gameFinalised: false,
+        gameFinalisedAt: null,
+        seasonYear: cleanSeasonYear,
       });
       batch.set(playerRef, {
         name: cleanCreatorName,
@@ -332,6 +391,13 @@ export async function createRoom(
           locked: false,
           creatorUserId: cleanCreatorUserId,
           squareCount: cleanSquareCount,
+          captainId: playerId,
+          viceCaptainId: null,
+          delegatedToVice: false,
+          finishAt: defaultFinishAt,
+          gameFinalised: false,
+          gameFinalisedAt: null,
+          seasonYear: cleanSeasonYear,
         },
         player: {
           id: playerId,
@@ -451,7 +517,7 @@ export async function postWallRevealMessageOnce(roomCode: string): Promise<boole
       tx.update(roomRef, { wallRevealPosted: true });
       tx.set(msgRef, {
         type: 'system',
-        authorName: '2027 Bingo',
+        authorName: 'Bells Bingo',
         authorAvatar: null,
         playerId: null,
         text: WALL_REVEAL_BANTER_TEXT,
@@ -463,6 +529,121 @@ export async function postWallRevealMessageOnce(roomCode: string): Promise<boole
   } catch (err) {
     console.error('Failed to post Group Wall reveal announcement:', err);
     return false;
+  }
+}
+
+export async function delegateToViceCaptain(
+  roomCode: string,
+  captainId: string | null,
+  viceCaptainId: string,
+  viceCaptainName?: string,
+): Promise<void> {
+  const database = requireDb();
+  const cleanViceId = sanitizeOptionalPlayerId(viceCaptainId);
+  if (!cleanViceId) {
+    throw new Error('Select a valid player to delegate Vice Captain control.');
+  }
+  const cleanCaptainId = sanitizeOptionalPlayerId(captainId);
+  const path = `rooms/${roomCode}`;
+  try {
+    const payload: Record<string, unknown> = {
+      viceCaptainId: cleanViceId,
+      delegatedToVice: true,
+    };
+    if (cleanCaptainId) {
+      payload.captainId = cleanCaptainId;
+    }
+    await updateDoc(doc(database, 'rooms', roomCode), payload);
+    const cleanName = viceCaptainName?.trim();
+    if (cleanName) {
+      void postSystemBanterMessage(
+        roomCode,
+        `🛡️ ${cleanName} was appointed Vice Captain with admin control.`,
+        cleanViceId,
+      );
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function reclaimCaptainControl(
+  roomCode: string,
+  captainId?: string | null,
+  captainName?: string,
+): Promise<void> {
+  const database = requireDb();
+  const cleanCaptainId = sanitizeOptionalPlayerId(captainId);
+  const path = `rooms/${roomCode}`;
+  try {
+    const payload: Record<string, unknown> = {
+      viceCaptainId: null,
+      delegatedToVice: false,
+    };
+    if (cleanCaptainId) {
+      payload.captainId = cleanCaptainId;
+    }
+    await updateDoc(doc(database, 'rooms', roomCode), payload);
+    const cleanName = captainName?.trim();
+    void postSystemBanterMessage(
+      roomCode,
+      cleanName
+        ? `🛡️ ${cleanName} reclaimed Group Captain control.`
+        : '🛡️ The Group Captain reclaimed admin control.',
+      cleanCaptainId,
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateRoomFinishAt(
+  roomCode: string,
+  finishAt: string,
+): Promise<string> {
+  const database = requireDb();
+  const cleanFinishAt = finishAt.trim();
+  if (!LIMITS.FINISH_AT_PATTERN.test(cleanFinishAt)) {
+    throw new Error('Choose a valid finish date and time.');
+  }
+  const path = `rooms/${roomCode}`;
+  try {
+    await updateDoc(doc(database, 'rooms', roomCode), {
+      finishAt: cleanFinishAt,
+    });
+    return cleanFinishAt;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function finaliseRoomGame(
+  roomCode: string,
+  announcementText?: string,
+): Promise<void> {
+  const database = requireDb();
+  const path = `rooms/${roomCode}`;
+  const roomRef = doc(database, 'rooms', roomCode);
+  try {
+    await runTransaction(database, async (tx) => {
+      const snap = await tx.get(roomRef);
+      if (!snap.exists()) {
+        throw new Error('Group not found.');
+      }
+      if (snap.data().gameFinalised === true) {
+        return;
+      }
+      tx.update(roomRef, {
+        gameFinalised: true,
+        gameFinalisedAt: serverTimestamp(),
+      });
+    });
+    const text =
+      announcementText?.trim() ||
+      '🏆 All bingos are in! Final standings are now official.';
+    void postSystemBanterMessage(roomCode, text, null);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
@@ -588,6 +769,8 @@ export async function joinRoom(
       rejectedAt: null,
     });
 
+    void refreshCaptainPendingAlertByCode(roomCode);
+
     return {
       alreadyExisted: false,
       player: {
@@ -710,6 +893,7 @@ export async function submitSquareClaim(
       : g,
   );
   await updatePlayerGuesses(roomCode, player.id, nextGuesses);
+  void refreshCaptainPendingAlertByCode(roomCode);
   return nextGuesses;
 }
 
@@ -777,6 +961,7 @@ export async function returnSquareToOpen(
   player: Player,
   squareIndex: number,
   reasonNote?: string,
+  options?: { skipBanter?: boolean },
 ): Promise<Guess[]> {
   const cleanNote = sanitizeOptionalNote(reasonNote, LIMITS.CAPTAIN_NOTE_MAX);
   const nextGuesses = player.guesses.map((g, i) =>
@@ -794,7 +979,276 @@ export async function returnSquareToOpen(
       : g,
   );
   await updatePlayerGuesses(roomCode, player.id, nextGuesses);
+  if (!options?.skipBanter) {
+    const sqNum = String(squareIndex + 1).padStart(2, '0');
+    void postSystemBanterMessage(
+      roomCode,
+      `↩️ ${player.name}'s bingo claim on square ${sqNum} was sent back${
+        cleanNote ? ` — ${cleanNote}` : ''
+      }.`,
+      player.id,
+    );
+  }
   return nextGuesses;
+}
+
+export async function bulkConfirmBingoClaims(
+  roomCode: string,
+  claims: Array<{ player: Player; squareIndex: number }>,
+): Promise<number> {
+  if (claims.length === 0) return 0;
+  const database = requireDb();
+  const path = `rooms/${roomCode}/players`;
+  const nowIso = getNowIsoTimestamp();
+  const todayIso = getTodayIsoDate();
+
+  const grouped = new Map<string, { player: Player; indices: Set<number> }>();
+  for (const claim of claims) {
+    const target = claim.player.guesses[claim.squareIndex];
+    if (!target || !target.text.trim()) continue;
+    const existing = grouped.get(claim.player.id);
+    if (existing) {
+      existing.indices.add(claim.squareIndex);
+    } else {
+      grouped.set(claim.player.id, {
+        player: claim.player,
+        indices: new Set([claim.squareIndex]),
+      });
+    }
+  }
+
+  let totalUpdated = 0;
+  const batch = writeBatch(database);
+  for (const { player, indices } of grouped.values()) {
+    const nextGuesses = player.guesses.map((g, i) => {
+      if (!indices.has(i) || !g.text.trim()) return g;
+      totalUpdated += 1;
+      return {
+        ...g,
+        status: 'confirmed' as const,
+        crossedOff: true,
+        crossedDate: todayIso,
+        claimedAt: g.claimedAt ?? nowIso,
+        confirmedAt: nowIso,
+        proofNote: g.proofNote ?? null,
+        captainNote: null,
+      };
+    });
+    batch.update(doc(database, 'rooms', roomCode, 'players', player.id), {
+      guesses: sanitizeGuesses(nextGuesses),
+    });
+  }
+
+  if (totalUpdated === 0) return 0;
+
+  try {
+    await batch.commit();
+    void postSystemBanterMessage(
+      roomCode,
+      `🎉 Group Captain approved ${totalUpdated} pending bingo ${
+        totalUpdated === 1 ? 'claim' : 'claims'
+      }!`,
+      null,
+    );
+    return totalUpdated;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function forceSquareReplacement(
+  roomCode: string,
+  player: Player,
+  squareIndex: number,
+  note?: string,
+): Promise<Guess[]> {
+  const cleanNote =
+    sanitizeOptionalNote(note, LIMITS.CAPTAIN_NOTE_MAX) ??
+    'Removed by Group Captain / Disputes Tribunal — please submit a replacement prediction.';
+  const nextGuesses = player.guesses.map((g, i) =>
+    i === squareIndex
+      ? {
+          ...g,
+          text: '',
+          crossedOff: false,
+          crossedDate: null,
+          status: 'replacement_required' as const,
+          claimedAt: null,
+          confirmedAt: null,
+          proofNote: null,
+          captainNote: cleanNote,
+        }
+      : g,
+  );
+  // Deliberately leaves boardLocked and boardStatus untouched so all other squares stay locked.
+  await updatePlayerGuesses(roomCode, player.id, nextGuesses);
+  void postSystemBanterMessage(
+    roomCode,
+    `⚠️ ${player.name} needs to replace square ${String(squareIndex + 1).padStart(2, '0')}.`,
+    player.id,
+  );
+  return nextGuesses;
+}
+
+export async function submitSquareReplacement(
+  roomCode: string,
+  player: Player,
+  squareIndex: number,
+  nextText: string,
+): Promise<Guess[]> {
+  const cleaned = nextText.trim().slice(0, LIMITS.GUESS_TEXT_MAX);
+  if (!cleaned) {
+    throw new Error('Write a replacement prediction before submitting.');
+  }
+  const nextGuesses = player.guesses.map((g, i) =>
+    i === squareIndex
+      ? {
+          ...g,
+          text: cleaned,
+          crossedOff: false,
+          crossedDate: null,
+          status: 'replacement_pending' as const,
+          claimedAt: getNowIsoTimestamp(),
+          confirmedAt: null,
+          proofNote: null,
+          captainNote: null,
+        }
+      : g,
+  );
+  await updatePlayerGuesses(roomCode, player.id, nextGuesses);
+  void refreshCaptainPendingAlertByCode(roomCode);
+  return nextGuesses;
+}
+
+export async function approveSquareReplacement(
+  roomCode: string,
+  player: Player,
+  squareIndex: number,
+): Promise<Guess[]> {
+  const target = player.guesses[squareIndex];
+  if (!target || !target.text.trim()) {
+    throw new Error('Cannot approve an empty replacement square.');
+  }
+  const nextGuesses = player.guesses.map((g, i) =>
+    i === squareIndex
+      ? {
+          ...g,
+          status: 'open' as const,
+          crossedOff: false,
+          crossedDate: null,
+          claimedAt: null,
+          confirmedAt: null,
+          proofNote: null,
+          captainNote: null,
+        }
+      : g,
+  );
+  await updatePlayerGuesses(roomCode, player.id, nextGuesses);
+  void postSystemBanterMessage(
+    roomCode,
+    `🔄 ${player.name} locked in a replacement prediction.`,
+    player.id,
+  );
+  return nextGuesses;
+}
+
+export async function rejectSquareReplacement(
+  roomCode: string,
+  player: Player,
+  squareIndex: number,
+  reasonNote?: string,
+  options?: { skipBanter?: boolean },
+): Promise<Guess[]> {
+  const cleanNote =
+    sanitizeOptionalNote(reasonNote, LIMITS.CAPTAIN_NOTE_MAX) ??
+    'Please try a different prediction.';
+  const nextGuesses = player.guesses.map((g, i) =>
+    i === squareIndex
+      ? {
+          ...g,
+          text: '',
+          crossedOff: false,
+          crossedDate: null,
+          status: 'replacement_required' as const,
+          claimedAt: null,
+          confirmedAt: null,
+          proofNote: null,
+          captainNote: cleanNote,
+        }
+      : g,
+  );
+  await updatePlayerGuesses(roomCode, player.id, nextGuesses);
+  if (!options?.skipBanter) {
+    const sqNum = String(squareIndex + 1).padStart(2, '0');
+    void postSystemBanterMessage(
+      roomCode,
+      `↩️ ${player.name}'s replacement on square ${sqNum} was sent back — ${cleanNote}`,
+      player.id,
+    );
+  }
+  return nextGuesses;
+}
+
+export async function bulkApprovePendingReplacements(
+  roomCode: string,
+  items: Array<{ player: Player; squareIndex: number }>,
+): Promise<number> {
+  if (items.length === 0) return 0;
+  const database = requireDb();
+  const path = `rooms/${roomCode}/players`;
+
+  const grouped = new Map<string, { player: Player; indices: Set<number> }>();
+  for (const item of items) {
+    const target = item.player.guesses[item.squareIndex];
+    if (!target || !target.text.trim()) continue;
+    const existing = grouped.get(item.player.id);
+    if (existing) {
+      existing.indices.add(item.squareIndex);
+    } else {
+      grouped.set(item.player.id, {
+        player: item.player,
+        indices: new Set([item.squareIndex]),
+      });
+    }
+  }
+
+  let totalUpdated = 0;
+  const batch = writeBatch(database);
+  for (const { player, indices } of grouped.values()) {
+    const nextGuesses = player.guesses.map((g, i) => {
+      if (!indices.has(i) || !g.text.trim()) return g;
+      totalUpdated += 1;
+      return {
+        ...g,
+        status: 'open' as const,
+        crossedOff: false,
+        crossedDate: null,
+        claimedAt: null,
+        confirmedAt: null,
+        proofNote: null,
+        captainNote: null,
+      };
+    });
+    batch.update(doc(database, 'rooms', roomCode, 'players', player.id), {
+      guesses: sanitizeGuesses(nextGuesses),
+    });
+  }
+
+  if (totalUpdated === 0) return 0;
+
+  try {
+    await batch.commit();
+    void postSystemBanterMessage(
+      roomCode,
+      `🔄 Group Captain approved ${totalUpdated} pending replacement ${
+        totalUpdated === 1 ? 'prediction' : 'predictions'
+      }!`,
+      null,
+    );
+    return totalUpdated;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
 }
 
 export async function submitPlayerBoard(
@@ -826,10 +1280,11 @@ export async function submitPlayerBoard(
     if (cleanName) {
       void postSystemBanterMessage(
         roomCode,
-        `🔒 ${cleanName} locked in their 2027 board`,
+        `🔒 ${cleanName} locked in their board`,
         playerId,
       );
     }
+    void refreshCaptainPendingAlertByCode(roomCode);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -986,11 +1441,62 @@ export async function setPlayerStatus(
   roomCode: string,
   playerId: string,
   status: PlayerStatus,
+  options?: { playerName?: string; reasonNote?: string; skipBanter?: boolean },
 ): Promise<void> {
   const database = requireDb();
   const path = `rooms/${roomCode}/players/${playerId}`;
   try {
     await updateDoc(doc(database, 'rooms', roomCode, 'players', playerId), { status });
+    if (!options?.skipBanter && options?.playerName?.trim()) {
+      const cleanName = options.playerName.trim();
+      const cleanNote = sanitizeOptionalNote(options.reasonNote, LIMITS.CAPTAIN_NOTE_MAX);
+      if (status === 'approved') {
+        void postSystemBanterMessage(
+          roomCode,
+          `✅ ${cleanName} was approved by the Group Captain.`,
+          playerId,
+        );
+      } else if (status === 'rejected') {
+        void postSystemBanterMessage(
+          roomCode,
+          `↩️ ${cleanName}'s request was sent back${cleanNote ? ` — ${cleanNote}` : ''}.`,
+          playerId,
+        );
+      }
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function bulkApprovePendingPlayers(
+  roomCode: string,
+  players: Player[],
+): Promise<number> {
+  if (players.length === 0) return 0;
+  const database = requireDb();
+  const path = `rooms/${roomCode}/players`;
+  const uniqueIds = new Set<string>();
+  const batch = writeBatch(database);
+  for (const player of players) {
+    if (uniqueIds.has(player.id)) continue;
+    uniqueIds.add(player.id);
+    batch.update(doc(database, 'rooms', roomCode, 'players', player.id), {
+      status: 'approved',
+    });
+  }
+  const count = uniqueIds.size;
+  if (count === 0) return 0;
+  try {
+    await batch.commit();
+    void postSystemBanterMessage(
+      roomCode,
+      `✅ Group Captain approved ${count} pending ${
+        count === 1 ? 'board request' : 'board requests'
+      }!`,
+      null,
+    );
+    return count;
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -1044,7 +1550,7 @@ function mapBanterMessage(id: string, data: DocumentData): BanterMessage {
       typeof data.authorName === 'string' && data.authorName.trim()
         ? data.authorName.trim().slice(0, LIMITS.PLAYER_NAME_MAX)
         : type === 'system'
-          ? '2027 Bingo'
+          ? 'Bells Bingo'
           : 'Player',
     authorAvatar: isSafePhotoUrl(data.authorAvatar) ? data.authorAvatar : null,
     playerId,
@@ -1108,7 +1614,7 @@ export async function postBanterMessage(
   }
   const cleanAuthor =
     input.authorName.trim().slice(0, LIMITS.PLAYER_NAME_MAX) ||
-    (input.type === 'system' ? '2027 Bingo' : 'Player');
+    (input.type === 'system' ? 'Bells Bingo' : 'Player');
   const cleanAvatar = isSafePhotoUrl(input.authorAvatar) ? input.authorAvatar : null;
   const rawPlayerId = typeof input.playerId === 'string' ? input.playerId.trim() : null;
   const cleanPlayerId =
@@ -1145,7 +1651,7 @@ export async function postSystemBanterMessage(
   try {
     await postBanterMessage(roomCode, {
       type: 'system',
-      authorName: '2027 Bingo',
+      authorName: 'Bells Bingo',
       authorAvatar: null,
       playerId,
       text: cleanText,
@@ -1169,3 +1675,751 @@ export async function deleteBanterMessage(
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
+
+function mapDispute(id: string, data: DocumentData): Dispute {
+  const source: DisputeSource =
+    data.source === 'captain_referral' ? 'captain_referral' : 'player_dispute';
+  const kind: DisputeKind =
+    data.kind === 'bingo_claim' || data.kind === 'granted_bingo_challenge'
+      ? data.kind
+      : 'card_challenge';
+  const status: DisputeStatus =
+    data.status === 'awaiting_captain' || data.status === 'resolved'
+      ? data.status
+      : 'open';
+  const outcome: DisputeOutcome | null =
+    data.outcome === 'granted' ||
+    data.outcome === 'rejected' ||
+    data.outcome === 'kept' ||
+    data.outcome === 'removed' ||
+    data.outcome === 'claim_removed'
+      ? data.outcome
+      : null;
+
+  const votes: Record<string, DisputeVoteChoice> = {};
+  if (data.votes && typeof data.votes === 'object' && !Array.isArray(data.votes)) {
+    for (const [key, val] of Object.entries(data.votes as Record<string, unknown>)) {
+      if (LIMITS.PLAYER_ID_PATTERN.test(key) && (val === 'keep' || val === 'remove')) {
+        votes[key] = val;
+      }
+    }
+  }
+
+  const rawSqIndex = typeof data.squareIndex === 'number' ? Math.round(data.squareIndex) : 0;
+  const squareIndex = Math.min(LIMITS.SQUARE_COUNT_MAX - 1, Math.max(0, rawSqIndex));
+  const squareId =
+    typeof data.squareId === 'string' && VALID_SQUARE_ID_SET.has(data.squareId)
+      ? data.squareId
+      : `sq-${squareIndex + 1}`;
+
+  return {
+    id,
+    source,
+    kind,
+    status,
+    outcome,
+    raisedByPlayerId: sanitizeOptionalPlayerId(data.raisedByPlayerId),
+    raisedByName:
+      typeof data.raisedByName === 'string' && data.raisedByName.trim()
+        ? data.raisedByName.trim().slice(0, LIMITS.PLAYER_NAME_MAX)
+        : source === 'captain_referral'
+          ? 'Group Captain'
+          : 'Player',
+    raisedByAvatar: isSafePhotoUrl(data.raisedByAvatar) ? data.raisedByAvatar : null,
+    targetPlayerId: sanitizeOptionalPlayerId(data.targetPlayerId) ?? '',
+    targetPlayerName:
+      typeof data.targetPlayerName === 'string' && data.targetPlayerName.trim()
+        ? data.targetPlayerName.trim().slice(0, LIMITS.PLAYER_NAME_MAX)
+        : 'Player',
+    squareIndex,
+    squareId,
+    predictionText:
+      typeof data.predictionText === 'string'
+        ? data.predictionText.trim().slice(0, LIMITS.GUESS_TEXT_MAX)
+        : '',
+    reason:
+      typeof data.reason === 'string'
+        ? data.reason.trim().slice(0, LIMITS.DISPUTE_REASON_MAX)
+        : '',
+    votes,
+    resolutionNote:
+      typeof data.resolutionNote === 'string' && data.resolutionNote.trim()
+        ? data.resolutionNote.trim().slice(0, LIMITS.DISPUTE_RESOLUTION_NOTE_MAX)
+        : null,
+    resolvedByName:
+      typeof data.resolvedByName === 'string' && data.resolvedByName.trim()
+        ? data.resolvedByName.trim().slice(0, LIMITS.PLAYER_NAME_MAX)
+        : null,
+    createdAt: data.createdAt ?? null,
+    resolvedAt: data.resolvedAt ?? null,
+  };
+}
+
+function mapDisputeMessage(id: string, data: DocumentData): DisputeMessage {
+  return {
+    id,
+    authorName:
+      typeof data.authorName === 'string' && data.authorName.trim()
+        ? data.authorName.trim().slice(0, LIMITS.PLAYER_NAME_MAX)
+        : 'Player',
+    authorAvatar: isSafePhotoUrl(data.authorAvatar) ? data.authorAvatar : null,
+    playerId: sanitizeOptionalPlayerId(data.playerId),
+    text: typeof data.text === 'string' ? data.text.trim().slice(0, LIMITS.MESSAGE_TEXT_MAX) : '',
+    createdAt: data.createdAt ?? null,
+  };
+}
+
+export function subscribeDisputes(
+  roomCode: string,
+  onData: (disputes: Dispute[]) => void,
+  onError: (error: unknown) => void,
+): Unsubscribe {
+  const database = requireDb();
+  const path = `rooms/${roomCode}/disputes`;
+  const q = query(
+    collection(database, 'rooms', roomCode, 'disputes'),
+    where('status', 'in', ['open', 'awaiting_captain', 'resolved']),
+    limit(LIMITS.MAX_DISPUTES_QUERY),
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items = snapshot.docs.map((d) => mapDispute(d.id, d.data()));
+      items.sort((a, b) => {
+        const aMs = a.createdAt ? a.createdAt.toMillis() : Number.MAX_SAFE_INTEGER;
+        const bMs = b.createdAt ? b.createdAt.toMillis() : Number.MAX_SAFE_INTEGER;
+        if (bMs !== aMs) return bMs - aMs;
+        return a.id.localeCompare(b.id);
+      });
+      onData(items);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError(wrapped);
+      }
+    },
+  );
+}
+
+export interface CreateDisputeInput {
+  source: DisputeSource;
+  kind: DisputeKind;
+  raisedByPlayerId: string | null;
+  raisedByName: string;
+  raisedByAvatar?: string | null;
+  targetPlayerId: string;
+  targetPlayerName: string;
+  squareIndex: number;
+  squareId: string;
+  predictionText: string;
+  reason: string;
+}
+
+export async function createDispute(
+  roomCode: string,
+  input: CreateDisputeInput,
+): Promise<string> {
+  const database = requireDb();
+  const cleanReason = input.reason.trim().slice(0, LIMITS.DISPUTE_REASON_MAX);
+  const cleanPrediction = input.predictionText.trim().slice(0, LIMITS.GUESS_TEXT_MAX);
+  const cleanTargetId = sanitizeOptionalPlayerId(input.targetPlayerId);
+  if (!cleanTargetId) {
+    throw new Error('Could not identify the target player for this dispute.');
+  }
+  if (!cleanPrediction) {
+    throw new Error('Cannot dispute an empty square.');
+  }
+  if (!cleanReason) {
+    throw new Error('Add a short reason for this dispute.');
+  }
+  const cleanSquareIndex = Math.min(LIMITS.SQUARE_COUNT_MAX - 1, Math.max(0, Math.round(input.squareIndex)));
+  const cleanSquareId = VALID_SQUARE_ID_SET.has(input.squareId)
+    ? input.squareId
+    : `sq-${cleanSquareIndex + 1}`;
+  const cleanRaisedById = sanitizeOptionalPlayerId(input.raisedByPlayerId);
+  const cleanRaisedByName =
+    input.raisedByName.trim().slice(0, LIMITS.PLAYER_NAME_MAX) ||
+    (input.source === 'captain_referral' ? 'Group Captain' : 'Player');
+  const cleanTargetName =
+    input.targetPlayerName.trim().slice(0, LIMITS.PLAYER_NAME_MAX) || 'Player';
+  const cleanAvatar = isSafePhotoUrl(input.raisedByAvatar) ? input.raisedByAvatar : null;
+  const disputeId = generatePlayerId();
+  const path = `rooms/${roomCode}/disputes/${disputeId}`;
+
+  try {
+    await setDoc(doc(database, 'rooms', roomCode, 'disputes', disputeId), {
+      source: input.source,
+      kind: input.kind,
+      status: 'open',
+      outcome: null,
+      raisedByPlayerId: cleanRaisedById,
+      raisedByName: cleanRaisedByName,
+      raisedByAvatar: cleanAvatar,
+      targetPlayerId: cleanTargetId,
+      targetPlayerName: cleanTargetName,
+      squareIndex: cleanSquareIndex,
+      squareId: cleanSquareId,
+      predictionText: cleanPrediction,
+      reason: cleanReason,
+      votes: {},
+      resolutionNote: null,
+      resolvedByName: null,
+      createdAt: serverTimestamp(),
+      resolvedAt: null,
+    });
+
+    const snippet =
+      cleanPrediction.length > 90 ? `${cleanPrediction.slice(0, 89).trimEnd()}…` : cleanPrediction;
+    const banterText =
+      input.source === 'captain_referral'
+        ? `⚖️ Group Captain sent ${cleanTargetName}'s bingo claim to the Tribunal: "${snippet}"`
+        : `⚖️ ${cleanRaisedByName} opened a Tribunal dispute on ${cleanTargetName}'s square: "${snippet}"`;
+    void postSystemBanterMessage(roomCode, banterText, cleanRaisedById);
+    return disputeId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function castDisputeVote(
+  roomCode: string,
+  disputeId: string,
+  playerId: string,
+  choice: DisputeVoteChoice,
+): Promise<void> {
+  const database = requireDb();
+  const cleanPlayerId = sanitizeOptionalPlayerId(playerId);
+  if (!cleanPlayerId) {
+    throw new Error('Only approved players can vote on disputes.');
+  }
+  const path = `rooms/${roomCode}/disputes/${disputeId}`;
+  try {
+    await updateDoc(doc(database, 'rooms', roomCode, 'disputes', disputeId), {
+      [`votes.${cleanPlayerId}`]: choice,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+async function applySquareRemovalSideEffect(
+  roomCode: string,
+  dispute: Dispute,
+  outcome: DisputeOutcome,
+): Promise<string | null> {
+  if (outcome === 'granted') {
+    const targetPlayer = await fetchPlayer(roomCode, dispute.targetPlayerId);
+    if (targetPlayer) {
+      if (getGuessStatus(targetPlayer.guesses[dispute.squareIndex]) === 'replacement_pending') {
+        await approveSquareReplacement(roomCode, targetPlayer, dispute.squareIndex);
+      } else {
+        await confirmBingoSquare(roomCode, targetPlayer, dispute.squareIndex);
+      }
+    }
+    return null;
+  }
+
+  if (outcome === 'rejected') {
+    const targetPlayer = await fetchPlayer(roomCode, dispute.targetPlayerId);
+    if (targetPlayer) {
+      if (getGuessStatus(targetPlayer.guesses[dispute.squareIndex]) === 'replacement_pending') {
+        await rejectSquareReplacement(
+          roomCode,
+          targetPlayer,
+          dispute.squareIndex,
+          'Replacement rejected by Disputes Tribunal.',
+          { skipBanter: true },
+        );
+      } else {
+        await returnSquareToOpen(
+          roomCode,
+          targetPlayer,
+          dispute.squareIndex,
+          'Claim rejected by Disputes Tribunal.',
+          { skipBanter: true },
+        );
+      }
+    }
+    return null;
+  }
+
+  if (outcome === 'claim_removed') {
+    const targetPlayer = await fetchPlayer(roomCode, dispute.targetPlayerId);
+    if (targetPlayer) {
+      await returnSquareToOpen(
+        roomCode,
+        targetPlayer,
+        dispute.squareIndex,
+        'Bingo claim removed by Disputes Tribunal.',
+      );
+    }
+    return null;
+  }
+
+  if (outcome === 'removed') {
+    const targetPlayer = await fetchPlayer(roomCode, dispute.targetPlayerId);
+    if (!targetPlayer) return null;
+    await forceSquareReplacement(
+      roomCode,
+      targetPlayer,
+      dispute.squareIndex,
+      'Removed by Disputes Tribunal — please submit a replacement prediction.',
+    );
+    return null;
+  }
+
+  return null;
+}
+
+export async function resolveDisputeByVote(
+  roomCode: string,
+  dispute: Dispute,
+  resolverName: string,
+): Promise<{ status: 'awaiting_captain' | 'resolved'; outcome: DisputeOutcome | null }> {
+  const database = requireDb();
+  const path = `rooms/${roomCode}/disputes/${dispute.id}`;
+  const cleanResolver = resolverName.trim().slice(0, LIMITS.PLAYER_NAME_MAX) || 'Group Captain';
+  const { keepCount, removeCount } = tallyDisputeVotes(dispute.votes);
+
+  let nextStatus: 'awaiting_captain' | 'resolved' = 'resolved';
+  let outcome: DisputeOutcome | null = null;
+  let resolutionNote = '';
+
+  if (dispute.source === 'captain_referral') {
+    const isCardChallenge = dispute.kind === 'card_challenge';
+    if (keepCount >= removeCount) {
+      outcome = 'granted';
+      resolutionNote =
+        keepCount === removeCount
+          ? isCardChallenge
+            ? `50/50 split (${keepCount}–${removeCount}) — Prediction approved per Tribunal rules.`
+            : `50/50 split (${keepCount}–${removeCount}) — Bingo granted per Tribunal rules.`
+          : isCardChallenge
+            ? `Vote closed (${keepCount} Approve · ${removeCount} Reject) — Prediction approved.`
+            : `Vote closed (${keepCount} Grant · ${removeCount} Reject) — Bingo granted.`;
+    } else {
+      outcome = 'rejected';
+      resolutionNote = isCardChallenge
+        ? `Vote closed (${keepCount} Approve · ${removeCount} Reject) — Prediction rejected.`
+        : `Vote closed (${keepCount} Grant · ${removeCount} Reject) — Claim rejected.`;
+    }
+  } else {
+    if (keepCount === removeCount) {
+      nextStatus = 'awaiting_captain';
+      outcome = null;
+      resolutionNote = `50/50 split (${keepCount}–${removeCount}) — escalated to Group Captain for final call.`;
+    } else if (keepCount > removeCount) {
+      outcome = 'kept';
+      resolutionNote = `Vote closed (${keepCount} Keep · ${removeCount} Remove) — Kept as is.`;
+    } else if (dispute.kind === 'granted_bingo_challenge') {
+      outcome = 'claim_removed';
+      resolutionNote = `Vote closed (${keepCount} Keep · ${removeCount} Remove) — Bingo claim removed.`;
+    } else {
+      outcome = 'removed';
+      resolutionNote = `Vote closed (${keepCount} Keep · ${removeCount} Remove) — Square removed for replacement.`;
+    }
+  }
+
+  try {
+    if (nextStatus === 'awaiting_captain') {
+      await updateDoc(doc(database, 'rooms', roomCode, 'disputes', dispute.id), {
+        status: 'awaiting_captain',
+        resolutionNote: resolutionNote.slice(0, LIMITS.DISPUTE_RESOLUTION_NOTE_MAX),
+        resolvedByName: cleanResolver,
+      });
+      void postSystemBanterMessage(
+        roomCode,
+        `⚖️ 50/50 tie on ${dispute.targetPlayerName}'s dispute (${keepCount}–${removeCount}) — escalated to the Group Captain.`,
+        dispute.targetPlayerId,
+      );
+      void refreshCaptainPendingAlertByCode(roomCode);
+      return { status: 'awaiting_captain', outcome: null };
+    }
+
+    const extraNote = outcome
+      ? await applySquareRemovalSideEffect(roomCode, dispute, outcome)
+      : null;
+    const finalNote = (extraNote ? `${resolutionNote} ${extraNote}` : resolutionNote).slice(
+      0,
+      LIMITS.DISPUTE_RESOLUTION_NOTE_MAX,
+    );
+
+    await updateDoc(doc(database, 'rooms', roomCode, 'disputes', dispute.id), {
+      status: 'resolved',
+      outcome,
+      resolutionNote: finalNote,
+      resolvedByName: cleanResolver,
+      resolvedAt: serverTimestamp(),
+    });
+
+    const outcomeSummary =
+      outcome === 'granted'
+        ? `Bingo granted for ${dispute.targetPlayerName}`
+        : outcome === 'rejected'
+          ? `${dispute.targetPlayerName}'s claim was rejected`
+          : outcome === 'claim_removed'
+            ? `${dispute.targetPlayerName}'s bingo claim was removed`
+            : outcome === 'removed'
+              ? `${dispute.targetPlayerName}'s square was removed for replacement`
+              : `${dispute.targetPlayerName}'s square/bingo stays intact`;
+    void postSystemBanterMessage(
+      roomCode,
+      `⚖️ Tribunal resolved: ${outcomeSummary} (${keepCount}–${removeCount}).`,
+      dispute.targetPlayerId,
+    );
+
+    return { status: 'resolved', outcome };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function resolveEscalatedDispute(
+  roomCode: string,
+  dispute: Dispute,
+  decision: 'keep' | 'remove',
+  resolverName: string,
+): Promise<DisputeOutcome> {
+  const database = requireDb();
+  const path = `rooms/${roomCode}/disputes/${dispute.id}`;
+  const cleanResolver = resolverName.trim().slice(0, LIMITS.PLAYER_NAME_MAX) || 'Group Captain';
+
+  const outcome: DisputeOutcome =
+    decision === 'keep'
+      ? 'kept'
+      : dispute.kind === 'granted_bingo_challenge'
+        ? 'claim_removed'
+        : 'removed';
+
+  const baseNote =
+    decision === 'keep'
+      ? `Tie-breaker by ${cleanResolver} — Kept as is.`
+      : dispute.kind === 'granted_bingo_challenge'
+        ? `Tie-breaker by ${cleanResolver} — Bingo claim removed.`
+        : `Tie-breaker by ${cleanResolver} — Square removed for replacement.`;
+
+  try {
+    const extraNote = await applySquareRemovalSideEffect(roomCode, dispute, outcome);
+    const finalNote = (extraNote ? `${baseNote} ${extraNote}` : baseNote).slice(
+      0,
+      LIMITS.DISPUTE_RESOLUTION_NOTE_MAX,
+    );
+
+    await updateDoc(doc(database, 'rooms', roomCode, 'disputes', dispute.id), {
+      status: 'resolved',
+      outcome,
+      resolutionNote: finalNote,
+      resolvedByName: cleanResolver,
+      resolvedAt: serverTimestamp(),
+    });
+
+    const outcomeSummary =
+      outcome === 'kept'
+        ? `${dispute.targetPlayerName}'s square/bingo kept as is`
+        : outcome === 'claim_removed'
+          ? `${dispute.targetPlayerName}'s bingo claim removed`
+          : `${dispute.targetPlayerName}'s square removed for replacement`;
+    void postSystemBanterMessage(
+      roomCode,
+      `⚖️ Captain tie-breaker: ${outcomeSummary}.`,
+      dispute.targetPlayerId,
+    );
+
+    return outcome;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export function subscribeDisputeMessages(
+  roomCode: string,
+  disputeId: string,
+  onData: (messages: DisputeMessage[]) => void,
+  onError: (error: unknown) => void,
+): Unsubscribe {
+  const database = requireDb();
+  const path = `rooms/${roomCode}/disputes/${disputeId}/messages`;
+  const q = query(
+    collection(database, 'rooms', roomCode, 'disputes', disputeId, 'messages'),
+    limit(LIMITS.MAX_MESSAGES_QUERY),
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items = snapshot.docs.map((d) => mapDisputeMessage(d.id, d.data()));
+      items.sort((a, b) => {
+        const aMs = a.createdAt ? a.createdAt.toMillis() : Number.MAX_SAFE_INTEGER;
+        const bMs = b.createdAt ? b.createdAt.toMillis() : Number.MAX_SAFE_INTEGER;
+        if (aMs !== bMs) return aMs - bMs;
+        return a.id.localeCompare(b.id);
+      });
+      onData(items);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError(wrapped);
+      }
+    },
+  );
+}
+
+export async function postDisputeMessage(
+  roomCode: string,
+  disputeId: string,
+  input: {
+    authorName: string;
+    authorAvatar?: string | null;
+    playerId: string | null;
+    text: string;
+  },
+): Promise<string> {
+  const database = requireDb();
+  const cleanText = input.text.trim().slice(0, LIMITS.MESSAGE_TEXT_MAX);
+  if (!cleanText) {
+    throw new Error('Write a message before sending.');
+  }
+  const cleanAuthor = input.authorName.trim().slice(0, LIMITS.PLAYER_NAME_MAX) || 'Player';
+  const cleanAvatar = isSafePhotoUrl(input.authorAvatar) ? input.authorAvatar : null;
+  const cleanPlayerId = sanitizeOptionalPlayerId(input.playerId);
+  const messageId = generatePlayerId();
+  const path = `rooms/${roomCode}/disputes/${disputeId}/messages/${messageId}`;
+
+  try {
+    await setDoc(doc(database, 'rooms', roomCode, 'disputes', disputeId, 'messages', messageId), {
+      authorName: cleanAuthor,
+      authorAvatar: cleanAvatar,
+      playerId: cleanPlayerId,
+      text: cleanText,
+      createdAt: serverTimestamp(),
+    });
+    return messageId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function deleteDisputeMessage(
+  roomCode: string,
+  disputeId: string,
+  messageId: string,
+): Promise<void> {
+  const database = requireDb();
+  const path = `rooms/${roomCode}/disputes/${disputeId}/messages/${messageId}`;
+  try {
+    await deleteDoc(doc(database, 'rooms', roomCode, 'disputes', disputeId, 'messages', messageId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function syncCaptainPendingAlertToOutbox(
+  room: Room,
+  players: Player[],
+  disputes: Dispute[],
+): Promise<boolean> {
+  if (!db || !LIMITS.ROOM_CODE_PATTERN.test(room.code)) return false;
+  const counts = computePendingCaptainCounts(players, disputes);
+  if (counts.total === 0) return false;
+
+  const { player: leader } = resolveActiveLeaderForEmail(room, players);
+  if (!leader || !isBasicValidEmail(leader.email)) return false;
+
+  const todayIso = getTodayUtcIsoDate();
+  const outboxId = buildCaptainOutboxDocId(room.code, todayIso);
+  const outboxRef = doc(db, 'emailOutbox', outboxId);
+  const origin =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'https://ais-pre-nnlmq3o4afdi25u5diacld-462595165378.europe-west2.run.app';
+  const actionUrl = `${origin}/?room=${encodeURIComponent(room.code)}`.slice(
+    0,
+    LIMITS.EMAIL_OUTBOX_URL_MAX,
+  );
+  const summary = formatPendingActionsSummary(counts, room.name).slice(
+    0,
+    LIMITS.EMAIL_OUTBOX_SUMMARY_MAX,
+  );
+  const subject = `Bells Bingo: ${counts.total} pending ${
+    counts.total === 1 ? 'review' : 'reviews'
+  } in ${room.name}`.slice(0, LIMITS.EMAIL_OUTBOX_SUBJECT_MAX);
+  const pendingCounts = {
+    playersWaiting: counts.playersWaiting,
+    boardsWaiting: counts.boardsWaiting,
+    claimsWaiting: counts.claimsWaiting,
+    tiedDisputes: counts.tiedDisputes,
+    replacementsWaiting: counts.replacementsWaiting,
+    total: counts.total,
+  };
+
+  try {
+    const existing = await getDoc(outboxRef);
+    if (!existing.exists()) {
+      await setDoc(outboxRef, {
+        recipientEmail: leader.email.trim().toLowerCase(),
+        recipientName: leader.name.trim().slice(0, LIMITS.PLAYER_NAME_MAX) || 'Captain',
+        type: 'captain_pending_actions',
+        roomCode: room.code,
+        roomName: room.name.trim().slice(0, LIMITS.ROOM_NAME_MAX) || room.code,
+        subject,
+        summary,
+        actionUrl,
+        status: 'pending',
+        digestDate: todayIso,
+        pendingCounts,
+        createdAt: serverTimestamp(),
+        sentAt: null,
+      });
+      return true;
+    }
+    if (existing.data().status === 'pending') {
+      await updateDoc(outboxRef, {
+        recipientEmail: leader.email.trim().toLowerCase(),
+        recipientName: leader.name.trim().slice(0, LIMITS.PLAYER_NAME_MAX) || 'Captain',
+        roomName: room.name.trim().slice(0, LIMITS.ROOM_NAME_MAX) || room.code,
+        subject,
+        summary,
+        actionUrl,
+        pendingCounts,
+      });
+      return true;
+    }
+    return false;
+  } catch (err) {
+    console.error('Failed to sync captain pending alert to emailOutbox:', err);
+    return false;
+  }
+}
+
+export async function refreshCaptainPendingAlertByCode(roomCode: string): Promise<void> {
+  if (!db || !LIMITS.ROOM_CODE_PATTERN.test(roomCode)) return;
+  try {
+    const room = await fetchRoom(roomCode);
+    if (!room) return;
+    const [playersSnap, disputesSnap] = await Promise.all([
+      getDocs(
+        query(
+          collection(db, 'rooms', roomCode, 'players'),
+          where('status', 'in', ['pending', 'approved']),
+          limit(LIMITS.MAX_PLAYERS_QUERY),
+        ),
+      ),
+      getDocs(
+        query(
+          collection(db, 'rooms', roomCode, 'disputes'),
+          where('status', 'in', ['open', 'awaiting_captain', 'resolved']),
+          limit(LIMITS.MAX_DISPUTES_QUERY),
+        ),
+      ),
+    ]);
+    const players = playersSnap.docs.map((d) => mapPlayer(d.id, d.data()));
+    const disputes = disputesSnap.docs.map((d) => mapDispute(d.id, d.data()));
+    await syncCaptainPendingAlertToOutbox(room, players, disputes);
+  } catch {
+    // Non-blocking background sync — never interrupt player/captain flows.
+  }
+}
+
+export interface ViceCaptainNotifyResult {
+  queued: boolean;
+  sent: boolean;
+  reason?: 'no_email' | 'not_configured' | 'send_failed';
+}
+
+export async function queueAndSendViceCaptainEmail(params: {
+  room: Room;
+  viceCaptain: Player;
+  captainName: string;
+  pendingCount: number;
+  actionUrl: string;
+}): Promise<ViceCaptainNotifyResult> {
+  const email = params.viceCaptain.email.trim().toLowerCase();
+  if (!isBasicValidEmail(email)) {
+    return { queued: false, sent: false, reason: 'no_email' };
+  }
+  const database = requireDb();
+  const todayIso = getTodayUtcIsoDate();
+  const outboxId = `vc-${params.room.code}-${generatePlayerId().slice(0, 12)}`;
+  const outboxRef = doc(database, 'emailOutbox', outboxId);
+  const cleanViceName =
+    params.viceCaptain.name.trim().slice(0, LIMITS.PLAYER_NAME_MAX) || 'Vice Captain';
+  const cleanRoomName =
+    params.room.name.trim().slice(0, LIMITS.ROOM_NAME_MAX) || params.room.code;
+  const cleanUrl = params.actionUrl.trim().slice(0, LIMITS.EMAIL_OUTBOX_URL_MAX);
+  const summary =
+    params.pendingCount > 0
+      ? `You've been handed Vice Captain duties for ${cleanRoomName} (${params.pendingCount} pending ${
+          params.pendingCount === 1 ? 'item' : 'items'
+        } waiting).`
+      : `You've been handed Vice Captain duties for ${cleanRoomName}.`;
+  const subject = `Bells Bingo: You're now Vice Captain for ${cleanRoomName} (${params.room.code})`.slice(
+    0,
+    LIMITS.EMAIL_OUTBOX_SUBJECT_MAX,
+  );
+
+  let queued = false;
+  try {
+    await setDoc(outboxRef, {
+      recipientEmail: email,
+      recipientName: cleanViceName,
+      type: 'vice_captain_assigned',
+      roomCode: params.room.code,
+      roomName: cleanRoomName,
+      subject,
+      summary: summary.slice(0, LIMITS.EMAIL_OUTBOX_SUMMARY_MAX),
+      actionUrl: cleanUrl,
+      status: 'pending',
+      digestDate: todayIso,
+      createdAt: serverTimestamp(),
+      sentAt: null,
+    });
+    queued = true;
+  } catch (err) {
+    console.error('Failed to queue Vice Captain notification in emailOutbox:', err);
+  }
+
+  try {
+    const res = await fetch('/api/send-vice-captain-email', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        to: email,
+        viceName: cleanViceName,
+        captainName: params.captainName.trim() || 'Group Captain',
+        roomName: cleanRoomName,
+        roomCode: params.room.code,
+        pendingCount: params.pendingCount,
+        actionUrl: cleanUrl,
+      }),
+    });
+    if (res.ok) {
+      const payload = (await res.json()) as { sent?: boolean; reason?: 'not_configured' | 'send_failed' };
+      if (payload?.sent === true) {
+        if (queued) {
+          try {
+            await updateDoc(outboxRef, {
+              status: 'sent',
+              sentAt: serverTimestamp(),
+            });
+          } catch {
+            // Keep graceful.
+          }
+        }
+        return { queued, sent: true };
+      }
+      return {
+        queued,
+        sent: false,
+        reason: payload?.reason ?? 'not_configured',
+      };
+    }
+    return { queued, sent: false, reason: 'send_failed' };
+  } catch {
+    return { queued, sent: false, reason: 'send_failed' };
+  }
+}
+
+

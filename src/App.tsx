@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
-import { ArrowLeft, Sparkles } from 'lucide-react';
+import { ArrowLeft, Gavel, LayoutGrid, MessageSquare, Sparkles, Users } from 'lucide-react';
 import {
   LIMITS,
   type ActiveTab,
   type AppRoute,
   type BanterDraftQuote,
   type BanterMessage,
+  type Dispute,
   type Player,
   type ProfileDraft,
   type RecentGroup,
@@ -22,6 +23,7 @@ import {
   resubmitRejectedApplication,
   restoreCoordinatorPlayer,
   subscribeBanterMessages,
+  subscribeDisputes,
   subscribePlayer,
   subscribePlayersByStatus,
   subscribeRoom,
@@ -42,11 +44,14 @@ import {
   clearRecentGroupPlayer,
   collectConfirmedHits,
   collectPendingBingoClaims,
+  collectPendingSquareReplacements,
   computeUnreadBanterCount,
   computeUnseenBingoSummary,
   EMPTY_USER_PROFILE,
   findRecentGroup,
   getRoomWallRevealState,
+  hasUnseenOpenDispute,
+  isActiveViceCaptain,
   isCoordinatorPlayer,
   loadLocalUserProfile,
   loadRecentGroups,
@@ -59,11 +64,13 @@ import {
   writeCoordinatorUnlocked,
   writeSeenBanterState,
   writeSeenBingoHits,
+  writeSeenDisputeIds,
   type UnseenBingoSummary,
 } from './lib/utils';
 import { BanterView } from './components/BanterView';
 import { BoardView, type BoardWelcomeMode } from './components/BoardView';
 import { CoordinatorDrawer } from './components/CoordinatorDrawer';
+import { CreateDisputeModal, type DisputeTarget } from './components/CreateDisputeModal';
 import { ExportA3Modal } from './components/ExportA3Modal';
 import { FestiveBackdrop } from './components/FestiveBackdrop';
 import { FirebaseSetupNotice } from './components/FirebaseSetupNotice';
@@ -72,6 +79,8 @@ import { Header } from './components/Header';
 import { HomeView, type HomeMode } from './components/HomeView';
 import { JoinView } from './components/JoinView';
 import { ProfileSettingsModal } from './components/ProfileSettingsModal';
+import { RulesModal } from './components/RulesModal';
+import { TribunalView } from './components/TribunalView';
 
 function hasMalformedRoomParam(): boolean {
   if (typeof window === 'undefined') return false;
@@ -121,6 +130,7 @@ function BingoApp() {
   const [rejectedPlayers, setRejectedPlayers] = useState<Player[]>([]);
 
   const [coordinatorOpen, setCoordinatorOpen] = useState(false);
+  const [rulesOpen, setRulesOpen] = useState(false);
   const [exportA3Open, setExportA3Open] = useState(false);
   const [printPages, setPrintPages] = useState<string[]>([]);
   const [coordinatorUnlocked, setCoordinatorUnlocked] = useState<boolean>(() =>
@@ -135,6 +145,12 @@ function BingoApp() {
   const [banterError, setBanterError] = useState<string | null>(null);
   const [seenBanterVersion, setSeenBanterVersion] = useState<number>(0);
   const [banterDraftQuote, setBanterDraftQuote] = useState<BanterDraftQuote | null>(null);
+  const [disputes, setDisputes] = useState<Dispute[]>([]);
+  const [disputesLoading, setDisputesLoading] = useState<boolean>(false);
+  const [disputesError, setDisputesError] = useState<string | null>(null);
+  const [seenDisputesVersion, setSeenDisputesVersion] = useState<number>(0);
+  const [selectedDisputeId, setSelectedDisputeId] = useState<string | null>(null);
+  const [disputeTarget, setDisputeTarget] = useState<DisputeTarget | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const bootstrappedProfileUidRef = useRef<string | null>(null);
@@ -178,9 +194,12 @@ function BingoApp() {
 
   const goHome = useCallback(() => {
     setCoordinatorOpen(false);
+    setRulesOpen(false);
     setExportA3Open(false);
     setPrintPages([]);
     setProfileModalOpen(false);
+    setDisputeTarget(null);
+    setSelectedDisputeId(null);
     setActiveTab('board');
     setHomeMode('landing');
     setWelcomeState(null);
@@ -197,6 +216,7 @@ function BingoApp() {
       setWelcomeState(null);
       setRestoredNotice(null);
       setCoordinatorOpen(false);
+      setRulesOpen(false);
       setExportA3Open(false);
       setPrintPages([]);
       setProfileModalOpen(false);
@@ -287,6 +307,8 @@ function BingoApp() {
     setExportA3Open(false);
     setPrintPages([]);
     setBanterDraftQuote(null);
+    setSelectedDisputeId(null);
+    setDisputeTarget(null);
   }, [roomCode]);
 
   // Automatically unlock Coordinator when signed in as the room's creator
@@ -297,6 +319,14 @@ function BingoApp() {
       setCoordinatorUnlocked(true);
     }
   }, [roomCode, authUid, activeRoomCreatorUid]);
+
+  // Automatically unlock Coordinator controls while this player is the active Vice Captain
+  useEffect(() => {
+    if (!roomCode || !activeRoom || !activePlayer?.id) return;
+    if (isActiveViceCaptain(activeRoom, activePlayer.id)) {
+      setCoordinatorUnlocked(true);
+    }
+  }, [roomCode, activeRoom, activePlayer?.id]);
 
   // Auto-open saved board on /?room=CODE from localStorage or authenticated userId lookup
   const membershipLookupKey =
@@ -481,6 +511,31 @@ function BingoApp() {
         console.error('Failed to load banter messages:', err);
         setBanterError(formatFirestoreUserMessage(err));
         setBanterLoading(false);
+      },
+    );
+    return unsubscribe;
+  }, [shouldLoadApproved, roomCode]);
+
+  // Subscribe to real-time Disputes Tribunal cases
+  useEffect(() => {
+    if (!shouldLoadApproved || !roomCode) {
+      setDisputes([]);
+      setDisputesLoading(false);
+      setDisputesError(null);
+      return;
+    }
+    setDisputesLoading(true);
+    setDisputesError(null);
+    const unsubscribe = subscribeDisputes(
+      roomCode,
+      (items) => {
+        setDisputes(items);
+        setDisputesLoading(false);
+      },
+      (err) => {
+        console.error('Failed to load tribunal disputes:', err);
+        setDisputesError(formatFirestoreUserMessage(err));
+        setDisputesLoading(false);
       },
     );
     return unsubscribe;
@@ -906,7 +961,22 @@ function BingoApp() {
         : 0,
     [coordinatorUnlocked, approvedPlayers, pendingPlayers],
   );
-  const captainAttentionCount = pendingPlayers.length + pendingBingoClaimsCount;
+  const pendingReplacementsCount = useMemo(
+    () =>
+      coordinatorUnlocked
+        ? collectPendingSquareReplacements([...approvedPlayers, ...pendingPlayers]).length
+        : 0,
+    [coordinatorUnlocked, approvedPlayers, pendingPlayers],
+  );
+  const escalatedDisputesCount = useMemo(
+    () => (coordinatorUnlocked ? disputes.filter((d) => d.status === 'awaiting_captain').length : 0),
+    [coordinatorUnlocked, disputes],
+  );
+  const captainAttentionCount =
+    pendingPlayers.length +
+    pendingBingoClaimsCount +
+    pendingReplacementsCount +
+    escalatedDisputesCount;
 
   const unreadBanterCount = useMemo(() => {
     void seenBanterVersion;
@@ -924,6 +994,22 @@ function BingoApp() {
     seenBanterVersion,
   ]);
 
+  const hasUnseenDispute = useMemo(() => {
+    void seenDisputesVersion;
+    if (!activeRoom || !shouldLoadApproved || disputesLoading || activeTab === 'tribunal') {
+      return false;
+    }
+    return hasUnseenOpenDispute(activeRoom.code, disputes, activePlayerId);
+  }, [
+    activeRoom,
+    shouldLoadApproved,
+    disputesLoading,
+    activeTab,
+    disputes,
+    activePlayerId,
+    seenDisputesVersion,
+  ]);
+
   // Clear unread Banter badge automatically whenever the player is on the Banter tab
   useEffect(() => {
     if (activeTab !== 'banter') return;
@@ -931,6 +1017,16 @@ function BingoApp() {
     writeSeenBanterState(activeRoom.code, banterMessages);
     setSeenBanterVersion((v) => v + 1);
   }, [activeTab, activeRoom, shouldLoadApproved, banterLoading, banterMessages]);
+
+  // Clear unseen Tribunal red dot automatically whenever the player visits the Tribunal tab
+  useEffect(() => {
+    if (activeTab !== 'tribunal') return;
+    if (!activeRoom || !shouldLoadApproved || disputesLoading) return;
+    const openIds = disputes.filter((d) => d.status === 'open').map((d) => d.id);
+    if (openIds.length === 0) return;
+    writeSeenDisputeIds(activeRoom.code, openIds);
+    setSeenDisputesVersion((v) => v + 1);
+  }, [activeTab, activeRoom, shouldLoadApproved, disputesLoading, disputes]);
 
   const handleDisputeSquareFromWall = useCallback(
     (target: { playerName: string; predictionText: string; isConfirmed: boolean }) => {
@@ -1020,6 +1116,7 @@ function BingoApp() {
             activeTab={activeTab}
             onSelectTab={(tab) => {
               setCoordinatorOpen(false);
+              setRulesOpen(false);
               setProfileModalOpen(false);
               setActiveTab(tab);
             }}
@@ -1028,14 +1125,23 @@ function BingoApp() {
             pendingCount={captainAttentionCount}
             onOpenCoordinator={() => {
               setProfileModalOpen(false);
+              setRulesOpen(false);
               setCoordinatorOpen((open) => !open);
+            }}
+            onOpenRules={() => {
+              setCoordinatorOpen(false);
+              setProfileModalOpen(false);
+              setRulesOpen((open) => !open);
             }}
             userProfile={userProfile}
             onOpenProfile={() => {
               setCoordinatorOpen(false);
+              setRulesOpen(false);
               setProfileModalOpen((open) => !open);
             }}
             unreadBanterCount={unreadBanterCount}
+            hasUnseenDispute={hasUnseenDispute}
+            seasonYear={activeRoom?.seasonYear}
           />
         )}
 
@@ -1074,7 +1180,7 @@ function BingoApp() {
           ) : !activeRoom ? (
             <NotFoundCard
               title={`Group ${roomCode} not found`}
-              description="We couldn't find a 2027 Bingo group with that code. Check the spelling or ask your Group Captain for a fresh link."
+              description="We couldn't find a Bells Bingo group with that code. Check the spelling or ask your Group Captain for a fresh link."
               primaryLabel="Back to Home"
               onPrimary={goHome}
             />
@@ -1093,7 +1199,7 @@ function BingoApp() {
               onGoHome={goHome}
             />
           ) : playerLoading && !activePlayer ? (
-            <LoadingState label="Loading your 2027 Bingo board..." />
+            <LoadingState label="Loading your Bells Bingo board..." />
           ) : playerError ? (
             <NotFoundCard
               title="Could not load your board"
@@ -1130,50 +1236,73 @@ function BingoApp() {
                 <div
                   role="tablist"
                   aria-label="Board views"
-                  className="md:hidden grid grid-cols-3 gap-1 p-1 mb-6 rounded-xl bg-surface/90 border border-line"
+                  className="md:hidden grid grid-cols-4 gap-1 p-1 mb-6 rounded-xl bg-surface/90 border border-line"
                 >
                   <button
                     type="button"
                     role="tab"
                     aria-selected={activeTab === 'board'}
                     onClick={() => setActiveTab('board')}
-                    className={`min-h-[42px] px-1.5 sm:px-2.5 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap ${
+                    className={`min-h-[44px] px-1 py-1.5 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap flex flex-col items-center justify-center gap-0.5 ${
                       activeTab === 'board'
                         ? 'bg-gold text-gold-ink'
                         : 'text-ink-muted hover:text-ink'
                     }`}
                   >
-                    My Board
+                    <LayoutGrid className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>Board</span>
                   </button>
                   <button
                     type="button"
                     role="tab"
                     aria-selected={activeTab === 'wall'}
                     onClick={() => setActiveTab('wall')}
-                    className={`min-h-[42px] px-1.5 sm:px-2.5 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap ${
+                    className={`min-h-[44px] px-1 py-1.5 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap flex flex-col items-center justify-center gap-0.5 ${
                       activeTab === 'wall'
                         ? 'bg-gold text-gold-ink'
                         : 'text-ink-muted hover:text-ink'
                     }`}
                   >
-                    Group Wall
+                    <Users className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>Wall</span>
                   </button>
                   <button
                     type="button"
                     role="tab"
                     aria-selected={activeTab === 'banter'}
                     onClick={() => setActiveTab('banter')}
-                    className={`relative min-h-[42px] px-1.5 sm:px-2.5 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap inline-flex items-center justify-center ${
+                    className={`relative min-h-[44px] px-1 py-1.5 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap flex flex-col items-center justify-center gap-0.5 ${
                       activeTab === 'banter'
                         ? 'bg-gold text-gold-ink'
                         : 'text-ink-muted hover:text-ink'
                     }`}
                   >
+                    <MessageSquare className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                     <span>Banter</span>
                     {unreadBanterCount > 0 && activeTab !== 'banter' && (
                       <span
                         aria-label="Unread banter messages"
-                        className="absolute top-1.5 right-2 w-2 h-2 rounded-full bg-red-500 ring-2 ring-surface pointer-events-none"
+                        className="absolute top-1.5 right-2.5 w-2 h-2 rounded-full bg-red-500 ring-2 ring-surface pointer-events-none"
+                      />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === 'tribunal'}
+                    onClick={() => setActiveTab('tribunal')}
+                    className={`relative min-h-[44px] px-1 py-1.5 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap flex flex-col items-center justify-center gap-0.5 ${
+                      activeTab === 'tribunal'
+                        ? 'bg-gold text-gold-ink'
+                        : 'text-ink-muted hover:text-ink'
+                    }`}
+                  >
+                    <Gavel className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>Tribunal</span>
+                    {hasUnseenDispute && activeTab !== 'tribunal' && (
+                      <span
+                        aria-label="Open disputes to review"
+                        className="absolute top-1.5 right-2.5 w-2 h-2 rounded-full bg-red-500 ring-2 ring-surface pointer-events-none"
                       />
                     )}
                   </button>
@@ -1184,6 +1313,10 @@ function BingoApp() {
                 <BoardView
                   room={activeRoom}
                   player={activePlayer}
+                  peerPredictions={approvedPlayers
+                    .filter((p) => p.id !== activePlayer.id)
+                    .flatMap((p) => p.guesses.map((g) => g.text.trim()))
+                    .filter((text) => text.length > 0)}
                   recentGroups={recentGroups}
                   welcomeMode={boardWelcomeMode}
                   restoredNotice={restoredNotice}
@@ -1209,8 +1342,13 @@ function BingoApp() {
                   currentPlayerId={activePlayer.id}
                   currentPlayerPending={activePlayer.status === 'pending'}
                   onDisputeSquare={handleDisputeSquareFromWall}
+                  onFlagDispute={(target) => {
+                    const { wallRevealed } = getRoomWallRevealState(activeRoom, approvedPlayers);
+                    if (!wallRevealed) return;
+                    setDisputeTarget(target);
+                  }}
                 />
-              ) : (
+              ) : activeTab === 'banter' ? (
                 <BanterView
                   room={activeRoom}
                   currentPlayer={activePlayer}
@@ -1222,11 +1360,30 @@ function BingoApp() {
                   draftQuote={banterDraftQuote}
                   onClearDraftQuote={() => setBanterDraftQuote(null)}
                 />
+              ) : (
+                <TribunalView
+                  room={activeRoom}
+                  currentPlayer={activePlayer}
+                  approvedPlayers={approvedPlayers}
+                  disputes={disputes}
+                  loading={disputesLoading}
+                  error={disputesError}
+                  coordinatorUnlocked={coordinatorUnlocked}
+                  selectedDisputeId={selectedDisputeId}
+                  onSelectDispute={setSelectedDisputeId}
+                  onCelebrate={showCelebrateToast}
+                />
               )}
             </main>
           )}
         </div>
       </div>
+
+      <RulesModal
+        open={rulesOpen}
+        room={activeRoom}
+        onClose={() => setRulesOpen(false)}
+      />
 
       <ProfileSettingsModal
         open={profileModalOpen}
@@ -1248,17 +1405,38 @@ function BingoApp() {
             pendingPlayers={pendingPlayers}
             approvedPlayers={approvedPlayers}
             rejectedPlayers={rejectedPlayers}
+            disputes={disputes}
             currentPlayerId={activePlayerId}
             currentUserId={authUid}
             currentProfileEmail={authEmail || userProfile.email}
             canPromoteCoordinator={canPromoteCoordinator}
             onOpenPlayerBoard={(targetId) => navigate(activeRoom.code, targetId)}
+            onOpenTribunalDispute={(disputeId) => {
+              setSelectedDisputeId(disputeId);
+              setActiveTab('tribunal');
+            }}
             onStartExportA3={() => setExportA3Open(true)}
             onCelebrate={showCelebrateToast}
             suspendEscape={exportA3Open}
             onClose={() => setCoordinatorOpen(false)}
             onUnlock={handleUnlockCoordinator}
             onLockPanel={handleLockCoordinator}
+          />
+        )}
+
+        {activeRoom && activePlayer && (
+          <CreateDisputeModal
+            open={disputeTarget !== null}
+            room={activeRoom}
+            currentPlayer={activePlayer}
+            target={disputeTarget}
+            onClose={() => setDisputeTarget(null)}
+            onCreated={(disputeId) => {
+              setDisputeTarget(null);
+              setSelectedDisputeId(disputeId);
+              setActiveTab('tribunal');
+              showCelebrateToast('Dispute opened in the Tribunal!');
+            }}
           />
         )}
       </div>
@@ -1299,7 +1477,7 @@ function BingoApp() {
             >
               <img
                 src={dataUrl}
-                alt={`${activeRoom?.name ?? '2027 Bingo'} A3 sheet page ${index + 1} of ${printPages.length}`}
+                alt={`${activeRoom?.name ?? 'Bells Bingo'} A3 sheet page ${index + 1} of ${printPages.length}`}
                 referrerPolicy="no-referrer"
                 className="block w-[420mm] h-[297mm]"
               />

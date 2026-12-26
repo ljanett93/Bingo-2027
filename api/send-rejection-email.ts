@@ -22,8 +22,8 @@ const ROOM_NAME_MAX = 80;
 const REASON_MAX = 280;
 const RETURN_URL_MAX = 512;
 const RESEND_TIMEOUT_MS = 10_000;
-const DEFAULT_FROM = '2027 Bingo <onboarding@resend.dev>';
-const EMAIL_SUBJECT = 'Try again buddy! Your 2027 Bingo board needs a tweak';
+const DEFAULT_FROM = 'Bells Bingo <onboarding@resend.dev>';
+const EMAIL_SUBJECT = 'Bells Bingo: Try again buddy! Your board needs a tweak';
 
 function escapeHtml(value: string): string {
   return value
@@ -80,7 +80,7 @@ function buildEmailHtml(params: {
             Try again, buddy!
           </h1>
           <p style="margin:0 0 16px;font-size:15px;line-height:1.55;color:#d0c8b8;">
-            Hey ${safeName}, your Group Captain bumped your 2027 Bingo board back for a quick tweak before it locks in for the year.
+            Hey ${safeName}, your Group Captain bumped your Bells Bingo board back for a quick tweak before it locks in for the year.
           </p>
           <div style="margin:0 0 20px;padding:14px 16px;background-color:#2c151d;border:1px solid #7e3342;border-radius:12px;">
             <p style="margin:0 0 4px;font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:#f28492;font-weight:700;">
@@ -94,7 +94,7 @@ function buildEmailHtml(params: {
             Good news: all your saved predictions are still sitting there waiting. Fix what&rsquo;s needed and hit Submit Board again!
           </p>
           <a href="${safeUrl}" style="display:inline-block;padding:13px 22px;background-color:#e4bd62;color:#0b1221;font-size:14px;font-weight:700;text-decoration:none;border-radius:12px;">
-            Fix My 2027 Bingo Board
+            Fix My Bells Bingo Board
           </a>
         </td>
       </tr>
@@ -119,7 +119,7 @@ function buildEmailText(params: {
   return [
     `Try again, buddy!`,
     '',
-    `Hey ${params.name}, your Group Captain sent your 2027 Bingo board for "${params.roomName}" (${params.roomCode}) back for a quick tweak.`,
+    `Hey ${params.name}, your Group Captain sent your Bells Bingo board for "${params.roomName}" (${params.roomCode}) back for a quick tweak.`,
     '',
     `Reason: ${params.reason}`,
     '',
@@ -190,7 +190,8 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
     return;
   }
 
-  const fromAddress = process.env.RESEND_FROM_EMAIL?.trim() || DEFAULT_FROM;
+  const fromAddress =
+    process.env.EMAIL_FROM?.trim() || process.env.RESEND_FROM_EMAIL?.trim() || DEFAULT_FROM;
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), RESEND_TIMEOUT_MS);
 

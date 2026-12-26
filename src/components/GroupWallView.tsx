@@ -9,6 +9,7 @@ import {
   Lock,
   Medal,
   Trophy,
+  UserCheck,
   Users,
 } from 'lucide-react';
 import type { Player, Room } from '../types/bingo';
@@ -18,6 +19,7 @@ import {
   countCrossedOff,
   countPendingSquares,
   countWritten,
+  formatFinishAt,
   getBoardGridClass,
   getGuessStatus,
   getLastSquareSpanClass,
@@ -25,9 +27,11 @@ import {
   getPlayerBoardStatus,
   getProgressGridColsClass,
   getRoomWallRevealState,
-  getTodayIsoDate,
+  hasFinishAtPassed,
+  isActiveViceCaptain,
   isPlayerBoardApproved,
   normalizeGuessesForCount,
+  normalizeSeasonYear,
   normalizeSquareCount,
 } from '../lib/utils';
 import { BingoSquare } from './BingoSquare';
@@ -46,9 +50,15 @@ interface GroupWallViewProps {
     predictionText: string;
     isConfirmed: boolean;
   }) => void;
+  onFlagDispute?: (target: {
+    targetPlayerId: string;
+    targetPlayerName: string;
+    squareIndex: number;
+    squareId: string;
+    predictionText: string;
+    isConfirmed: boolean;
+  }) => void;
 }
-
-const WINNER_CROWN_DATE = '2027-12-31';
 
 function formatOrdinal(n: number): string {
   const mod100 = n % 100;
@@ -83,8 +93,10 @@ export function GroupWallView({
   currentPlayerId,
   currentPlayerPending,
   onDisputeSquare,
+  onFlagDispute,
 }: GroupWallViewProps) {
   const squareCount = normalizeSquareCount(room.squareCount);
+  const seasonYear = normalizeSeasonYear(room.seasonYear);
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const [copiedInvite, setCopiedInvite] = useState(false);
 
@@ -177,7 +189,9 @@ export function GroupWallView({
   const topScore = rows.length > 0 ? rows[0].score : 0;
   const leaders = topScore > 0 ? rows.filter((r) => r.score === topScore) : [];
   const leaderNames = formatLeaderNames(leaders.map((l) => l.player.name));
-  const isCrownedDate = getTodayIsoDate() >= WINNER_CROWN_DATE;
+  const formattedFinish = formatFinishAt(room.finishAt, seasonYear);
+  const finishPassed = hasFinishAtPassed(room.finishAt, seasonYear);
+  const isOfficialFinal = Boolean(room.gameFinalised);
 
   return (
     <section aria-label="Group wall and leaderboard">
@@ -237,13 +251,13 @@ export function GroupWallView({
         </div>
       </div>
 
-      {/* Top Leader / 31 Dec 2027 Winner Banner */}
+      {/* Top Leader / Official 2027 Champion Banner */}
       {!loading && rows.length > 0 && (
         <div
           role="status"
           aria-live="polite"
           className={`mb-5 rounded-2xl border px-4 py-3.5 sm:px-5 sm:py-4 flex items-center gap-3.5 transition-colors ${
-            isCrownedDate && leaders.length > 0
+            isOfficialFinal && leaders.length > 0
               ? 'bg-gradient-to-r from-gold-soft via-surface-elevated to-gold-soft border-gold/80 shadow-md'
               : leaders.length > 0
                 ? 'bg-surface/95 border-gold/55'
@@ -252,7 +266,7 @@ export function GroupWallView({
         >
           <div
             className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border ${
-              isCrownedDate && leaders.length > 0
+              isOfficialFinal && leaders.length > 0
                 ? 'bg-gold text-gold-ink border-gold-bright/80'
                 : leaders.length > 0
                   ? 'bg-gold-soft text-gold-bright border-gold/55'
@@ -260,7 +274,7 @@ export function GroupWallView({
             }`}
             aria-hidden="true"
           >
-            {isCrownedDate && leaders.length > 0 ? (
+            {isOfficialFinal && leaders.length > 0 ? (
               <Trophy className="w-5 h-5" />
             ) : leaders.length > 0 ? (
               <Crown className="w-5 h-5" />
@@ -270,35 +284,37 @@ export function GroupWallView({
           </div>
 
           <div className="min-w-0 flex-1">
-            {isCrownedDate ? (
+            {isOfficialFinal ? (
               leaders.length > 0 ? (
                 <>
                   <p className="text-sm sm:text-base font-bold text-gold-bright leading-snug break-words">
                     {leaders.length > 1
-                      ? `🏆 2027 Co-Champions: ${leaderNames} (${formatBingoCount(topScore)})`
-                      : `🏆 2027 Champion: ${leaderNames} (${formatBingoCount(topScore)})`}
+                      ? `🏆 ${seasonYear} Co-Champions: ${leaderNames} (${formatBingoCount(topScore)})`
+                      : `🏆 ${seasonYear} Champion: ${leaderNames} (${formatBingoCount(topScore)})`}
                   </p>
                   <p className="text-xs text-ink-muted mt-0.5 font-tabular">
-                    Final standings · 1 right = 1 bingo
+                    Official final standings · Agreed finish: {formattedFinish}
                   </p>
                 </>
               ) : (
                 <>
                   <p className="text-sm sm:text-base font-semibold text-ink leading-snug">
-                    No bingos yet — 2027 wrapped up level
+                    No bingos hit — {seasonYear} wrapped up level
                   </p>
-                  <p className="text-xs text-ink-subtle mt-0.5">
-                    31 December 2027 · 1 right = 1 bingo
+                  <p className="text-xs text-ink-subtle mt-0.5 font-tabular">
+                    Official final · Agreed finish: {formattedFinish}
                   </p>
                 </>
               )
             ) : leaders.length === 0 ? (
               <>
                 <p className="text-sm sm:text-base font-semibold text-ink leading-snug">
-                  No bingos yet — winner crowned 31 December 2027
+                  {finishPassed
+                    ? 'No bingos yet — awaiting Captain confirmation to close'
+                    : 'No bingos yet — game is live'}
                 </p>
-                <p className="text-xs text-ink-subtle mt-0.5">
-                  1 right = 1 bingo · Live leaderboard updates as Group Captain confirms hits
+                <p className="text-xs text-ink-subtle mt-0.5 font-tabular">
+                  Agreed finish: {formattedFinish} · 1 granted bingo = 1 point
                 </p>
               </>
             ) : leaders.length > 1 ? (
@@ -307,8 +323,9 @@ export function GroupWallView({
                   <span className="text-gold-bright">Tied for 1st:</span> {leaderNames} ·{' '}
                   <span className="text-gold-bright">{formatBingoCount(topScore)}</span>
                 </p>
-                <p className="text-xs text-ink-muted mt-0.5">
-                  Winner crowned 31 December 2027
+                <p className="text-xs text-ink-muted mt-0.5 font-tabular">
+                  Agreed finish: {formattedFinish}
+                  {finishPassed ? ' · Awaiting Captain confirmation to crown winner' : ''}
                 </p>
               </>
             ) : (
@@ -317,8 +334,9 @@ export function GroupWallView({
                   <span className="text-gold-bright">Current Leader:</span> {leaderNames} ·{' '}
                   <span className="text-gold-bright">{formatBingoCount(topScore)}</span>
                 </p>
-                <p className="text-xs text-ink-muted mt-0.5">
-                  Winner crowned 31 December 2027
+                <p className="text-xs text-ink-muted mt-0.5 font-tabular">
+                  Agreed finish: {formattedFinish}
+                  {finishPassed ? ' · Awaiting Captain confirmation to crown winner' : ''}
                 </p>
               </>
             )}
@@ -467,6 +485,12 @@ export function GroupWallView({
                             <span className="font-normal text-gold-bright"> (You)</span>
                           )}
                         </p>
+                        {isActiveViceCaptain(room, player.id) && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-pine-soft/75 border border-pine-line text-[11px] font-semibold text-pine-ink leading-none whitespace-nowrap shrink-0">
+                            <UserCheck className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                            <span>Vice Captain</span>
+                          </span>
+                        )}
                         {boardStatus === 'rejected' ? (
                           <RejectedBoardStamp size="sm" />
                         ) : isBoardApproved ? (
@@ -528,11 +552,13 @@ export function GroupWallView({
                                   : 'bg-line'
                                 : sqStatus === 'confirmed'
                                   ? 'bg-gold'
-                                  : sqStatus === 'pending'
-                                    ? 'bg-amber-line'
-                                    : g.text.trim().length > 0
-                                      ? 'bg-line-strong'
-                                      : 'bg-line'
+                                  : sqStatus === 'replacement_required'
+                                    ? 'bg-amber-400'
+                                    : sqStatus === 'pending' || sqStatus === 'replacement_pending'
+                                      ? 'bg-amber-line'
+                                      : g.text.trim().length > 0
+                                        ? 'bg-line-strong'
+                                        : 'bg-line'
                             }`}
                           />
                         );
@@ -585,6 +611,7 @@ export function GroupWallView({
                           guess={guess}
                           readOnly
                           compact
+                          seasonYear={seasonYear}
                           className={getLastSquareSpanClass(idx, squareCount)}
                           factCheckFlag={player.factCheckFlags?.find(
                             (f) => f.squareId === guess.id,
@@ -594,6 +621,19 @@ export function GroupWallView({
                               ? () =>
                                   onDisputeSquare({
                                     playerName: player.name,
+                                    predictionText: guess.text.trim(),
+                                    isConfirmed: getGuessStatus(guess) === 'confirmed',
+                                  })
+                              : undefined
+                          }
+                          onFlagDispute={
+                            wallRevealed && onFlagDispute && guess.text.trim().length > 0
+                              ? () =>
+                                  onFlagDispute({
+                                    targetPlayerId: player.id,
+                                    targetPlayerName: player.name,
+                                    squareIndex: idx,
+                                    squareId: guess.id,
                                     predictionText: guess.text.trim(),
                                     isConfirmed: getGuessStatus(guess) === 'confirmed',
                                   })

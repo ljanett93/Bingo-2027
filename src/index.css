@@ -177,6 +177,22 @@
   will-change: transform;
 }
 
+@keyframes warning-flash {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(251, 146, 60, 0);
+  }
+  20%,
+  60% {
+    box-shadow: 0 0 0 3px rgba(251, 146, 60, 0.72), 0 0 18px 0 rgba(251, 146, 60, 0.32);
+    border-color: rgb(251, 146, 60);
+  }
+}
+
+.animate-warning-flash {
+  animation: warning-flash 1200ms ease-in-out 1;
+}
+
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;
@@ -186,7 +202,8 @@
   .animate-sheet-up,
   .animate-twinkle,
   .animate-firework,
-  .animate-bell-sway {
+  .animate-bell-sway,
+  .animate-warning-flash {
     animation: none;
   }
 

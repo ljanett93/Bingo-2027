@@ -40,7 +40,7 @@ export class ErrorBoundary extends Component<Props, State> {
       return (
         <div className="min-h-screen bg-canvas text-ink flex items-center justify-center px-6 py-16">
           <div className="max-w-md w-full bg-surface border border-line rounded-2xl p-8">
-            <p className="text-xs font-medium text-ink-subtle mb-2">2027 Bingo</p>
+            <p className="text-xs font-medium text-ink-subtle mb-2">Bells Bingo</p>
             <h1 className="text-2xl font-semibold text-ink headline-balance mb-3">
               Something went sideways
             </h1>

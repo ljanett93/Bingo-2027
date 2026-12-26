@@ -5,6 +5,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import factCheckHandler from './api/fact-check.ts';
 import sendRejectionEmailHandler from './api/send-rejection-email.ts';
+import sendViceCaptainEmailHandler from './api/send-vice-captain-email.ts';
+import dailyEmailsCronHandler from './api/cron/daily-emails.ts';
 
 dotenv.config({ path: ['.env.local', '.env'] });
 
@@ -17,7 +19,7 @@ const isProd = process.env.NODE_ENV === 'production';
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
-  app.use(express.json({ limit: '32kb' }));
+  app.use(express.json({ limit: '64kb' }));
 
   app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
     if (err && typeof err === 'object' && 'type' in err && (err as { type?: string }).type === 'entity.parse.failed') {
@@ -33,6 +35,14 @@ async function startServer() {
 
   app.all('/api/send-rejection-email', (req: Request, res: Response) => {
     void sendRejectionEmailHandler(req, res);
+  });
+
+  app.all('/api/send-vice-captain-email', (req: Request, res: Response) => {
+    void sendViceCaptainEmailHandler(req, res);
+  });
+
+  app.all('/api/cron/daily-emails', (req: Request, res: Response) => {
+    void dailyEmailsCronHandler(req, res);
   });
 
   app.all('/api/*', (_req: Request, res: Response) => {

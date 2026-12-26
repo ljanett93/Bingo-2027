@@ -623,7 +623,8 @@ function drawFirstPageHeader(
   // Large bold gold Group Name (auto-scaled to stay crisp between fireworks)
   const maxTitleW = 1480;
   let titleSize = 72;
-  const titleText = room.name.trim() || '2027 Bingo';
+  const seasonYear = room.seasonYear ?? 2027;
+  const titleText = room.name.trim() || `Bells Bingo ${seasonYear}`;
   while (titleSize > 42) {
     ctx.font = `700 ${titleSize}px ${DISPLAY_FONT}`;
     if (ctx.measureText(titleText).width <= maxTitleW) break;
@@ -647,10 +648,10 @@ function drawFirstPageHeader(
   ctx.font = `700 ${titleSize}px ${DISPLAY_FONT}`;
   ctx.fillText(renderedTitle, centerX, titleY);
 
-  // Subtitle: 2027 Bingo · Room CODE · N Players (· Page 1 of P)
+  // Subtitle: Bells Bingo YEAR · Room CODE · N Players (· Page 1 of P)
   const playerLabel = totalPlayers === 1 ? '1 Player' : `${totalPlayers} Players`;
   const segments: Array<{ text: string; font: string; color: string }> = [
-    { text: '2027 Bingo', font: `700 24px ${SANS_FONT}`, color: COLORS.ink },
+    { text: `Bells Bingo ${seasonYear}`, font: `700 24px ${SANS_FONT}`, color: COLORS.ink },
     { text: '   ·   ', font: `500 24px ${SANS_FONT}`, color: COLORS.goldLine },
     { text: `Room ${room.code}`, font: `600 22px ${MONO_FONT}`, color: COLORS.goldBright },
     { text: '   ·   ', font: `500 24px ${SANS_FONT}`, color: COLORS.goldLine },
@@ -707,13 +708,14 @@ function drawContinuationHeader(
   ctx.font = `600 22px ${MONO_FONT}`;
   const rightW = ctx.measureText(rightText).width;
 
+  const seasonYear = room.seasonYear ?? 2027;
   const titleStartX = CONTENT_LEFT + 68;
-  const suffix = '  ·  2027 Bingo';
+  const suffix = `  ·  Bells Bingo ${seasonYear}`;
   ctx.font = `500 22px ${SANS_FONT}`;
   const suffixW = ctx.measureText(suffix).width;
   const maxNameW = Math.max(320, CONTENT_W - 68 - rightW - suffixW - 48);
 
-  const rawName = room.name.trim() || '2027 Bingo';
+  const rawName = room.name.trim() || `Bells Bingo ${seasonYear}`;
   let nameSize = 38;
   while (nameSize > 26) {
     ctx.font = `700 ${nameSize}px ${DISPLAY_FONT}`;
@@ -1078,7 +1080,8 @@ function drawFooter(
   ctx.textAlign = 'left';
   ctx.font = `500 16px ${SANS_FONT}`;
   ctx.fillStyle = COLORS.inkSubtle;
-  ctx.fillText('2027 Bingo  ·  Tick each square when a prediction comes true', CONTENT_LEFT, textY);
+  const seasonYear = room.seasonYear ?? 2027;
+  ctx.fillText(`Bells Bingo ${seasonYear}  ·  Tick each square when a prediction comes true`, CONTENT_LEFT, textY);
 
   drawFourPointStar(ctx, PAGE_W / 2, textY, 5, COLORS.gold, 0.7);
 
@@ -1202,10 +1205,11 @@ export async function generateA3BoardPdf(params: {
     compress: true,
   });
 
+  const seasonYear = room.seasonYear ?? 2027;
   pdf.setProperties({
-    title: `${room.name} – 2027 Bingo A3`,
-    subject: `Printable A3 landscape 2027 Bingo board for ${room.name} (Room ${room.code})`,
-    creator: '2027 Bingo',
+    title: `${room.name} – Bells Bingo ${seasonYear} A3`,
+    subject: `Printable A3 landscape Bells Bingo ${seasonYear} board for ${room.name} (Room ${room.code})`,
+    creator: 'Bells Bingo',
   });
 
   for (let i = 0; i < pageDataUrls.length; i += 1) {
@@ -1215,7 +1219,7 @@ export async function generateA3BoardPdf(params: {
 
   const blob = pdf.output('blob');
   const pdfBlobUrl = URL.createObjectURL(blob);
-  const filename = buildA3PdfFilename(room.name, room.code);
+  const filename = buildA3PdfFilename(room.name, room.code, seasonYear);
 
   return {
     pdfBlobUrl,

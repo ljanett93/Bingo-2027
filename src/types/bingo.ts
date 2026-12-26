@@ -2,9 +2,47 @@ import type { Timestamp } from 'firebase/firestore';
 
 export type PlayerStatus = 'pending' | 'approved' | 'rejected';
 export type PlayerRole = 'coordinator' | 'member';
-export type SquareStatus = 'open' | 'pending' | 'confirmed';
+export type SquareStatus =
+  | 'open'
+  | 'pending'
+  | 'confirmed'
+  | 'replacement_required'
+  | 'replacement_pending';
 export type BoardStatus = 'draft' | 'locked' | 'rejected';
 export type BanterMessageType = 'chat' | 'system' | 'dispute';
+export type DisputeSource = 'captain_referral' | 'player_dispute';
+export type DisputeKind = 'bingo_claim' | 'card_challenge' | 'granted_bingo_challenge';
+export type DisputeStatus = 'open' | 'awaiting_captain' | 'resolved';
+export type DisputeOutcome = 'granted' | 'rejected' | 'kept' | 'removed' | 'claim_removed';
+export type DisputeVoteChoice = 'keep' | 'remove';
+export type EmailOutboxType = 'captain_pending_actions' | 'vice_captain_assigned';
+export type EmailOutboxStatus = 'pending' | 'sent' | 'failed';
+
+export interface EmailOutboxPendingCounts {
+  playersWaiting: number;
+  boardsWaiting: number;
+  claimsWaiting: number;
+  tiedDisputes: number;
+  replacementsWaiting: number;
+  total: number;
+}
+
+export interface EmailOutboxItem {
+  id: string;
+  recipientEmail: string;
+  recipientName: string;
+  type: EmailOutboxType;
+  roomCode: string;
+  roomName: string;
+  subject: string;
+  summary: string;
+  actionUrl: string;
+  status: EmailOutboxStatus;
+  digestDate: string;
+  pendingCounts?: EmailOutboxPendingCounts;
+  createdAt: Timestamp | null;
+  sentAt: Timestamp | null;
+}
 
 export interface UserProfile {
   userId: string | null;
@@ -42,12 +80,25 @@ export interface Room {
   squareCount: number;
   revealBoardsEarly?: boolean;
   wallRevealPosted?: boolean;
+  captainId?: string | null;
+  viceCaptainId?: string | null;
+  delegatedToVice?: boolean;
+  finishAt?: string | null;
+  gameFinalised?: boolean;
+  gameFinalisedAt?: Timestamp | null;
+  seasonYear?: number;
 }
 
 export interface FactCheckFlag {
   squareId: string;
   text: string;
   reason: string;
+}
+
+export interface LiveSquareWarning {
+  possiblyAlreadyHappened: boolean;
+  reason: string | null;
+  similarToTeammate: boolean;
 }
 
 export interface Player {
@@ -86,7 +137,38 @@ export interface BanterDraftQuote {
   isConfirmed: boolean;
 }
 
-export type ActiveTab = 'board' | 'wall' | 'banter';
+export interface Dispute {
+  id: string;
+  source: DisputeSource;
+  kind: DisputeKind;
+  status: DisputeStatus;
+  outcome: DisputeOutcome | null;
+  raisedByPlayerId: string | null;
+  raisedByName: string;
+  raisedByAvatar: string | null;
+  targetPlayerId: string;
+  targetPlayerName: string;
+  squareIndex: number;
+  squareId: string;
+  predictionText: string;
+  reason: string;
+  votes: Record<string, DisputeVoteChoice>;
+  resolutionNote: string | null;
+  resolvedByName: string | null;
+  createdAt: Timestamp | null;
+  resolvedAt: Timestamp | null;
+}
+
+export interface DisputeMessage {
+  id: string;
+  authorName: string;
+  authorAvatar: string | null;
+  playerId: string | null;
+  text: string;
+  createdAt: Timestamp | null;
+}
+
+export type ActiveTab = 'board' | 'wall' | 'banter' | 'tribunal';
 
 export interface AppRoute {
   roomCode: string | null;
@@ -125,6 +207,11 @@ export const LIMITS = {
   SQUARE_COUNT_DEFAULT: 6,
   GUESS_TEXT_MAX: 140,
   ISO_DATE_PATTERN: /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/,
+  DEFAULT_SEASON_YEAR: 2027,
+  SEASON_YEAR_MIN: 2025,
+  SEASON_YEAR_MAX: 2100,
+  FINISH_AT_PATTERN: /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}$/,
+  DEFAULT_FINISH_AT: '2027-12-31T23:59',
   ISO_TIMESTAMP_MIN: 10,
   ISO_TIMESTAMP_MAX: 32,
   ISO_TIMESTAMP_PATTERN: /^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,3})?Z)?$/,
@@ -136,8 +223,15 @@ export const LIMITS = {
   MESSAGE_ID_MIN: 8,
   MESSAGE_ID_MAX: 64,
   MESSAGE_TEXT_MAX: 280,
+  DISPUTE_REASON_MAX: 280,
+  DISPUTE_RESOLUTION_NOTE_MAX: 240,
+  MAX_DISPUTES_QUERY: 100,
   QUOTE_TEXT_MAX: 220,
   MAX_MESSAGES_QUERY: 100,
+  EMAIL_OUTBOX_SUBJECT_MAX: 160,
+  EMAIL_OUTBOX_SUMMARY_MAX: 400,
+  EMAIL_OUTBOX_URL_MAX: 512,
+  MAX_EMAIL_OUTBOX_QUERY: 100,
   PHOTO_URL_MAX_LENGTH: 60000,
   PHOTO_URL_PATTERN: /^data:image\/(jpeg|webp);base64,[A-Za-z0-9+/=]+$/,
   MAX_PLAYERS_QUERY: 100,
