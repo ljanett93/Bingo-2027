@@ -43,7 +43,6 @@ import { checkPredictionsForPastEvents, checkSinglePredictionLive } from '../lib
 import { formatFirestoreUserMessage } from '../lib/firebase';
 import {
   buildInviteUrl,
-  buildMailtoUrl,
   buildPlayerUrl,
   clearLocalDraft,
   copyToClipboard,
@@ -176,6 +175,9 @@ export function BoardView({
   const [error, setError] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
   const [copiedInvite, setCopiedInvite] = useState(false);
+  const [emailCardStatus, setEmailCardStatus] = useState<'idle' | 'sending' | 'sent' | 'error'>('idle');
+  const [emailCardError, setEmailCardError] = useState<string | null>(null);
+  const emailCardTimerRef = useRef<number | null>(null);
   const [confirmWithdraw, setConfirmWithdraw] = useState(false);
   const [withdrawing, setWithdrawing] = useState(false);
   const [restoring, setRestoring] = useState(false);
@@ -1095,19 +1097,82 @@ export function BoardView({
     return conflicts;
   })();
   const hasSelfDuplicates = Object.keys(selfDuplicateMap).length > 0;
-  const hasEmail = player.email.trim().length > 0;
+  const hasEmail = isValidEmail(player.email.trim());
   const inviteUrl = buildInviteUrl(room.code);
   const personalUrl = buildPlayerUrl(room.code, player.id);
-  const mailtoUrl = hasEmail
-    ? buildMailtoUrl({
-        email: player.email,
-        groupName: room.name,
-        roomCode: room.code,
-        personalUrl,
-        guesses: displayGuesses,
-        squareCount,
-      })
-    : null;
+
+  useEffect(() => {
+    return () => {
+      if (emailCardTimerRef.current !== null) {
+        window.clearTimeout(emailCardTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleEmailCard = async () => {
+    const trimmedEmail = player.email.trim();
+    if (!isValidEmail(trimmedEmail)) {
+      setEmailCardStatus('error');
+      setEmailCardError('Add an email address in your Profile first to email your card.');
+      onOpenProfile();
+      return;
+    }
+
+    if (emailCardTimerRef.current !== null) {
+      window.clearTimeout(emailCardTimerRef.current);
+      emailCardTimerRef.current = null;
+    }
+
+    setEmailCardStatus('sending');
+    setEmailCardError(null);
+
+    try {
+      const response = await fetch('/api/send-card', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: trimmedEmail,
+          name: player.name,
+          roomName: room.name,
+          roomCode: room.code,
+          seasonYear,
+          returnUrl: personalUrl,
+          squares: displayGuesses.map((g) => ({
+            text: g.text,
+            crossedOff: g.crossedOff,
+            crossedDate: g.crossedDate,
+            status: getGuessStatus(g),
+          })),
+        }),
+      });
+
+      let payload: { sent?: boolean; error?: string } | null = null;
+      try {
+        payload = (await response.json()) as { sent?: boolean; error?: string };
+      } catch {
+        payload = null;
+      }
+
+      if (!response.ok || !payload?.sent) {
+        setEmailCardStatus('error');
+        setEmailCardError(
+          payload?.error || `Could not send email (HTTP ${response.status}). Please try again.`,
+        );
+        return;
+      }
+
+      setEmailCardStatus('sent');
+      setEmailCardError(null);
+      emailCardTimerRef.current = window.setTimeout(() => {
+        if (isMountedRef.current) {
+          setEmailCardStatus('idle');
+        }
+      }, 4000);
+    } catch {
+      setEmailCardStatus('error');
+      setEmailCardError('Could not reach the server to email your card. Please try again.');
+    }
+  };
 
   const handlePhotoChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -1531,16 +1596,43 @@ export function BoardView({
                 </>
               )}
             </button>
-            {mailtoUrl && (
-              <a
-                href={mailtoUrl}
-                className="min-h-[44px] px-4 py-2.5 rounded-xl bg-surface-muted border border-line-strong text-ink text-sm font-semibold hover:border-gold/55 transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap"
-              >
-                <Mail className="w-4 h-4 shrink-0 text-gold-bright" aria-hidden="true" />
-                <span>Email My Card to Myself</span>
-              </a>
-            )}
+            <button
+              type="button"
+              disabled={emailCardStatus === 'sending'}
+              onClick={() => void handleEmailCard()}
+              title={
+                hasEmail
+                  ? `Email your card to ${player.email.trim()}`
+                  : 'Add an email in your Profile to email your card'
+              }
+              className="min-h-[44px] px-4 py-2.5 rounded-xl bg-surface-muted border border-line-strong text-ink text-sm font-semibold hover:border-gold/55 disabled:opacity-65 transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap"
+            >
+              {emailCardStatus === 'sending' ? (
+                <>
+                  <Loader2 className="w-4 h-4 shrink-0 animate-spin text-gold-bright" aria-hidden="true" />
+                  <span>Sending...</span>
+                </>
+              ) : emailCardStatus === 'sent' ? (
+                <>
+                  <Check className="w-4 h-4 shrink-0 text-pine-ink" aria-hidden="true" />
+                  <span className="text-pine-ink">Sent!</span>
+                </>
+              ) : (
+                <>
+                  <Mail className="w-4 h-4 shrink-0 text-gold-bright" aria-hidden="true" />
+                  <span>Email My Card to Myself</span>
+                </>
+              )}
+            </button>
           </div>
+          {emailCardStatus === 'error' && emailCardError && (
+            <p
+              role="alert"
+              className="text-xs sm:text-sm text-rose-accent bg-rose-bg border border-rose-line rounded-xl px-3.5 py-2.5"
+            >
+              {emailCardError}
+            </p>
+          )}
         </div>
       )}
 
@@ -1788,17 +1880,56 @@ export function BoardView({
               </>
             )}
           </button>
-          {mailtoUrl && (
-            <a
-              href={mailtoUrl}
-              className="min-h-[44px] px-4 py-2.5 rounded-xl bg-surface/90 border border-line-strong text-ink text-sm font-semibold hover:bg-surface-muted hover:border-gold/55 transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap"
-            >
-              <Mail className="w-4 h-4 shrink-0 text-gold-bright" aria-hidden="true" />
-              <span>Email My Card to Myself</span>
-            </a>
-          )}
+          <button
+            type="button"
+            disabled={emailCardStatus === 'sending'}
+            onClick={() => void handleEmailCard()}
+            title={
+              hasEmail
+                ? `Email your card to ${player.email.trim()}`
+                : 'Add an email in your Profile to email your card'
+            }
+            className="min-h-[44px] px-4 py-2.5 rounded-xl bg-surface/90 border border-line-strong text-ink text-sm font-semibold hover:bg-surface-muted hover:border-gold/55 disabled:opacity-65 transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap"
+          >
+            {emailCardStatus === 'sending' ? (
+              <>
+                <Loader2 className="w-4 h-4 shrink-0 animate-spin text-gold-bright" aria-hidden="true" />
+                <span>Sending...</span>
+              </>
+            ) : emailCardStatus === 'sent' ? (
+              <>
+                <Check className="w-4 h-4 shrink-0 text-pine-ink" aria-hidden="true" />
+                <span className="text-pine-ink">Sent!</span>
+              </>
+            ) : (
+              <>
+                <Mail className="w-4 h-4 shrink-0 text-gold-bright" aria-hidden="true" />
+                <span>Email My Card to Myself</span>
+              </>
+            )}
+          </button>
         </div>
       </div>
+
+      {emailCardStatus === 'error' && emailCardError && (
+        <div
+          role="alert"
+          className="mb-5 flex items-start justify-between gap-3 text-xs sm:text-sm text-rose-accent bg-rose-bg border border-rose-line rounded-xl px-4 py-3"
+        >
+          <p className="leading-snug">{emailCardError}</p>
+          <button
+            type="button"
+            onClick={() => {
+              setEmailCardStatus('idle');
+              setEmailCardError(null);
+            }}
+            aria-label="Dismiss email error"
+            className="text-rose-accent/80 hover:text-rose-accent shrink-0"
+          >
+            <X className="w-4 h-4" aria-hidden="true" />
+          </button>
+        </div>
+      )}
 
       {/* Rejected board callout banner */}
       {isBoardRejected && (

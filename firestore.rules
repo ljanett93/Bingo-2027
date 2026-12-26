@@ -182,7 +182,7 @@ service cloud.firestore {
         && data.recipientName is string
         && data.recipientName.size() >= 1
         && data.recipientName.size() <= 80
-        && data.type in ['captain_pending_actions', 'vice_captain_assigned']
+        && data.type in ['captain_pending_actions', 'vice_captain_assigned', 'card_submission_reminder']
         && isValidRoomCode(data.roomCode)
         && data.roomName is string
         && data.roomName.size() >= 1
@@ -415,6 +415,8 @@ service cloud.firestore {
           'viceCaptainId',
           'delegatedToVice',
           'finishAt',
+          'startAt',
+          'submissionDeadlineAt',
           'gameFinalised',
           'gameFinalisedAt',
           'seasonYear'
@@ -462,6 +464,16 @@ service cloud.firestore {
           !('finishAt' in data)
           || data.finishAt == null
           || isValidFinishAtString(data.finishAt)
+        )
+        && (
+          !('startAt' in data)
+          || data.startAt == null
+          || isValidFinishAtString(data.startAt)
+        )
+        && (
+          !('submissionDeadlineAt' in data)
+          || data.submissionDeadlineAt == null
+          || isValidFinishAtString(data.submissionDeadlineAt)
         )
         && (
           !('gameFinalised' in data)
@@ -865,7 +877,7 @@ service cloud.firestore {
           )
           || (
             (!('gameFinalised' in existing()) || existing().gameFinalised == false)
-            && incoming().diff(existing()).affectedKeys().hasOnly(['finishAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['finishAt', 'startAt', 'submissionDeadlineAt'])
           )
           || (
             (!('gameFinalised' in existing()) || existing().gameFinalised == false)

@@ -181,3 +181,54 @@ export function resolveActiveLeaderForEmail<T extends EmailParticipantLike>(
 export function buildCaptainOutboxDocId(roomCode: string, digestDate: string): string {
   return `captain-${roomCode}-${digestDate}`;
 }
+
+export function buildSubmissionReminderOutboxDocId(
+  roomCode: string,
+  digestDate: string,
+  playerId: string,
+): string {
+  const safeSuffix = playerId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 12);
+  return `rem-${roomCode}-${digestDate}-${safeSuffix}`;
+}
+
+export function countFilledSquaresSimple(
+  guesses: Array<{ text?: string }> | undefined,
+): number {
+  if (!Array.isArray(guesses)) return 0;
+  let filled = 0;
+  for (const g of guesses) {
+    if (typeof g?.text === 'string' && g.text.trim().length > 0) filled += 1;
+  }
+  return filled;
+}
+
+export function findUnsubmittedApprovedPlayersWithEmail<T extends EmailParticipantLike>(
+  players: T[],
+): T[] {
+  return players.filter(
+    (p) =>
+      p.status === 'approved' &&
+      p.boardLocked !== true &&
+      isBasicValidEmail(p.email),
+  );
+}
+
+const LOCAL_DATETIME_PATTERN = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}$/;
+
+export function formatDateTimeLabel(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!LOCAL_DATETIME_PATTERN.test(trimmed)) return null;
+  const [datePart, timePart] = trimmed.split('T');
+  const [yearStr, monthStr, dayStr] = datePart.split('-');
+  const date = new Date(Date.UTC(Number(yearStr), Number(monthStr) - 1, Number(dayStr)));
+  if (Number.isNaN(date.getTime())) return null;
+  const formattedDate = new Intl.DateTimeFormat('en-GB', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'UTC',
+  }).format(date);
+  return `${formattedDate}, ${timePart}`;
+}
+

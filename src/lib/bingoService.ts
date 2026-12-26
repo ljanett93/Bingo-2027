@@ -49,6 +49,7 @@ import {
   isSafePhotoUrl,
   getDefaultFinishAtForYear,
   normalizeFinishAt,
+  normalizeOptionalDateTime,
   normalizeSeasonYear,
   normalizeSquareCount,
   tallyDisputeVotes,
@@ -56,7 +57,11 @@ import {
 } from './utils';
 import {
   buildCaptainOutboxDocId,
+  buildSubmissionReminderOutboxDocId,
   computePendingCaptainCounts,
+  countFilledSquaresSimple,
+  findUnsubmittedApprovedPlayersWithEmail,
+  formatDateTimeLabel,
   formatPendingActionsSummary,
   getTodayUtcIsoDate,
   isBasicValidEmail,
@@ -223,6 +228,8 @@ function mapRoom(code: string, data: DocumentData): Room {
       viceCaptainId: sanitizeOptionalPlayerId(data.viceCaptainId),
       delegatedToVice: Boolean(data.delegatedToVice),
       finishAt: normalizeFinishAt(data.finishAt, seasonYear),
+      startAt: normalizeOptionalDateTime(data.startAt),
+      submissionDeadlineAt: normalizeOptionalDateTime(data.submissionDeadlineAt),
       gameFinalised: Boolean(data.gameFinalised),
       gameFinalisedAt: data.gameFinalisedAt ?? null,
       seasonYear,
@@ -305,6 +312,8 @@ export interface CreateRoomInput {
   creatorUserId?: string | null;
   squareCount?: number;
   seasonYear?: number;
+  submissionDeadlineAt?: string | null;
+  startAt?: string | null;
 }
 
 export async function createRoom(
@@ -323,6 +332,8 @@ export async function createRoom(
   const cleanSquareCount = normalizeSquareCount(input.squareCount);
   const cleanSeasonYear = normalizeSeasonYear(input.seasonYear);
   const defaultFinishAt = getDefaultFinishAtForYear(cleanSeasonYear);
+  const cleanStartAt = normalizeOptionalDateTime(input.startAt);
+  const cleanSubmissionDeadlineAt = normalizeOptionalDateTime(input.submissionDeadlineAt);
 
   if (!cleanGroupName) {
     throw new Error('Please enter a group name.');
@@ -361,6 +372,8 @@ export async function createRoom(
         viceCaptainId: null,
         delegatedToVice: false,
         finishAt: defaultFinishAt,
+        startAt: cleanStartAt,
+        submissionDeadlineAt: cleanSubmissionDeadlineAt,
         gameFinalised: false,
         gameFinalisedAt: null,
         seasonYear: cleanSeasonYear,
@@ -395,6 +408,8 @@ export async function createRoom(
           viceCaptainId: null,
           delegatedToVice: false,
           finishAt: defaultFinishAt,
+          startAt: cleanStartAt,
+          submissionDeadlineAt: cleanSubmissionDeadlineAt,
           gameFinalised: false,
           gameFinalisedAt: null,
           seasonYear: cleanSeasonYear,
@@ -612,6 +627,65 @@ export async function updateRoomFinishAt(
       finishAt: cleanFinishAt,
     });
     return cleanFinishAt;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateRoomDates(
+  roomCode: string,
+  dates: {
+    startAt?: string | null;
+    submissionDeadlineAt?: string | null;
+    finishAt?: string;
+  },
+): Promise<{
+  startAt?: string | null;
+  submissionDeadlineAt?: string | null;
+  finishAt?: string;
+}> {
+  const database = requireDb();
+  const payload: Record<string, string | null> = {};
+
+  if (dates.startAt !== undefined) {
+    const clean = dates.startAt === null || dates.startAt.trim() === ''
+      ? null
+      : dates.startAt.trim();
+    if (clean !== null && !LIMITS.FINISH_AT_PATTERN.test(clean)) {
+      throw new Error('Choose a valid start date and time.');
+    }
+    payload.startAt = clean;
+  }
+
+  if (dates.submissionDeadlineAt !== undefined) {
+    const clean =
+      dates.submissionDeadlineAt === null || dates.submissionDeadlineAt.trim() === ''
+        ? null
+        : dates.submissionDeadlineAt.trim();
+    if (clean !== null && !LIMITS.FINISH_AT_PATTERN.test(clean)) {
+      throw new Error('Choose a valid submission deadline date and time.');
+    }
+    payload.submissionDeadlineAt = clean;
+  }
+
+  if (dates.finishAt !== undefined) {
+    const clean = dates.finishAt.trim();
+    if (!LIMITS.FINISH_AT_PATTERN.test(clean)) {
+      throw new Error('Choose a valid finish date and time.');
+    }
+    payload.finishAt = clean;
+  }
+
+  if (Object.keys(payload).length === 0) return {};
+
+  const path = `rooms/${roomCode}`;
+  try {
+    await updateDoc(doc(database, 'rooms', roomCode), payload);
+    return payload as {
+      startAt?: string | null;
+      submissionDeadlineAt?: string | null;
+      finishAt?: string;
+    };
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -2421,5 +2495,190 @@ export async function queueAndSendViceCaptainEmail(params: {
     return { queued, sent: false, reason: 'send_failed' };
   }
 }
+
+export interface SendSubmissionRemindersResult {
+  sent: boolean;
+  sentCount: number;
+  failedCount: number;
+  totalEligible: number;
+  error?: string;
+}
+
+export async function sendSubmissionRemindersNow(params: {
+  room: Room;
+  approvedPlayers: Player[];
+  baseUrl?: string;
+}): Promise<SendSubmissionRemindersResult> {
+  const eligible = findUnsubmittedApprovedPlayersWithEmail(params.approvedPlayers);
+  if (eligible.length === 0) {
+    return {
+      sent: false,
+      sentCount: 0,
+      failedCount: 0,
+      totalEligible: 0,
+      error: 'No approved players with a saved email still need to submit their card.',
+    };
+  }
+
+  const origin =
+    params.baseUrl?.trim() ||
+    (typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'https://ais-pre-nnlmq3o4afdi25u5diacld-462595165378.europe-west2.run.app');
+  const cleanOrigin = origin.replace(/\/+$/, '');
+  const roomUrl = `${cleanOrigin}/?room=${encodeURIComponent(params.room.code)}`.slice(
+    0,
+    LIMITS.EMAIL_OUTBOX_URL_MAX,
+  );
+  const squareCount = normalizeSquareCount(params.room.squareCount);
+  const seasonYear = normalizeSeasonYear(params.room.seasonYear);
+  const cleanRoomName = params.room.name.trim().slice(0, LIMITS.ROOM_NAME_MAX) || params.room.code;
+  const deadlineLabel = formatDateTimeLabel(params.room.submissionDeadlineAt);
+  const todayIso = getTodayUtcIsoDate();
+
+  const recipients = eligible.map((player) => {
+    const filledCount = countFilledSquaresSimple(player.guesses);
+    const personalUrl = `${cleanOrigin}/?room=${encodeURIComponent(
+      params.room.code,
+    )}&player=${encodeURIComponent(player.id)}`.slice(0, LIMITS.EMAIL_OUTBOX_URL_MAX);
+    return {
+      email: player.email.trim().toLowerCase(),
+      name: player.name.trim().slice(0, LIMITS.PLAYER_NAME_MAX) || 'Player',
+      filledCount,
+      personalUrl,
+    };
+  });
+
+  // Queue outbox entries in parallel (non-blocking if Firestore write encounters an issue).
+  const outboxIds = new Map<string, string>();
+  if (db) {
+    await Promise.all(
+      eligible.map(async (player) => {
+        const outboxId = buildSubmissionReminderOutboxDocId(params.room.code, todayIso, player.id);
+        const filledCount = countFilledSquaresSimple(player.guesses);
+        const email = player.email.trim().toLowerCase();
+        const personalUrl = `${cleanOrigin}/?room=${encodeURIComponent(
+          params.room.code,
+        )}&player=${encodeURIComponent(player.id)}`.slice(0, LIMITS.EMAIL_OUTBOX_URL_MAX);
+        const summary = deadlineLabel
+          ? `Reminder: ${filledCount}/${squareCount} squares filled for ${cleanRoomName}. Submission deadline: ${deadlineLabel}.`
+          : `Reminder: ${filledCount}/${squareCount} squares filled for ${cleanRoomName}. Submit your card to lock it in!`;
+        const subject = `Bells Bingo: Submit your card for ${cleanRoomName} (${params.room.code})`.slice(
+          0,
+          LIMITS.EMAIL_OUTBOX_SUBJECT_MAX,
+        );
+        try {
+          const ref = doc(db!, 'emailOutbox', outboxId);
+          const existing = await getDoc(ref);
+          if (!existing.exists()) {
+            await setDoc(ref, {
+              recipientEmail: email,
+              recipientName: player.name.trim().slice(0, LIMITS.PLAYER_NAME_MAX) || 'Player',
+              type: 'card_submission_reminder',
+              roomCode: params.room.code,
+              roomName: cleanRoomName,
+              subject,
+              summary: summary.slice(0, LIMITS.EMAIL_OUTBOX_SUMMARY_MAX),
+              actionUrl: personalUrl,
+              status: 'pending',
+              digestDate: todayIso,
+              createdAt: serverTimestamp(),
+              sentAt: null,
+            });
+          } else if (existing.data().status === 'pending') {
+            await updateDoc(ref, {
+              recipientEmail: email,
+              recipientName: player.name.trim().slice(0, LIMITS.PLAYER_NAME_MAX) || 'Player',
+              roomName: cleanRoomName,
+              subject,
+              summary: summary.slice(0, LIMITS.EMAIL_OUTBOX_SUMMARY_MAX),
+              actionUrl: personalUrl,
+            });
+          }
+          outboxIds.set(email, outboxId);
+        } catch (err) {
+          console.error('[reminders] Failed queuing outbox doc:', err);
+        }
+      }),
+    );
+  }
+
+  try {
+    const response = await fetch('/api/send-submission-reminder', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        roomName: cleanRoomName,
+        roomCode: params.room.code,
+        squareCount,
+        seasonYear,
+        submissionDeadlineAt: params.room.submissionDeadlineAt ?? null,
+        returnUrl: roomUrl,
+        recipients,
+      }),
+    });
+
+    const payload = (await response.json().catch(() => null)) as {
+      sent?: boolean;
+      sentCount?: number;
+      failedCount?: number;
+      deliveredEmails?: string[];
+      failedEmails?: string[];
+      error?: string;
+    } | null;
+
+    // Update outbox doc statuses if we created any.
+    if (db && payload) {
+      const delivered = new Set((payload.deliveredEmails ?? []).map((e) => e.toLowerCase()));
+      const failed = new Set((payload.failedEmails ?? []).map((e) => e.toLowerCase()));
+      await Promise.all(
+        Array.from(outboxIds.entries()).map(async ([email, outboxId]) => {
+          const nextStatus: 'sent' | 'failed' | null = delivered.has(email)
+            ? 'sent'
+            : failed.has(email)
+              ? 'failed'
+              : null;
+          if (!nextStatus) return;
+          try {
+            await updateDoc(doc(db!, 'emailOutbox', outboxId), {
+              status: nextStatus,
+              sentAt: nextStatus === 'sent' ? serverTimestamp() : null,
+            });
+          } catch {
+            // Non-blocking status sync.
+          }
+        }),
+      );
+    }
+
+    if (!response.ok || payload?.sent !== true) {
+      return {
+        sent: false,
+        sentCount: payload?.sentCount ?? 0,
+        failedCount: payload?.failedCount ?? eligible.length,
+        totalEligible: eligible.length,
+        error:
+          payload?.error ||
+          `Could not send reminder emails (HTTP ${response.status}).`,
+      };
+    }
+
+    return {
+      sent: true,
+      sentCount: payload.sentCount ?? eligible.length,
+      failedCount: payload.failedCount ?? 0,
+      totalEligible: eligible.length,
+    };
+  } catch {
+    return {
+      sent: false,
+      sentCount: 0,
+      failedCount: eligible.length,
+      totalEligible: eligible.length,
+      error: 'Could not reach the reminder email service. Please try again.',
+    };
+  }
+}
+
 
 

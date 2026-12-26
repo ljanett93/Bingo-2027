@@ -19,7 +19,11 @@ import {
 } from 'firebase/firestore';
 import {
   buildCaptainOutboxDocId,
+  buildSubmissionReminderOutboxDocId,
   computePendingCaptainCounts,
+  countFilledSquaresSimple,
+  findUnsubmittedApprovedPlayersWithEmail,
+  formatDateTimeLabel,
   formatPendingActionsSummary,
   getTodayUtcIsoDate,
   isBasicValidEmail,
@@ -45,7 +49,7 @@ interface OutboxDocRecord {
   id: string;
   recipientEmail: string;
   recipientName: string;
-  type: 'captain_pending_actions' | 'vice_captain_assigned';
+  type: 'captain_pending_actions' | 'vice_captain_assigned' | 'card_submission_reminder';
   roomCode: string;
   roomName: string;
   subject: string;
@@ -58,7 +62,7 @@ interface OutboxDocRecord {
 const ROOM_CODE_PATTERN = /^[A-Z0-9]{4,12}$/;
 const ACTION_URL_MAX = 512;
 const RESEND_TIMEOUT_MS = 10_000;
-const DEFAULT_FROM = 'Bells Bingo <onboarding@resend.dev>';
+const DEFAULT_FROM = 'Bells Bingo <noreply@bellsbingo.co.uk>';
 
 function getHeaderValue(
   headers: Record<string, string | string[] | undefined> | undefined,
@@ -237,6 +241,66 @@ function buildDigestText(recipientName: string, items: OutboxDocRecord[]): strin
   return lines.join('\n');
 }
 
+function buildReminderHtml(item: OutboxDocRecord): string {
+  const safeName = escapeHtml(item.recipientName);
+  const safeRoomName = escapeHtml(item.roomName);
+  const safeRoomCode = escapeHtml(item.roomCode);
+  const safeSummary = escapeHtml(item.summary);
+  const safeUrl = isSafeHttpUrl(item.actionUrl) ? escapeHtml(item.actionUrl) : '';
+
+  return `<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Bells Bingo: Card Submission Reminder</title>
+  </head>
+  <body style="margin:0;padding:24px;background-color:#0b1221;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#fbf6ea;">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;margin:0 auto;background-color:#121c31;border:1px solid #374c78;border-radius:16px;overflow:hidden;">
+      <tr>
+        <td style="padding:28px 28px 20px;">
+          <p style="margin:0 0 8px;font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:#e4bd62;font-weight:700;">
+            BELLS BINGO &middot; CARD REMINDER
+          </p>
+          <h1 style="margin:0 0 12px;font-size:23px;line-height:1.25;color:#fbf6ea;">
+            Hey ${safeName}, submit your card for ${safeRoomName}!
+          </h1>
+          <div style="margin:0 0 18px;padding:14px 16px;background-color:#0f172a;border:1px solid #e4bd62;border-radius:12px;">
+            <p style="margin:0;font-size:14px;line-height:1.55;color:#fbf6ea;">
+              ${safeSummary}
+            </p>
+          </div>
+          ${
+            safeUrl
+              ? `<a href="${safeUrl}" style="display:inline-block;padding:13px 22px;background-color:#e4bd62;color:#0b1221;font-size:14px;font-weight:700;text-decoration:none;border-radius:12px;">Open ${safeRoomName}</a>`
+              : ''
+          }
+        </td>
+      </tr>
+      <tr>
+        <td style="padding:14px 28px 22px;border-top:1px solid #253454;font-size:12px;color:#99a3b8;line-height:1.45;">
+          Room code: <strong style="color:#e4bd62;">${safeRoomCode}</strong><br />
+          ${safeUrl ? `Direct link: <a href="${safeUrl}" style="color:#e4bd62;word-break:break-all;">${safeUrl}</a>` : ''}
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>`;
+}
+
+function buildReminderText(item: OutboxDocRecord): string {
+  const lines = [
+    `Bells Bingo — Card Submission Reminder`,
+    '',
+    `Hey ${item.recipientName},`,
+    item.summary,
+  ];
+  if (isSafeHttpUrl(item.actionUrl)) {
+    lines.push('', `Open ${item.roomName} (${item.roomCode}):`, item.actionUrl);
+  }
+  return lines.join('\n');
+}
+
 function extractRequestedRoomCodes(req: ApiRequest): string[] {
   const codes = new Set<string>();
   const addCode = (raw: unknown) => {
@@ -312,6 +376,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
   const baseUrl = resolveBaseUrl(req);
   const requestedRoomCodes = extractRequestedRoomCodes(req);
   let queuedCaptainAlerts = 0;
+  let queuedSubmissionReminders = 0;
 
   // Step 1: Refresh Captain pending action alerts for any explicitly requested room codes.
   // (Rooms collection stays non-listable for privacy; client activity also keeps emailOutbox synced.)
@@ -358,6 +423,62 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
       const disputes: EmailDisputeLike[] = disputesSnap.docs.map((d) => ({
         status: typeof d.data().status === 'string' ? d.data().status : 'open',
       }));
+
+      const squareCount =
+        typeof roomData.squareCount === 'number' &&
+        Number.isInteger(roomData.squareCount) &&
+        roomData.squareCount >= 3 &&
+        roomData.squareCount <= 10
+          ? roomData.squareCount
+          : 6;
+      const deadlineLabel = formatDateTimeLabel(
+        typeof roomData.submissionDeadlineAt === 'string' ? roomData.submissionDeadlineAt : null,
+      );
+
+      // Queue card submission reminders for approved players with email who haven't locked their card yet.
+      if (roomData.gameFinalised !== true) {
+        const reminderTargets = findUnsubmittedApprovedPlayersWithEmail(players);
+        for (const target of reminderTargets) {
+          const outboxId = buildSubmissionReminderOutboxDocId(roomCode, todayIso, target.id);
+          const outboxRef = doc(db, 'emailOutbox', outboxId);
+          const existingRem = await getDoc(outboxRef);
+          const filled = countFilledSquaresSimple(target.guesses);
+          const remSummary = deadlineLabel
+            ? `You've filled ${filled} of ${squareCount} squares in ${roomName}. Submission deadline: ${deadlineLabel}. Lock in your card before time runs out!`
+            : `You've filled ${filled} of ${squareCount} squares in ${roomName}. Submit your bingo card to lock it in!`;
+          const remSubject = `Bells Bingo: Submit your card for ${roomName} (${roomCode})`.slice(0, 160);
+          const personalUrl = `${baseUrl}/?room=${encodeURIComponent(roomCode)}&player=${encodeURIComponent(target.id)}`.slice(
+            0,
+            ACTION_URL_MAX,
+          );
+          if (!existingRem.exists()) {
+            await setDoc(outboxRef, {
+              recipientEmail: target.email.trim().toLowerCase(),
+              recipientName: target.name.trim().slice(0, 80) || 'Player',
+              type: 'card_submission_reminder',
+              roomCode,
+              roomName,
+              subject: remSubject,
+              summary: remSummary.slice(0, 400),
+              actionUrl: personalUrl,
+              status: 'pending',
+              digestDate: todayIso,
+              createdAt: serverTimestamp(),
+              sentAt: null,
+            });
+            queuedSubmissionReminders += 1;
+          } else if (existingRem.data().status === 'pending') {
+            await updateDoc(outboxRef, {
+              recipientEmail: target.email.trim().toLowerCase(),
+              recipientName: target.name.trim().slice(0, 80) || 'Player',
+              roomName,
+              subject: remSubject,
+              summary: remSummary.slice(0, 400),
+              actionUrl: personalUrl,
+            });
+          }
+        }
+      }
 
       const counts = computePendingCaptainCounts(players, disputes);
       if (counts.total === 0) continue;
@@ -425,28 +546,35 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
     }
   }
 
-  // Step 2: Query all pending outbox items and pool them by recipientEmail.
+  // Step 2: Query all pending outbox items.
+  // Captain/VC items are pooled into one daily digest per email; card_submission_reminder items send individually with tailored copy.
   const pendingSnap = await getDocs(
     query(collection(db, 'emailOutbox'), where('status', '==', 'pending'), limit(100)),
   );
   const pooled = new Map<string, { recipientName: string; items: OutboxDocRecord[] }>();
+  const reminders: OutboxDocRecord[] = [];
 
   for (const snap of pendingSnap.docs) {
     const data = snap.data();
     const recipientEmail =
       typeof data.recipientEmail === 'string' ? data.recipientEmail.trim().toLowerCase() : '';
     if (!isBasicValidEmail(recipientEmail)) continue;
+    const itemType: OutboxDocRecord['type'] =
+      data.type === 'vice_captain_assigned'
+        ? 'vice_captain_assigned'
+        : data.type === 'card_submission_reminder'
+          ? 'card_submission_reminder'
+          : 'captain_pending_actions';
     const item: OutboxDocRecord = {
       id: snap.id,
       recipientEmail,
       recipientName:
         typeof data.recipientName === 'string' && data.recipientName.trim()
           ? data.recipientName.trim().slice(0, 80)
-          : 'Captain',
-      type:
-        data.type === 'vice_captain_assigned'
-          ? 'vice_captain_assigned'
-          : 'captain_pending_actions',
+          : itemType === 'card_submission_reminder'
+            ? 'Player'
+            : 'Captain',
+      type: itemType,
       roomCode: typeof data.roomCode === 'string' ? data.roomCode : '',
       roomName: typeof data.roomName === 'string' ? data.roomName : 'Bells Bingo',
       subject:
@@ -454,12 +582,18 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
           ? data.subject.startsWith('Bells Bingo:')
             ? data.subject
             : `Bells Bingo: ${data.subject}`
-          : 'Bells Bingo: Pending review',
+          : itemType === 'card_submission_reminder'
+            ? 'Bells Bingo: Submit your card'
+            : 'Bells Bingo: Pending review',
       summary: typeof data.summary === 'string' ? data.summary : '',
       actionUrl: typeof data.actionUrl === 'string' ? data.actionUrl : baseUrl,
       status: 'pending',
       digestDate: typeof data.digestDate === 'string' ? data.digestDate : todayIso,
     };
+    if (itemType === 'card_submission_reminder') {
+      reminders.push(item);
+      continue;
+    }
     const existing = pooled.get(recipientEmail);
     if (existing) {
       existing.items.push(item);
@@ -473,11 +607,13 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
 
   const apiKey = process.env.RESEND_API_KEY?.trim();
   if (!apiKey) {
-    res.status(200).json({
+    res.status(503).json({
       queuedCaptainAlerts,
+      queuedSubmissionReminders,
       pendingOutboxItems: pendingSnap.size,
       digestsSent: 0,
-      reason: 'resend_not_configured',
+      remindersSent: 0,
+      error: 'Email delivery is not configured (missing RESEND_API_KEY).',
     });
     return;
   }
@@ -485,6 +621,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
   const fromAddress =
     process.env.EMAIL_FROM?.trim() || process.env.RESEND_FROM_EMAIL?.trim() || DEFAULT_FROM;
   let digestsSent = 0;
+  let remindersSent = 0;
   let itemsMarkedSent = 0;
   let itemsMarkedFailed = 0;
 
@@ -539,11 +676,55 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
     }
   }
 
-  res.status(200).json({
+  for (const item of reminders) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), RESEND_TIMEOUT_MS);
+    try {
+      const response = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from: fromAddress,
+          to: [item.recipientEmail],
+          subject: item.subject,
+          html: buildReminderHtml(item),
+          text: buildReminderText(item),
+        }),
+        signal: controller.signal,
+      });
+      const nextStatus: 'sent' | 'failed' = response.ok ? 'sent' : 'failed';
+      if (response.ok) remindersSent += 1;
+      try {
+        await updateDoc(doc(db, 'emailOutbox', item.id), {
+          status: nextStatus,
+          sentAt: nextStatus === 'sent' ? serverTimestamp() : null,
+        });
+        if (nextStatus === 'sent') itemsMarkedSent += 1;
+        else itemsMarkedFailed += 1;
+      } catch (updateErr) {
+        console.error(`[daily-emails] Failed updating reminder doc ${item.id}:`, updateErr);
+      }
+    } catch (sendErr) {
+      console.error('[daily-emails] Reminder send failed:', sendErr);
+      itemsMarkedFailed += 1;
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  }
+
+  const allFailed =
+    (pooled.size > 0 || reminders.length > 0) && digestsSent === 0 && remindersSent === 0;
+  res.status(allFailed ? 502 : 200).json({
     queuedCaptainAlerts,
+    queuedSubmissionReminders,
     pendingOutboxItems: pendingSnap.size,
     digestsSent,
+    remindersSent,
     itemsMarkedSent,
     itemsMarkedFailed,
+    ...(allFailed ? { error: 'Failed to send queued emails via Resend.' } : {}),
   });
 }

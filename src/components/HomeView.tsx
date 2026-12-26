@@ -60,6 +60,7 @@ export function HomeView({
   const [seasonYearInput, setSeasonYearInput] = useState<string>(
     String(LIMITS.DEFAULT_SEASON_YEAR),
   );
+  const [submissionDeadlineAt, setSubmissionDeadlineAt] = useState<string>('');
   const [showPin, setShowPin] = useState(true);
   const [creatorName, setCreatorName] = useState(userProfile.name);
   const [creatorEmail, setCreatorEmail] = useState(userProfile.email);
@@ -144,6 +145,13 @@ export function HomeView({
           ? parsedYear
           : normalizeSeasonYear(LIMITS.DEFAULT_SEASON_YEAR);
 
+      const cleanDeadline = submissionDeadlineAt.trim();
+      if (cleanDeadline && !LIMITS.FINISH_AT_PATTERN.test(cleanDeadline)) {
+        setError('Enter a valid submission deadline date and time.');
+        setSubmitting(false);
+        return;
+      }
+
       const created = await createRoom({
         groupName: trimmedGroupName,
         adminPin,
@@ -153,11 +161,13 @@ export function HomeView({
         creatorUserId: authUserId,
         squareCount,
         seasonYear: resolvedSeasonYear,
+        submissionDeadlineAt: cleanDeadline || null,
       });
       setGroupName('');
       setAdminPin('');
       setSquareCount(LIMITS.SQUARE_COUNT_DEFAULT);
       setSeasonYearInput(String(LIMITS.DEFAULT_SEASON_YEAR));
+      setSubmissionDeadlineAt('');
       setPhotoError(null);
       setEditingProfileInline(false);
       onRoomCreated(created);
@@ -370,6 +380,25 @@ export function HomeView({
               />
               <p className="text-xs text-ink-subtle mt-1.5">
                 Defaults to {LIMITS.DEFAULT_SEASON_YEAR} — set to {LIMITS.DEFAULT_SEASON_YEAR + 1} for next season.
+              </p>
+            </div>
+
+            <div>
+              <label
+                htmlFor="submission-deadline"
+                className="block text-sm font-medium text-ink mb-1.5"
+              >
+                Bingo Card Submission Deadline <span className="text-ink-subtle font-normal">(optional)</span>
+              </label>
+              <input
+                id="submission-deadline"
+                type="datetime-local"
+                value={submissionDeadlineAt}
+                onChange={(e) => setSubmissionDeadlineAt(e.target.value)}
+                className="w-full min-h-[48px] px-4 py-3 rounded-xl bg-canvas border border-line-strong text-sm font-tabular text-ink focus:outline-none focus:border-gold"
+              />
+              <p className="text-xs text-ink-subtle mt-1.5">
+                Local time. Great if your group wants to start later in the year — we&apos;ll include it in submission reminders.
               </p>
             </div>
 

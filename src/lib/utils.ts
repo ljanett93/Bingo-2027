@@ -479,6 +479,30 @@ export function parseFinishAtDate(
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
+export function normalizeOptionalDateTime(value: unknown): string | null {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (LIMITS.FINISH_AT_PATTERN.test(trimmed)) {
+      return trimmed;
+    }
+  }
+  return null;
+}
+
+export function formatOptionalDateTime(value: string | null | undefined): string | null {
+  const safe = normalizeOptionalDateTime(value);
+  if (!safe) return null;
+  const date = parseFinishAtDate(safe);
+  if (!date) return safe;
+  const dateText = new Intl.DateTimeFormat('en-GB', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  }).format(date);
+  const timeText = safe.slice(11, 16);
+  return `${dateText}, ${timeText}`;
+}
+
 export function formatFinishAt(
   finishAt: string | null | undefined,
   seasonYear?: number,

@@ -15,7 +15,10 @@ export type DisputeKind = 'bingo_claim' | 'card_challenge' | 'granted_bingo_chal
 export type DisputeStatus = 'open' | 'awaiting_captain' | 'resolved';
 export type DisputeOutcome = 'granted' | 'rejected' | 'kept' | 'removed' | 'claim_removed';
 export type DisputeVoteChoice = 'keep' | 'remove';
-export type EmailOutboxType = 'captain_pending_actions' | 'vice_captain_assigned';
+export type EmailOutboxType =
+  | 'captain_pending_actions'
+  | 'vice_captain_assigned'
+  | 'card_submission_reminder';
 export type EmailOutboxStatus = 'pending' | 'sent' | 'failed';
 
 export interface EmailOutboxPendingCounts {
@@ -84,6 +87,8 @@ export interface Room {
   viceCaptainId?: string | null;
   delegatedToVice?: boolean;
   finishAt?: string | null;
+  startAt?: string | null;
+  submissionDeadlineAt?: string | null;
   gameFinalised?: boolean;
   gameFinalisedAt?: Timestamp | null;
   seasonYear?: number;
