@@ -962,11 +962,7 @@ service cloud.firestore {
         && creatorUserIdUnchanged()
         && (
           incoming().diff(existing()).affectedKeys().hasOnly(['locked'])
-          || (
-            existing().locked == false
-            && incoming().locked == false
-            && incoming().diff(existing()).affectedKeys().hasOnly(['squareCount'])
-          )
+          || incoming().diff(existing()).affectedKeys().hasOnly(['squareCount'])
           || incoming().diff(existing()).affectedKeys().hasOnly(['revealBoardsEarly'])
           || (
             (!('wallRevealPosted' in existing()) || existing().wallRevealPosted == false)
@@ -1208,10 +1204,9 @@ service cloud.firestore {
               ])
               && hasNoFactCheckFlags(incoming())
             )
-            // Action 10: Atomic trim of a player's guesses when Group Captain reduces room squareCount while unlocked.
+            // Action 10: Atomic trim of a player's guesses when Group Admin reduces room squareCount.
             || (
               existing().status in ['pending', 'approved', 'rejected']
-              && getRoom(roomCode).locked == false
               && incoming().diff(existing()).affectedKeys().hasOnly(['guesses', 'factCheckFlags'])
               && incoming().guesses.size() < existing().guesses.size()
               && incoming().guesses.size() == getAfterSquareCount(roomCode)

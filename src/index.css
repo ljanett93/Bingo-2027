@@ -213,20 +213,27 @@
 }
 
 @page {
-  size: A3 landscape;
-  margin: 0;
+  size: A3;
+  margin: 12mm;
 }
 
 @media print {
   html,
   body {
-    width: 420mm;
-    min-height: 297mm;
+    width: auto !important;
+    min-height: 0 !important;
     margin: 0 !important;
     padding: 0 !important;
-    background-color: #0b1221 !important;
+    background-color: #ffffff !important;
     background-image: none !important;
+    color: #0b1221 !important;
+    color-scheme: light !important;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
+  }
+
+  .a3-print-card {
+    break-inside: avoid;
+    page-break-inside: avoid;
   }
 }

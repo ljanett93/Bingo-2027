@@ -82,7 +82,6 @@ import {
   fireSquareConfetti,
   formatFinishAt,
   formatIsoTimestampDate,
-  formatOptionalDateTime,
   getCoAdminPowersForRoom,
   getDisputeKindLabel,
   getDisputeOutcomeLabel,
@@ -134,6 +133,7 @@ interface CoordinatorDrawerProps {
   onSelectAdminItem?: (item: AdminHubItem) => void;
   onOpenPlayerBoard: (playerId: string) => void;
   onOpenTribunalDispute?: (disputeId: string) => void;
+  onOpenA3Print?: () => void;
   onStartExportA3: () => void;
   onCelebrate: (message: string) => void;
   suspendEscape?: boolean;
@@ -175,6 +175,7 @@ export function CoordinatorDrawer({
   onSelectAdminItem,
   onOpenPlayerBoard,
   onOpenTribunalDispute,
+  onOpenA3Print,
   onStartExportA3,
   onCelebrate,
   suspendEscape = false,
@@ -183,8 +184,17 @@ export function CoordinatorDrawer({
   onUnlock,
   onLockPanel,
 }: CoordinatorDrawerProps) {
+  const [adminTab, setAdminTab] = useState<'reviews' | 'group-admin'>(() =>
+    initialView === 'dates' || initialView === 'vice-captain' ? 'group-admin' : 'reviews',
+  );
   const [view, setView] = useState<CaptainView>(initialView);
   const [selectedBoardId, setSelectedBoardId] = useState<string | null>(null);
+  const [showAllBoardsDetail, setShowAllBoardsDetail] = useState(false);
+  const [showDeclinedRequests, setShowDeclinedRequests] = useState(false);
+  const [dateSaveStatus, setDateSaveStatus] = useState<{
+    state: 'saving' | 'saved' | 'error';
+    label: string;
+  } | null>(null);
   const [selectedTribunalSquareIdx, setSelectedTribunalSquareIdx] = useState<number>(0);
   const [squareReviewBusyIdx, setSquareReviewBusyIdx] = useState<number | null>(null);
   const [rejectingSquareIdx, setRejectingSquareIdx] = useState<number | null>(null);
@@ -313,18 +323,16 @@ export function CoordinatorDrawer({
 
   const finishPassed = hasFinishAtPassed(room.finishAt, seasonYear);
   const formattedFinishAt = formatFinishAt(room.finishAt, seasonYear);
-  const formattedStartAt = formatOptionalDateTime(room.startAt);
-  const formattedDeadlineAt = formatOptionalDateTime(room.submissionDeadlineAt);
   const isGameFinalised = Boolean(room.gameFinalised);
 
-  const hasLockedPlayerBoard = useMemo(
+  const lockedBoardCount = useMemo(
     () =>
-      allKnownPlayers.some(
+      allKnownPlayers.filter(
         (p) => p.boardStatus === 'locked' || p.boardLocked === true,
-      ),
+      ).length,
     [allKnownPlayers],
   );
-  const boardSizeLocked = room.locked || hasLockedPlayerBoard;
+  const hasLockedPlayerBoard = lockedBoardCount > 0;
   const wallReveal = useMemo(
     () => getRoomWallRevealState(room, approvedPlayers),
     [room, approvedPlayers],
@@ -407,10 +415,6 @@ export function CoordinatorDrawer({
     () => findUnsubmittedApprovedPlayersWithEmail(approvedPlayers),
     [approvedPlayers],
   );
-  const unsubmittedApprovedCount = useMemo(
-    () => approvedPlayers.filter((p) => !p.boardLocked).length,
-    [approvedPlayers],
-  );
 
   const activeLeaderPlayer = activeVicePlayer ?? originalCaptainPlayer;
   const activeLeaderMissingEmail =
@@ -438,9 +442,17 @@ export function CoordinatorDrawer({
   useEffect(() => {
     if (open) {
       setView(initialView);
+      setAdminTab(
+        initialView === 'dates' || initialView === 'vice-captain' ? 'group-admin' : 'reviews',
+      );
+      setShowAllBoardsDetail(initialView === 'review-boards');
       return;
     }
     setView('menu');
+    setAdminTab('reviews');
+    setShowAllBoardsDetail(false);
+    setShowDeclinedRequests(false);
+    setDateSaveStatus(null);
     setSelectedBoardId(null);
     setPinInput('');
     setPinError(null);
@@ -498,7 +510,7 @@ export function CoordinatorDrawer({
   useEffect(() => {
     setBoardSizeDraft(squareCount);
     setConfirmTrimOpen(false);
-  }, [squareCount, boardSizeLocked]);
+  }, [squareCount]);
 
   useEffect(() => {
     if (selectedBoardPlayer) {
@@ -548,18 +560,6 @@ export function CoordinatorDrawer({
     startAtDraft !== normalizedStartAt ||
     deadlineAtDraft !== normalizedDeadlineAt ||
     finishAtDraft !== normalizedFinishAt;
-
-  const goBack = () => {
-    setActionError(null);
-    setActionNote(null);
-    setReminderError(null);
-    setReminderSuccess(null);
-    if (selectedBoardId) {
-      setSelectedBoardId(null);
-      return;
-    }
-    setView('menu');
-  };
 
   const handlePinSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -1116,6 +1116,63 @@ export function CoordinatorDrawer({
     }
   };
 
+  const formatSavedClock = () => {
+    try {
+      return new Intl.DateTimeFormat('en-GB', {
+        hour: '2-digit',
+        minute: '2-digit',
+      }).format(new Date());
+    } catch {
+      return 'just now';
+    }
+  };
+
+  const persistSingleDateChange = async (
+    field: 'startAt' | 'submissionDeadlineAt' | 'finishAt',
+    rawValue: string,
+  ) => {
+    if (isGameFinalised || !canAdjustDates) return;
+    const trimmed = rawValue.trim();
+    if (field === 'finishAt') {
+      if (!trimmed || !LIMITS.FINISH_AT_PATTERN.test(trimmed)) {
+        setDateSaveStatus({ state: 'error', label: 'Choose a valid end date & time.' });
+        return;
+      }
+      if (trimmed === normalizedFinishAt) return;
+    } else if (trimmed && !LIMITS.FINISH_AT_PATTERN.test(trimmed)) {
+      setDateSaveStatus({
+        state: 'error',
+        label:
+          field === 'startAt'
+            ? 'Choose a valid start date & time.'
+            : 'Choose a valid deadline date & time.',
+      });
+      return;
+    } else {
+      const currentVal = field === 'startAt' ? normalizedStartAt : normalizedDeadlineAt;
+      if (trimmed === currentVal) return;
+    }
+
+    setSavingDates(true);
+    setDateSaveStatus({ state: 'saving', label: 'Saving...' });
+    setActionError(null);
+    try {
+      await updateRoomDates(room.code, {
+        [field]: field === 'finishAt' ? trimmed : trimmed || null,
+      });
+      setDateSaveStatus({
+        state: 'saved',
+        label: `Updated at ${formatSavedClock()}`,
+      });
+    } catch (err) {
+      const msg = formatFirestoreUserMessage(err);
+      setDateSaveStatus({ state: 'error', label: msg });
+      setActionError(msg);
+    } finally {
+      setSavingDates(false);
+    }
+  };
+
   const handleSaveDates = async (e: FormEvent) => {
     e.preventDefault();
     if (isGameFinalised || !datesDirty) return;
@@ -1123,28 +1180,35 @@ export function CoordinatorDrawer({
     setActionNote(null);
 
     if (startAtDraft && !LIMITS.FINISH_AT_PATTERN.test(startAtDraft)) {
-      setActionError('Choose a valid start date and time.');
+      setDateSaveStatus({ state: 'error', label: 'Choose a valid start date and time.' });
       return;
     }
     if (deadlineAtDraft && !LIMITS.FINISH_AT_PATTERN.test(deadlineAtDraft)) {
-      setActionError('Choose a valid submission deadline date and time.');
+      setDateSaveStatus({
+        state: 'error',
+        label: 'Choose a valid submission deadline date and time.',
+      });
       return;
     }
     if (!LIMITS.FINISH_AT_PATTERN.test(finishAtDraft)) {
-      setActionError('Choose a valid finish date and time.');
+      setDateSaveStatus({ state: 'error', label: 'Choose a valid end date and time.' });
       return;
     }
 
     setSavingDates(true);
+    setDateSaveStatus({ state: 'saving', label: 'Saving...' });
     try {
       await updateRoomDates(room.code, {
         startAt: startAtDraft || null,
         submissionDeadlineAt: deadlineAtDraft || null,
         finishAt: finishAtDraft,
       });
+      setDateSaveStatus({ state: 'saved', label: `Updated at ${formatSavedClock()}` });
       setActionNote('Group dates and times saved.');
     } catch (err) {
-      setActionError(formatFirestoreUserMessage(err));
+      const msg = formatFirestoreUserMessage(err);
+      setDateSaveStatus({ state: 'error', label: msg });
+      setActionError(msg);
     } finally {
       setSavingDates(false);
     }
@@ -1231,20 +1295,20 @@ export function CoordinatorDrawer({
   };
 
   const handleSelectBoardSize = (nextCount: number) => {
-    if (boardSizeLocked || savingBoardSize || nextCount === squareCount) return;
+    if (savingBoardSize || nextCount === squareCount) return;
     setActionError(null);
     setActionNote(null);
-    if (nextCount < squareCount) {
-      const hasTextPastNext = allKnownPlayers.some((p) =>
+    const hasTextPastNext =
+      nextCount < squareCount &&
+      allKnownPlayers.some((p) =>
         p.guesses
           .slice(nextCount)
           .some((g) => g.text.trim().length > 0 || getGuessStatus(g) !== 'open'),
       );
-      if (hasTextPastNext) {
-        setBoardSizeDraft(nextCount);
-        setConfirmTrimOpen(true);
-        return;
-      }
+    if (hasLockedPlayerBoard || hasTextPastNext || room.locked) {
+      setBoardSizeDraft(nextCount);
+      setConfirmTrimOpen(true);
+      return;
     }
     setBoardSizeDraft(nextCount);
     setConfirmTrimOpen(false);
@@ -1408,28 +1472,22 @@ export function CoordinatorDrawer({
     }
   };
 
+  const reviewsTabBadgeCount = reviewBoardsBadgeCount + approvalsBadgeCount;
+
   const headerTitle = !unlocked
     ? 'Admin Page'
     : selectedBoardPlayer
       ? selectedBoardPlayer.name
-      : view === 'review-boards'
-        ? 'Review Boards'
-        : view === 'approvals'
-          ? 'Approvals'
-          : view === 'dates'
-            ? 'Adjust Dates & Times'
-            : view === 'vice-captain'
-              ? 'Co-admin'
-              : isCurrentCoAdmin
-                ? 'Co-admin Page'
-                : 'Admin Page';
+      : isCurrentCoAdmin
+        ? 'Co-admin Page'
+        : 'Admin Page';
 
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-labelledby="coordinator-title"
-      className="fixed inset-x-0 top-14 bottom-0 z-40 flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className="fixed inset-x-0 top-14 bottom-0 z-40 flex items-end sm:items-center justify-center p-0 sm:p-4 print:hidden"
     >
       <button
         type="button"
@@ -1440,39 +1498,41 @@ export function CoordinatorDrawer({
 
       <div className="relative w-full sm:max-w-lg max-h-[calc(100dvh-4.25rem)] sm:max-h-[calc(100dvh-6rem)] bg-surface border border-line-strong rounded-t-3xl sm:rounded-2xl flex flex-col overflow-hidden animate-sheet-up">
         {/* Header */}
-        <div className="px-5 sm:px-6 pt-3 sm:pt-5 pb-4 border-b border-line shrink-0">
+        <div className="px-5 sm:px-6 pt-3 sm:pt-5 pb-3.5 border-b border-line shrink-0 space-y-3">
           <div
             aria-hidden="true"
-            className="sm:hidden w-10 h-1 rounded-full bg-line-strong mx-auto mb-3"
+            className="sm:hidden w-10 h-1 rounded-full bg-line-strong mx-auto mb-1"
           />
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
-              {unlocked && view !== 'menu' ? (
+              {unlocked && selectedBoardPlayer ? (
                 <button
                   type="button"
-                  onClick={goBack}
+                  onClick={() => {
+                    setActionError(null);
+                    setActionNote(null);
+                    setSelectedBoardId(null);
+                  }}
                   className="-ml-1 mb-1 px-1 py-0.5 inline-flex items-center gap-1 text-xs font-medium text-gold-bright hover:underline underline-offset-2 rounded-md"
                 >
                   <ArrowLeft className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  <span>{selectedBoardPlayer ? 'Back to Review Boards' : 'Back to Admin Panel'}</span>
+                  <span>Back to Reviews &amp; Approvals</span>
                 </button>
               ) : (
-                <p className="text-xs text-ink-subtle truncate mb-1">{room.name}</p>
+                <p className="text-xs text-ink-subtle truncate mb-0.5">{room.name}</p>
               )}
-              <h2
-                id="coordinator-title"
-                className="text-xl sm:text-2xl font-bold text-ink flex items-center gap-2 truncate"
-              >
-                {unlocked && view === 'menu' && (
-                  <ShieldCheck className="w-5 h-5 text-gold shrink-0" aria-hidden="true" />
-                )}
-                <span className="truncate">{headerTitle}</span>
-              </h2>
-              {view === 'menu' && (
-                <div className="mt-2">
-                  <RoomCodeBadge roomCode={room.code} size="sm" />
-                </div>
-              )}
+              <div className="flex flex-wrap items-center gap-2">
+                <h2
+                  id="coordinator-title"
+                  className="text-xl sm:text-2xl font-bold text-ink flex items-center gap-2 truncate"
+                >
+                  {unlocked && !selectedBoardPlayer && (
+                    <ShieldCheck className="w-5 h-5 text-gold shrink-0" aria-hidden="true" />
+                  )}
+                  <span className="truncate">{headerTitle}</span>
+                </h2>
+                {!selectedBoardPlayer && <RoomCodeBadge roomCode={room.code} size="sm" />}
+              </div>
             </div>
             <button
               type="button"
@@ -1483,6 +1543,65 @@ export function CoordinatorDrawer({
               <X className="w-5 h-5" aria-hidden="true" />
             </button>
           </div>
+
+          {/* Two Clear Admin Tabs */}
+          {unlocked && !selectedBoardPlayer && (
+            <div
+              role="tablist"
+              aria-label="Admin sections"
+              className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-canvas border border-line"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={adminTab === 'reviews'}
+                onClick={() => {
+                  setActionError(null);
+                  setActionNote(null);
+                  setAdminTab('reviews');
+                  setView('menu');
+                }}
+                className={`min-h-[38px] px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap ${
+                  adminTab === 'reviews'
+                    ? 'bg-gold text-gold-ink'
+                    : 'text-ink-muted hover:text-ink'
+                }`}
+              >
+                <span className="truncate">Reviews &amp; Approvals</span>
+                {reviewsTabBadgeCount > 0 && (
+                  <span
+                    className={`inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-bold font-tabular leading-none shrink-0 ${
+                      adminTab === 'reviews'
+                        ? 'bg-gold-ink text-gold'
+                        : 'bg-gold text-gold-ink'
+                    }`}
+                  >
+                    {reviewsTabBadgeCount}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={adminTab === 'group-admin'}
+                onClick={() => {
+                  setActionError(null);
+                  setActionNote(null);
+                  setReminderError(null);
+                  setReminderSuccess(null);
+                  setAdminTab('group-admin');
+                  setView('menu');
+                }}
+                className={`min-h-[38px] px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap ${
+                  adminTab === 'group-admin'
+                    ? 'bg-gold text-gold-ink'
+                    : 'text-ink-muted hover:text-ink'
+                }`}
+              >
+                <span className="truncate">Group Admin</span>
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Body */}
@@ -1561,8 +1680,8 @@ export function CoordinatorDrawer({
                 </p>
               )}
 
-              {/* MAIN MENU — Pooled Pending Tasks strip + 4 clean high-level options */}
-              {view === 'menu' && (
+              {/* TAB 1: REVIEWS & APPROVALS */}
+              {adminTab === 'reviews' && !selectedBoardPlayer && (
                 <>
                   {adminSummary && onRefreshAdminSummary && onSelectAdminItem && (
                     <PendingTasksStrip
@@ -1612,195 +1731,274 @@ export function CoordinatorDrawer({
                     </form>
                   )}
 
+                  {/* Pending Member Approvals */}
                   <div className="space-y-2.5">
-                    <button
-                      type="button"
-                      disabled={!canReviewBoards}
-                      onClick={() => {
-                        setActionError(null);
-                        setActionNote(null);
-                        setView('review-boards');
-                      }}
-                      className="w-full p-4 rounded-2xl bg-surface-muted/55 border border-line hover:border-gold/70 hover:bg-surface-muted/90 disabled:opacity-50 disabled:hover:border-line disabled:cursor-not-allowed transition-colors flex items-center gap-3.5 text-left"
-                    >
-                      <div className="w-10 h-10 rounded-xl bg-gold-soft border border-gold/50 flex items-center justify-center text-gold-bright shrink-0">
-                        <ClipboardCheck className="w-5 h-5" aria-hidden="true" />
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2">
-                          <span className="text-sm sm:text-base font-semibold text-ink">
-                            Review Boards
-                          </span>
-                          {canReviewBoards && reviewBoardsBadgeCount > 0 && (
-                            <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-gold text-gold-ink text-[11px] font-bold font-tabular">
-                              {reviewBoardsBadgeCount}
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-xs text-ink-subtle mt-0.5 truncate">
-                          {!canReviewBoards
-                            ? 'Not delegated by Group Admin'
-                            : reviewBoardsBadgeCount === 0
-                              ? 'All submitted cards and claims are up to date'
-                              : `${pendingSubmittedBoards.length} ${
-                                  pendingSubmittedBoards.length === 1 ? 'board' : 'boards'
-                                }${
-                                  pendingClaims.length > 0
-                                    ? ` · ${pendingClaims.length} ${
-                                        pendingClaims.length === 1 ? 'claim' : 'claims'
-                                      }`
-                                    : ''
-                                }${
-                                  escalatedDisputes.length > 0
-                                    ? ` · ${escalatedDisputes.length} tie-break`
-                                    : ''
-                                }${
-                                  pendingReplacements.length > 0
-                                    ? ` · ${pendingReplacements.length} replace`
-                                    : ''
-                                }`}
-                        </p>
-                      </div>
-                      <ChevronRight className="w-4 h-4 text-ink-subtle shrink-0" aria-hidden="true" />
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={!canApproveMembers}
-                      onClick={() => {
-                        setActionError(null);
-                        setActionNote(null);
-                        setView('approvals');
-                      }}
-                      className="w-full p-4 rounded-2xl bg-surface-muted/55 border border-line hover:border-gold/70 hover:bg-surface-muted/90 disabled:opacity-50 disabled:hover:border-line disabled:cursor-not-allowed transition-colors flex items-center gap-3.5 text-left"
-                    >
-                      <div className="w-10 h-10 rounded-xl bg-pine-soft/75 border border-pine-line flex items-center justify-center text-pine-ink shrink-0">
-                        <UserPlus className="w-5 h-5" aria-hidden="true" />
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2">
-                          <span className="text-sm sm:text-base font-semibold text-ink">
-                            Approvals
-                          </span>
-                          {canApproveMembers && approvalsBadgeCount > 0 && (
-                            <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-gold text-gold-ink text-[11px] font-bold font-tabular">
-                              {approvalsBadgeCount}
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-xs text-ink-subtle mt-0.5 truncate">
-                          {!canApproveMembers
-                            ? 'Not delegated by Group Admin'
-                            : approvalsBadgeCount === 0
-                              ? 'No pending member join requests'
-                              : `${approvalsBadgeCount} ${
-                                  approvalsBadgeCount === 1 ? 'person waiting' : 'people waiting'
-                                } to join`}
-                        </p>
-                      </div>
-                      <ChevronRight className="w-4 h-4 text-ink-subtle shrink-0" aria-hidden="true" />
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={!canAdjustDates}
-                      onClick={() => {
-                        setActionError(null);
-                        setActionNote(null);
-                        setReminderError(null);
-                        setReminderSuccess(null);
-                        setView('dates');
-                      }}
-                      className="w-full p-4 rounded-2xl bg-surface-muted/55 border border-line hover:border-gold/70 hover:bg-surface-muted/90 disabled:opacity-50 disabled:hover:border-line disabled:cursor-not-allowed transition-colors flex items-center gap-3.5 text-left"
-                    >
-                      <div className="w-10 h-10 rounded-xl bg-amber-bg/85 border border-amber-line flex items-center justify-center text-amber-ink shrink-0">
-                        <CalendarClock className="w-5 h-5" aria-hidden="true" />
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2">
-                          <span className="text-sm sm:text-base font-semibold text-ink">
-                            Adjust Dates &amp; Times
-                          </span>
-                          {canAdjustDates && unsubmittedApprovedCount > 0 && (
-                            <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-amber-bg border border-amber-line text-amber-ink text-[11px] font-bold font-tabular">
-                              {unsubmittedApprovedCount}
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-xs text-ink-subtle mt-0.5 truncate font-tabular">
-                          {!canAdjustDates
-                            ? 'Not delegated by Group Admin'
-                            : formattedDeadlineAt
-                              ? `Deadline: ${formattedDeadlineAt}`
-                              : formattedStartAt
-                                ? `Starts: ${formattedStartAt}`
-                                : `Start date, submission deadline & reminders`}
-                        </p>
-                      </div>
-                      <ChevronRight className="w-4 h-4 text-ink-subtle shrink-0" aria-hidden="true" />
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActionError(null);
-                        setActionNote(null);
-                        setView('vice-captain');
-                      }}
-                      className="w-full p-4 rounded-2xl bg-surface-muted/55 border border-line hover:border-gold/70 hover:bg-surface-muted/90 transition-colors flex items-center gap-3.5 text-left"
-                    >
-                      <div className="w-10 h-10 rounded-xl bg-surface border border-line-strong flex items-center justify-center text-gold shrink-0">
-                        <UserCheck className="w-5 h-5" aria-hidden="true" />
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <span className="text-sm sm:text-base font-semibold text-ink block">
-                          Co-admin
-                        </span>
-                        <p className="text-xs text-ink-subtle mt-0.5 truncate">
-                          {activeVicePlayer
-                            ? `Delegated to ${activeVicePlayer.name}`
-                            : 'Assign or delegate Co-admin powers'}
-                        </p>
-                      </div>
-                      <ChevronRight className="w-4 h-4 text-ink-subtle shrink-0" aria-hidden="true" />
-                    </button>
-                  </div>
-
-                  {/* Quick group links */}
-                  <div className="grid grid-cols-2 gap-2.5 pt-2">
-                    <button
-                      type="button"
-                      onClick={handleCopyInvite}
-                      className="min-h-[42px] px-3 py-2 rounded-xl bg-canvas/85 border border-line-strong text-xs font-semibold text-ink hover:border-gold/60 transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
-                    >
-                      {copiedInvite ? (
-                        <>
-                          <Check className="w-3.5 h-3.5 text-pine-ink shrink-0" aria-hidden="true" />
-                          <span>Link Copied</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="w-3.5 h-3.5 text-gold-bright shrink-0" aria-hidden="true" />
-                          <span>Copy Invite</span>
-                        </>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-subtle font-tabular flex items-center gap-1.5">
+                        <UserPlus className="w-3.5 h-3.5 text-pine-ink shrink-0" aria-hidden="true" />
+                        <span>Member Approvals ({pendingJoinRequests.length})</span>
+                      </h3>
+                      {canApproveMembers && pendingJoinRequests.length >= 2 && (
+                        <button
+                          type="button"
+                          disabled={bulkBusy}
+                          onClick={() =>
+                            setBulkConfirmState({
+                              kind: 'approvals',
+                              count: pendingJoinRequests.length,
+                            })
+                          }
+                          className="min-h-[30px] px-2.5 py-1 rounded-lg bg-gold text-gold-ink text-[11px] font-semibold hover:bg-gold-hover disabled:opacity-60 inline-flex items-center gap-1 font-tabular"
+                        >
+                          <Check className="w-3 h-3 shrink-0" aria-hidden="true" />
+                          <span>Approve All ({pendingJoinRequests.length})</span>
+                        </button>
                       )}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={approvedPlayers.length === 0}
-                      onClick={onStartExportA3}
-                      className="min-h-[42px] px-3 py-2 rounded-xl bg-canvas/85 border border-line-strong text-xs font-semibold text-ink hover:border-gold/60 disabled:opacity-45 transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
-                    >
-                      <Printer className="w-3.5 h-3.5 text-gold-bright shrink-0" aria-hidden="true" />
-                      <span>Export A3</span>
-                    </button>
+                    </div>
+                    {!canApproveMembers ? (
+                      <p className="text-xs text-ink-subtle rounded-xl bg-canvas/55 border border-line px-3.5 py-2.5">
+                        Member approvals are not delegated to you by the Group Admin.
+                      </p>
+                    ) : pendingJoinRequests.length === 0 ? (
+                      <p className="text-xs text-ink-subtle rounded-xl bg-canvas/45 border border-line/80 px-3.5 py-2.5">
+                        No pending member join requests.
+                      </p>
+                    ) : (
+                      <ul className="space-y-2">
+                        {pendingJoinRequests.map((player) => {
+                          const isBusy = busyId === player.id;
+                          const isSelf = isSelfRow(player);
+                          return (
+                            <li
+                              key={player.id}
+                              className="rounded-2xl bg-surface-muted/55 border border-line px-3.5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                            >
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <PlayerAvatar
+                                  name={player.name}
+                                  photoUrl={player.photoUrl}
+                                  size="sm"
+                                />
+                                <div className="min-w-0">
+                                  <p className="text-sm font-semibold text-ink truncate">
+                                    {player.name}
+                                    {isSelf && <span className="font-normal text-gold-bright"> (You)</span>}
+                                  </p>
+                                  <p className="text-xs text-ink-subtle font-tabular">
+                                    {countWritten(player.guesses)}/{squareCount} squares drafted
+                                  </p>
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => void handleStatusChange(player, 'approved')}
+                                  className="flex-1 sm:flex-none min-h-[34px] px-3 py-1 rounded-lg bg-gold text-gold-ink text-xs font-semibold hover:bg-gold-hover disabled:opacity-60 inline-flex items-center justify-center gap-1"
+                                >
+                                  {isBusy ? (
+                                    <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                                  ) : (
+                                    <Check className="w-3 h-3" aria-hidden="true" />
+                                  )}
+                                  <span>Approve</span>
+                                </button>
+                                {!isSelf && (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => void handleStatusChange(player, 'rejected')}
+                                    className="flex-1 sm:flex-none min-h-[34px] px-3 py-1 rounded-lg bg-surface border border-rose-line/70 text-rose-accent text-xs font-semibold hover:bg-rose-bg disabled:opacity-60 inline-flex items-center justify-center gap-1"
+                                  >
+                                    <Ban className="w-3 h-3" aria-hidden="true" />
+                                    <span>Decline</span>
+                                  </button>
+                                )}
+                              </div>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+
+                    {canApproveMembers && sortedRejected.length > 0 && (
+                      <div>
+                        <button
+                          type="button"
+                          onClick={() => setShowDeclinedRequests((v) => !v)}
+                          className="text-[11px] font-medium text-ink-subtle hover:text-gold-bright inline-flex items-center gap-1"
+                        >
+                          <ChevronDown
+                            className={`w-3.5 h-3.5 transition-transform ${showDeclinedRequests ? 'rotate-180' : ''}`}
+                            aria-hidden="true"
+                          />
+                          <span>Declined Requests ({sortedRejected.length})</span>
+                        </button>
+                        {showDeclinedRequests && (
+                          <ul className="mt-2 divide-y divide-line rounded-2xl bg-canvas/55 border border-line overflow-hidden">
+                            {sortedRejected.map((player) => {
+                              const isBusy = busyId === player.id;
+                              return (
+                                <li
+                                  key={player.id}
+                                  className="px-3.5 py-2.5 flex items-center justify-between gap-2.5"
+                                >
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <PlayerAvatar name={player.name} photoUrl={player.photoUrl} size="xs" />
+                                    <span className="text-xs font-medium text-ink truncate">{player.name}</span>
+                                  </div>
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => void handleStatusChange(player, 'approved')}
+                                      className="min-h-[30px] px-2.5 py-1 rounded-lg bg-gold text-gold-ink text-[11px] font-semibold"
+                                    >
+                                      Approve
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => void handleStatusChange(player, 'pending')}
+                                      className="min-h-[30px] px-2 py-1 rounded-lg bg-surface-muted border border-line-strong text-[11px] text-ink"
+                                    >
+                                      Pending
+                                    </button>
+                                  </div>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        )}
+                      </div>
+                    )}
                   </div>
 
-                  {/* Compact Read-Only Approved Players List */}
+                  {/* Submitted Boards for Square-by-Square Review */}
+                  <div className="pt-4 border-t border-line space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-subtle font-tabular flex items-center gap-1.5">
+                        <ClipboardCheck className="w-3.5 h-3.5 text-gold shrink-0" aria-hidden="true" />
+                        <span>Boards Awaiting Review ({pendingSubmittedBoards.length})</span>
+                      </h3>
+                      <div className="flex items-center gap-2">
+                        {canReviewBoards && pendingSubmittedBoards.length > 0 && (
+                          <button
+                            type="button"
+                            disabled={bulkBusy}
+                            onClick={() =>
+                              setBulkConfirmState({
+                                kind: 'boards',
+                                count: pendingSubmittedBoards.length,
+                              })
+                            }
+                            className="min-h-[30px] px-2.5 py-1 rounded-lg bg-gold text-gold-ink text-[11px] font-semibold hover:bg-gold-hover disabled:opacity-60 inline-flex items-center gap-1 font-tabular"
+                          >
+                            <Check className="w-3 h-3 shrink-0" aria-hidden="true" />
+                            <span>Approve All ({pendingSubmittedBoards.length})</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    {!canReviewBoards ? (
+                      <p className="text-xs text-ink-subtle rounded-xl bg-canvas/55 border border-line px-3.5 py-2.5">
+                        Board reviews are not delegated to you by the Group Admin.
+                      </p>
+                    ) : (
+                      <>
+                        {pendingSubmittedBoards.length === 0 ? (
+                          <p className="text-xs text-ink-subtle rounded-xl bg-canvas/45 border border-line/80 px-3.5 py-2.5">
+                            No submitted bingo cards waiting for review right now.
+                          </p>
+                        ) : (
+                          <ul className="space-y-2">
+                            {pendingSubmittedBoards.map((player) => {
+                              const writtenCount = countWritten(player.guesses);
+                              const flagCount = player.factCheckFlags?.length ?? 0;
+                              const boardSummary = summarizeBoardReview(player.guesses, false);
+                              const hasStartedReview =
+                                boardSummary.approved > 0 ||
+                                boardSummary.queried > 0 ||
+                                boardSummary.rejected > 0 ||
+                                boardSummary.tribunal > 0;
+                              return (
+                                <li key={player.id}>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setActionError(null);
+                                      setActionNote(null);
+                                      setSelectedTribunalSquareIdx(0);
+                                      setRejectingSquareIdx(null);
+                                      setSquareRejectNote('');
+                                      setQueryingSquareIdx(null);
+                                      setSquareQueryNote('');
+                                      setSelectedBoardId(player.id);
+                                    }}
+                                    className="w-full px-3.5 py-3 rounded-2xl bg-surface-muted/55 border border-amber-line/60 hover:border-gold/70 hover:bg-surface-muted/90 transition-colors flex items-center gap-3 text-left"
+                                  >
+                                    <PlayerAvatar name={player.name} photoUrl={player.photoUrl} size="sm" />
+                                    <div className="min-w-0 flex-1">
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <p className="text-sm font-semibold text-ink truncate">
+                                          {player.name}
+                                        </p>
+                                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-bg border border-amber-line text-[10px] font-semibold text-amber-ink leading-none">
+                                          <Clock className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                                          <span>Awaiting review</span>
+                                        </span>
+                                        {flagCount > 0 && (
+                                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-bg border border-amber-line text-[10px] font-semibold text-amber-ink leading-none">
+                                            <AlertTriangle className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                                            <span>{flagCount} flagged</span>
+                                          </span>
+                                        )}
+                                      </div>
+                                      <p className="text-xs text-ink-subtle font-tabular mt-0.5">
+                                        {hasStartedReview
+                                          ? boardSummary.progressLabel
+                                          : `${writtenCount}/${squareCount} squares · Tap to review`}
+                                      </p>
+                                    </div>
+                                    <ChevronRight className="w-4 h-4 text-ink-subtle shrink-0" aria-hidden="true" />
+                                  </button>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        )}
+
+                        {(pendingClaims.length > 0 ||
+                          pendingReplacements.length > 0 ||
+                          escalatedDisputes.length > 0 ||
+                          approvedBoardsList.length > 0) && (
+                          <button
+                            type="button"
+                            onClick={() => setShowAllBoardsDetail((prev) => !prev)}
+                            className="w-full min-h-[38px] px-3 py-2 rounded-xl bg-canvas/70 border border-line hover:border-gold/50 text-xs font-medium text-ink-muted hover:text-gold-bright transition-colors flex items-center justify-between gap-2"
+                          >
+                            <span>
+                              {pendingClaims.length > 0 ||
+                              pendingReplacements.length > 0 ||
+                              escalatedDisputes.length > 0
+                                ? `More review items (${pendingClaims.length + pendingReplacements.length + escalatedDisputes.length} pending · ${approvedBoardsList.length} approved)`
+                                : `View approved & draft boards (${approvedBoardsList.length} approved · ${unsubmittedBoardsList.length} draft)`}
+                            </span>
+                            <ChevronDown
+                              className={`w-4 h-4 shrink-0 transition-transform ${showAllBoardsDetail ? 'rotate-180 text-gold-bright' : ''}`}
+                              aria-hidden="true"
+                            />
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </div>
+
+                  {/* Quick Link Recovery (Approved Players List) */}
                   <div className="pt-4 border-t border-line">
                     <div className="flex items-center justify-between gap-2 mb-2.5">
                       <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-subtle font-tabular">
-                        Approved Players ({sortedApproved.length})
+                        Approved Players &amp; Link Recovery ({sortedApproved.length})
                       </h3>
                       {!currentPlayerId && originalCaptainPlayer && (
                         <button
@@ -1945,7 +2143,7 @@ export function CoordinatorDrawer({
               )}
 
               {/* REVIEW BOARDS — INDIVIDUAL PLAYER FULL CARD VIEW */}
-              {view === 'review-boards' && selectedBoardPlayer && (() => {
+              {adminTab === 'reviews' && selectedBoardPlayer && (() => {
                 const isBusy = busyId === selectedBoardPlayer.id || returningFlaggedBoard;
                 const isSelf = isSelfRow(selectedBoardPlayer);
                 const isBoardAlreadyApproved = isPlayerBoardApproved(selectedBoardPlayer);
@@ -2369,8 +2567,8 @@ export function CoordinatorDrawer({
                 );
               })()}
 
-              {/* REVIEW BOARDS — LIST VIEW */}
-              {view === 'review-boards' && !selectedBoardPlayer && (
+              {/* EXTRA REVIEW DETAILS (Claims, Replacements, Escalated Ties, Approved & Draft Boards) */}
+              {adminTab === 'reviews' && !selectedBoardPlayer && showAllBoardsDetail && canReviewBoards && (
                 <div className="space-y-6">
                   {/* Pending Submitted Boards */}
                   <div>
@@ -3048,7 +3246,8 @@ export function CoordinatorDrawer({
                         onClick={() => {
                           setReminderError(null);
                           setReminderSuccess(null);
-                          setView('dates');
+                          setAdminTab('group-admin');
+                          setShowAllBoardsDetail(false);
                         }}
                         className="text-xs font-semibold text-gold-bright hover:underline underline-offset-2 whitespace-nowrap shrink-0"
                       >
@@ -3059,215 +3258,259 @@ export function CoordinatorDrawer({
                 </div>
               )}
 
-              {/* APPROVALS — Member join requests (no editing icons!) */}
-              {view === 'approvals' && (
+              {/* TAB 2: GROUP ADMIN (Editable Anytime) */}
+              {adminTab === 'group-admin' && !selectedBoardPlayer && (
                 <div className="space-y-6">
-                  <div>
-                    <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-                      <h3 className="text-sm font-semibold text-ink font-tabular">
-                        Pending Join Requests ({pendingJoinRequests.length})
+                  {/* A3 Printout Export */}
+                  <div className="rounded-2xl bg-canvas/75 border border-gold/40 p-4 space-y-3">
+                    <div className="flex items-start gap-3">
+                      <div className="w-9 h-9 rounded-xl bg-gold-soft border border-gold/50 flex items-center justify-center text-gold-bright shrink-0">
+                        <Printer className="w-4 h-4" aria-hidden="true" />
+                      </div>
+                      <div className="min-w-0">
+                        <h3 className="text-sm font-bold text-ink">A3 Printout</h3>
+                        <p className="text-xs text-ink-subtle mt-0.5 leading-snug">
+                          Open a clean print preview formatted for A3 paper (12mm margins) with all approved players&apos; boards, room code, and dates.
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        disabled={approvedPlayers.length === 0}
+                        onClick={() => (onOpenA3Print ? onOpenA3Print() : onStartExportA3())}
+                        className="flex-1 min-h-[42px] px-4 py-2 rounded-xl bg-gold text-gold-ink text-xs sm:text-sm font-semibold hover:bg-gold-hover disabled:opacity-45 transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap"
+                      >
+                        <Printer className="w-4 h-4 shrink-0" aria-hidden="true" />
+                        <span>A3 Printout</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={approvedPlayers.length === 0}
+                        onClick={onStartExportA3}
+                        className="min-h-[42px] px-3.5 py-2 rounded-xl bg-surface-muted border border-line-strong text-xs font-semibold text-ink hover:border-gold/60 disabled:opacity-45 transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                      >
+                        <span>Export PDF</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleCopyInvite}
+                        className="min-h-[42px] px-3.5 py-2 rounded-xl bg-surface-muted border border-line-strong text-xs font-semibold text-ink hover:border-gold/60 transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                      >
+                        {copiedInvite ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 text-pine-ink shrink-0" aria-hidden="true" />
+                            <span>Copied</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5 text-gold-bright shrink-0" aria-hidden="true" />
+                            <span>Copy Invite</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Game Dates (Live-Saving Anytime) */}
+                  <div className="pt-4 border-t border-line space-y-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-subtle flex items-center gap-1.5">
+                        <CalendarClock className="w-3.5 h-3.5 text-gold shrink-0" aria-hidden="true" />
+                        <span>Game Dates</span>
                       </h3>
-                      {pendingJoinRequests.length >= 2 && (
-                        <button
-                          type="button"
-                          disabled={bulkBusy}
-                          onClick={() =>
-                            setBulkConfirmState({
-                              kind: 'approvals',
-                              count: pendingJoinRequests.length,
-                            })
-                          }
-                          className="min-h-[34px] px-3 py-1 rounded-lg bg-gold text-gold-ink text-xs font-semibold hover:bg-gold-hover disabled:opacity-60 inline-flex items-center gap-1.5 font-tabular"
+                      {dateSaveStatus && (
+                        <span
+                          role={dateSaveStatus.state === 'error' ? 'alert' : 'status'}
+                          className={`text-[11px] font-medium font-tabular inline-flex items-center gap-1 ${
+                            dateSaveStatus.state === 'saved'
+                              ? 'text-pine-ink'
+                              : dateSaveStatus.state === 'error'
+                                ? 'text-rose-accent'
+                                : 'text-ink-subtle'
+                          }`}
                         >
-                          <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                          <span>Approve All ({pendingJoinRequests.length})</span>
-                        </button>
+                          {dateSaveStatus.state === 'saving' && (
+                            <Loader2 className="w-3 h-3 animate-spin shrink-0" aria-hidden="true" />
+                          )}
+                          {dateSaveStatus.state === 'saved' && (
+                            <Check className="w-3 h-3 shrink-0" aria-hidden="true" />
+                          )}
+                          <span>{dateSaveStatus.label}</span>
+                        </span>
                       )}
                     </div>
-                    {pendingJoinRequests.length === 0 ? (
-                      <p className="text-sm text-ink-subtle py-2">
-                        No pending member join requests right now.
+
+                    {!canAdjustDates ? (
+                      <p className="text-xs text-ink-subtle rounded-xl bg-canvas/55 border border-line px-3.5 py-2.5">
+                        Editing game dates is not delegated to you by the Group Admin.
                       </p>
                     ) : (
-                      <ul className="space-y-2.5">
-                        {pendingJoinRequests.map((player) => {
-                          const isBusy = busyId === player.id;
-                          const isSelf = isSelfRow(player);
-                          return (
-                            <li
-                              key={player.id}
-                              className="rounded-2xl bg-surface-muted/50 border border-line p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                            >
-                              <div className="flex items-center gap-3 min-w-0">
-                                <PlayerAvatar
-                                  name={player.name}
-                                  photoUrl={player.photoUrl}
-                                  size="sm"
-                                />
-                                <div className="min-w-0">
-                                  <p className="text-sm font-semibold text-ink truncate">
-                                    {player.name}
-                                    {isSelf && <span className="font-normal text-gold-bright"> (You)</span>}
-                                  </p>
-                                  <p className="text-xs text-ink-subtle font-tabular">
-                                    {countWritten(player.guesses)}/{squareCount} squares drafted
-                                  </p>
-                                </div>
-                              </div>
-                              <div className="flex items-center gap-2 shrink-0">
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => void handleStatusChange(player, 'approved')}
-                                  className="flex-1 sm:flex-none min-h-[38px] px-3.5 py-1.5 rounded-xl bg-gold text-gold-ink text-xs font-semibold hover:bg-gold-hover disabled:opacity-60 inline-flex items-center justify-center gap-1.5"
-                                >
-                                  {isBusy ? (
-                                    <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-                                  ) : (
-                                    <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                                  )}
-                                  <span>Approve</span>
-                                </button>
-                                {!isSelf && (
-                                  <button
-                                    type="button"
-                                    disabled={isBusy}
-                                    onClick={() => void handleStatusChange(player, 'rejected')}
-                                    className="flex-1 sm:flex-none min-h-[38px] px-3.5 py-1.5 rounded-xl bg-surface border border-rose-line/70 text-rose-accent text-xs font-semibold hover:bg-rose-bg disabled:opacity-60 inline-flex items-center justify-center gap-1.5"
-                                  >
-                                    <Ban className="w-3.5 h-3.5" aria-hidden="true" />
-                                    <span>Decline</span>
-                                  </button>
-                                )}
-                              </div>
-                            </li>
-                          );
-                        })}
-                      </ul>
+                      <form onSubmit={(e) => void handleSaveDates(e)} className="space-y-3.5">
+                        <div>
+                          <label
+                            htmlFor="captain-start-at"
+                            className="block text-sm font-medium text-ink mb-1.5"
+                          >
+                            Start Date &amp; Time <span className="text-ink-subtle font-normal">(optional)</span>
+                          </label>
+                          <input
+                            id="captain-start-at"
+                            type="datetime-local"
+                            disabled={isGameFinalised}
+                            value={startAtDraft}
+                            onChange={(e) => {
+                              const next = e.target.value;
+                              setStartAtDraft(next);
+                              if (!next || LIMITS.FINISH_AT_PATTERN.test(next)) {
+                                void persistSingleDateChange('startAt', next);
+                              }
+                            }}
+                            onBlur={(e) => void persistSingleDateChange('startAt', e.target.value)}
+                            className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-canvas border border-line-strong text-sm font-tabular text-ink focus:outline-none focus:border-gold disabled:opacity-50"
+                          />
+                        </div>
+
+                        <div>
+                          <label
+                            htmlFor="captain-submission-deadline"
+                            className="block text-sm font-medium text-ink mb-1.5"
+                          >
+                            Submission Deadline <span className="text-ink-subtle font-normal">(optional)</span>
+                          </label>
+                          <input
+                            id="captain-submission-deadline"
+                            type="datetime-local"
+                            disabled={isGameFinalised}
+                            value={deadlineAtDraft}
+                            onChange={(e) => {
+                              const next = e.target.value;
+                              setDeadlineAtDraft(next);
+                              if (!next || LIMITS.FINISH_AT_PATTERN.test(next)) {
+                                void persistSingleDateChange('submissionDeadlineAt', next);
+                              }
+                            }}
+                            onBlur={(e) =>
+                              void persistSingleDateChange('submissionDeadlineAt', e.target.value)
+                            }
+                            className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-canvas border border-line-strong text-sm font-tabular text-ink focus:outline-none focus:border-gold disabled:opacity-50"
+                          />
+                        </div>
+
+                        <div>
+                          <label
+                            htmlFor="captain-finish-at"
+                            className="block text-sm font-medium text-ink mb-1.5"
+                          >
+                            End Date &amp; Time
+                          </label>
+                          <input
+                            id="captain-finish-at"
+                            type="datetime-local"
+                            disabled={isGameFinalised}
+                            value={finishAtDraft}
+                            onChange={(e) => {
+                              const next = e.target.value;
+                              setFinishAtDraft(next);
+                              if (LIMITS.FINISH_AT_PATTERN.test(next)) {
+                                void persistSingleDateChange('finishAt', next);
+                              }
+                            }}
+                            onBlur={(e) => void persistSingleDateChange('finishAt', e.target.value)}
+                            className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-canvas border border-line-strong text-sm font-tabular text-ink focus:outline-none focus:border-gold disabled:opacity-50"
+                          />
+                        </div>
+                        <p className="text-[11px] text-ink-subtle">
+                          Changes save automatically to Firestore when you pick a date or time.
+                        </p>
+                      </form>
                     )}
                   </div>
 
-                  {sortedRejected.length > 0 && (
-                    <div className="pt-5 border-t border-line space-y-2.5">
-                      <h3 className="text-sm font-semibold text-ink font-tabular">
-                        Declined Requests ({sortedRejected.length})
-                      </h3>
-                      <ul className="divide-y divide-line rounded-2xl bg-canvas/55 border border-line overflow-hidden">
-                        {sortedRejected.map((player) => {
-                          const isBusy = busyId === player.id;
-                          return (
-                            <li
-                              key={player.id}
-                              className="px-3.5 py-3 flex items-center justify-between gap-3"
-                            >
-                              <div className="flex items-center gap-2.5 min-w-0">
-                                <PlayerAvatar
-                                  name={player.name}
-                                  photoUrl={player.photoUrl}
-                                  size="xs"
-                                />
-                                <span className="text-sm font-medium text-ink truncate">
-                                  {player.name}
-                                </span>
-                              </div>
-                              <div className="flex items-center gap-2 shrink-0">
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => void handleStatusChange(player, 'approved')}
-                                  className="min-h-[34px] px-3 py-1 rounded-lg bg-gold text-gold-ink text-xs font-semibold hover:bg-gold-hover disabled:opacity-60"
-                                >
-                                  Approve
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => void handleStatusChange(player, 'pending')}
-                                  className="min-h-[34px] px-2.5 py-1 rounded-lg bg-surface-muted border border-line-strong text-xs font-medium text-ink hover:border-gold/55 disabled:opacity-60"
-                                >
-                                  Pending
-                                </button>
-                              </div>
-                            </li>
-                          );
-                        })}
-                      </ul>
+                  {/* Card Count (Editable Anytime with Confirmation) */}
+                  <div className="pt-5 border-t border-line space-y-2.5">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <div>
+                        <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-subtle">
+                          Card Count (Squares per Player)
+                        </h3>
+                        <p className="text-[11px] text-ink-subtle mt-0.5 leading-snug">
+                          Adjust anytime (default 6). Existing cards stay intact when expanding; reducing or changing locked cards asks for confirmation.
+                        </p>
+                      </div>
+                      <span className="text-xs font-semibold text-gold-bright font-tabular whitespace-nowrap shrink-0">
+                        {squareCount} squares
+                      </span>
                     </div>
-                  )}
-                </div>
-              )}
-
-              {/* ADJUST DATES & TIMES (+ Send Reminder Now + Room Settings) */}
-              {view === 'dates' && (
-                <div className="space-y-6">
-                  <form onSubmit={(e) => void handleSaveDates(e)} className="space-y-4">
-                    <div>
-                      <label
-                        htmlFor="captain-start-at"
-                        className="block text-sm font-medium text-ink mb-1.5"
-                      >
-                        Start Date &amp; Time <span className="text-ink-subtle font-normal">(optional)</span>
-                      </label>
-                      <input
-                        id="captain-start-at"
-                        type="datetime-local"
-                        disabled={isGameFinalised || savingDates}
-                        value={startAtDraft}
-                        onChange={(e) => setStartAtDraft(e.target.value)}
-                        className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-canvas border border-line-strong text-sm font-tabular text-ink focus:outline-none focus:border-gold disabled:opacity-50"
-                      />
+                    <div className="grid grid-cols-8 gap-1.5">
+                      {Array.from(
+                        { length: LIMITS.SQUARE_COUNT_MAX - LIMITS.SQUARE_COUNT_MIN + 1 },
+                        (_, i) => LIMITS.SQUARE_COUNT_MIN + i,
+                      ).map((count) => {
+                        const selected = boardSizeDraft === count;
+                        return (
+                          <button
+                            key={count}
+                            type="button"
+                            disabled={savingBoardSize}
+                            onClick={() => handleSelectBoardSize(count)}
+                            className={`min-h-[38px] rounded-xl border text-xs font-semibold font-tabular transition-colors disabled:opacity-45 ${
+                              selected
+                                ? 'bg-gold text-gold-ink border-gold'
+                                : 'bg-canvas border-line-strong text-ink-muted hover:text-ink hover:border-gold/50'
+                            }`}
+                          >
+                            {count}
+                          </button>
+                        );
+                      })}
                     </div>
-
-                    <div>
-                      <label
-                        htmlFor="captain-submission-deadline"
-                        className="block text-sm font-medium text-ink mb-1.5"
+                    {confirmTrimOpen && boardSizeDraft !== squareCount && (
+                      <div
+                        role="alert"
+                        className="rounded-xl bg-amber-bg border border-amber-line p-3 space-y-2.5 text-xs text-amber-ink"
                       >
-                        Bingo Card Submission Deadline <span className="text-ink-subtle font-normal">(optional)</span>
-                      </label>
-                      <input
-                        id="captain-submission-deadline"
-                        type="datetime-local"
-                        disabled={isGameFinalised || savingDates}
-                        value={deadlineAtDraft}
-                        onChange={(e) => setDeadlineAtDraft(e.target.value)}
-                        className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-canvas border border-line-strong text-sm font-tabular text-ink focus:outline-none focus:border-gold disabled:opacity-50"
-                      />
-                      <p className="text-xs text-ink-subtle mt-1">
-                        Shown in submission reminder emails (local time).
-                      </p>
-                    </div>
-
-                    <div>
-                      <label
-                        htmlFor="captain-finish-at"
-                        className="block text-sm font-medium text-ink mb-1.5"
-                      >
-                        Finish Date &amp; Time
-                      </label>
-                      <input
-                        id="captain-finish-at"
-                        type="datetime-local"
-                        disabled={isGameFinalised || savingDates}
-                        value={finishAtDraft}
-                        onChange={(e) => setFinishAtDraft(e.target.value)}
-                        className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-canvas border border-line-strong text-sm font-tabular text-ink focus:outline-none focus:border-gold disabled:opacity-50"
-                      />
-                    </div>
-
-                    {!isGameFinalised && (
-                      <button
-                        type="submit"
-                        disabled={savingDates || !datesDirty}
-                        className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-gold text-gold-ink text-sm font-semibold hover:bg-gold-hover disabled:opacity-45 transition-colors inline-flex items-center justify-center gap-2"
-                      >
-                        {savingDates && (
-                          <Loader2 className="w-4 h-4 animate-spin shrink-0" aria-hidden="true" />
-                        )}
-                        <span>Save Dates &amp; Times</span>
-                      </button>
+                        <p className="leading-snug">
+                          {boardSizeDraft < squareCount && affectedTrimPlayers.length > 0
+                            ? `Reducing from ${squareCount} to ${boardSizeDraft} will trim squares past #${boardSizeDraft} for ${affectedTrimPlayers.length} ${affectedTrimPlayers.length === 1 ? 'player' : 'players'}.`
+                            : `Change card count from ${squareCount} to ${boardSizeDraft} squares?`}
+                          {lockedBoardCount > 0
+                            ? ` ${lockedBoardCount} ${lockedBoardCount === 1 ? 'player already has a' : 'players already have'} submitted or locked ${lockedBoardCount === 1 ? 'card' : 'cards'} — existing predictions up to #${Math.min(squareCount, boardSizeDraft)} will be preserved.`
+                            : room.locked
+                              ? ' Predictions are currently locked; updating this applies to every board in the group.'
+                              : ''}
+                        </p>
+                        <div className="flex justify-end gap-2">
+                          <button
+                            type="button"
+                            disabled={savingBoardSize}
+                            onClick={() => {
+                              setConfirmTrimOpen(false);
+                              setBoardSizeDraft(squareCount);
+                            }}
+                            className="min-h-[34px] px-3 py-1 rounded-lg bg-surface-muted text-ink font-medium disabled:opacity-50"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            disabled={savingBoardSize}
+                            onClick={() => void applyBoardSizeChange(boardSizeDraft)}
+                            className={`min-h-[34px] px-3.5 py-1 rounded-lg font-semibold inline-flex items-center gap-1.5 disabled:opacity-50 ${
+                              boardSizeDraft < squareCount && affectedTrimPlayers.length > 0
+                                ? 'bg-rose-accent text-canvas'
+                                : 'bg-gold text-gold-ink'
+                            }`}
+                          >
+                            {savingBoardSize && (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
+                            )}
+                            <span>Confirm ({boardSizeDraft})</span>
+                          </button>
+                        </div>
+                      </div>
                     )}
-                  </form>
+                  </div>
 
                   {/* Send Reminder Now */}
                   <div className="pt-5 border-t border-line space-y-3">
@@ -3475,74 +3718,16 @@ export function CoordinatorDrawer({
                       </p>
                     </div>
 
-                    <div className="space-y-2">
-                      <div className="flex items-baseline justify-between text-xs">
-                        <span className="font-semibold text-ink">Board Size</span>
-                        <span className="text-gold-bright font-tabular">{squareCount} squares</span>
-                      </div>
-                      <div className="grid grid-cols-8 gap-1.5">
-                        {Array.from(
-                          { length: LIMITS.SQUARE_COUNT_MAX - LIMITS.SQUARE_COUNT_MIN + 1 },
-                          (_, i) => LIMITS.SQUARE_COUNT_MIN + i,
-                        ).map((count) => {
-                          const selected = boardSizeDraft === count;
-                          return (
-                            <button
-                              key={count}
-                              type="button"
-                              disabled={boardSizeLocked || savingBoardSize}
-                              onClick={() => handleSelectBoardSize(count)}
-                              className={`min-h-[36px] rounded-xl border text-xs font-semibold font-tabular disabled:opacity-45 ${
-                                selected
-                                  ? 'bg-gold text-gold-ink border-gold'
-                                  : 'bg-canvas border-line-strong text-ink-muted hover:text-ink'
-                              }`}
-                            >
-                              {count}
-                            </button>
-                          );
-                        })}
-                      </div>
-                      {confirmTrimOpen && affectedTrimPlayers.length > 0 && (
-                        <div className="rounded-xl bg-amber-bg border border-amber-line p-3 space-y-2 text-xs text-amber-ink">
-                          <p>
-                            Reducing to {boardSizeDraft} will trim squares past #{boardSizeDraft} for{' '}
-                            {affectedTrimPlayers.length}{' '}
-                            {affectedTrimPlayers.length === 1 ? 'player' : 'players'}.
-                          </p>
-                          <div className="flex justify-end gap-2">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setConfirmTrimOpen(false);
-                                setBoardSizeDraft(squareCount);
-                              }}
-                              className="px-2.5 py-1 rounded-lg bg-surface-muted text-ink font-medium"
-                            >
-                              Cancel
-                            </button>
-                            <button
-                              type="button"
-                              disabled={savingBoardSize}
-                              onClick={() => void applyBoardSizeChange(boardSizeDraft)}
-                              className="px-3 py-1 rounded-lg bg-rose-accent text-canvas font-semibold"
-                            >
-                              Reduce &amp; Trim
-                            </button>
-                          </div>
-                        </div>
-                      )}
-                    </div>
                   </div>
-                </div>
-              )}
 
-              {/* CO-ADMIN */}
-              {view === 'vice-captain' && (
-                <div className="space-y-4">
-                  <div className="flex items-start gap-2.5">
-                    <UserCheck className="w-5 h-5 text-gold shrink-0 mt-0.5" aria-hidden="true" />
-                    <p className="text-sm text-ink-muted leading-relaxed">
+                  {/* Role Delegation (Admin / Co-admin) */}
+                  <div className="pt-5 border-t border-line space-y-4">
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-subtle flex items-center gap-1.5">
+                      <UserCheck className="w-3.5 h-3.5 text-gold shrink-0" aria-hidden="true" />
+                      <span>Role Delegation</span>
+                    </h3>
+                    <div className="flex items-start gap-2.5">
+                      <p className="text-sm text-ink-muted leading-relaxed">
                       {activeVicePlayer
                         ? `${activeVicePlayer.name} currently holds delegated Co-admin access.`
                         : 'Delegate specific Admin duties to any approved player. You can reclaim control anytime.'}
@@ -3705,6 +3890,7 @@ export function CoordinatorDrawer({
                       powers or reclaim control at any time.
                     </p>
                   )}
+                  </div>
                 </div>
               )}
             </div>

@@ -79,6 +79,7 @@ import { BanterView } from './components/BanterView';
 import { BoardView, type BoardWelcomeMode } from './components/BoardView';
 import { CoordinatorDrawer, type CaptainView } from './components/CoordinatorDrawer';
 import { CreateDisputeModal, type DisputeTarget } from './components/CreateDisputeModal';
+import { A3PrintPreviewModal } from './components/A3PrintPreviewModal';
 import { ExportA3Modal } from './components/ExportA3Modal';
 import { FestiveBackdrop } from './components/FestiveBackdrop';
 import { FirebaseSetupNotice } from './components/FirebaseSetupNotice';
@@ -158,6 +159,7 @@ function BingoApp() {
   );
   const [rulesOpen, setRulesOpen] = useState(false);
   const [exportA3Open, setExportA3Open] = useState(false);
+  const [printPreviewOpen, setPrintPreviewOpen] = useState(false);
   const [printPages, setPrintPages] = useState<string[]>([]);
   const [coordinatorUnlocked, setCoordinatorUnlocked] = useState<boolean>(() =>
     readCoordinatorUnlocked(readRouteFromLocation().roomCode),
@@ -230,6 +232,7 @@ function BingoApp() {
     setMenuOpen(false);
     setRulesOpen(false);
     setExportA3Open(false);
+    setPrintPreviewOpen(false);
     setPrintPages([]);
     setProfileModalOpen(false);
     setDisputeTarget(null);
@@ -254,6 +257,7 @@ function BingoApp() {
       setMenuOpen(false);
       setRulesOpen(false);
       setExportA3Open(false);
+      setPrintPreviewOpen(false);
       setPrintPages([]);
       setProfileModalOpen(false);
       if (!next.roomCode) {
@@ -367,6 +371,7 @@ function BingoApp() {
   useEffect(() => {
     setCoordinatorUnlocked(readCoordinatorUnlocked(roomCode));
     setExportA3Open(false);
+    setPrintPreviewOpen(false);
     setPrintPages([]);
     setBanterDraftQuote(null);
     if (pendingAdminTargetRef.current?.roomCode !== roomCode) {
@@ -1672,9 +1677,10 @@ function BingoApp() {
               setSelectedDisputeId(disputeId);
               setActiveTab('banter');
             }}
+            onOpenA3Print={() => setPrintPreviewOpen(true)}
             onStartExportA3={() => setExportA3Open(true)}
             onCelebrate={showCelebrateToast}
-            suspendEscape={exportA3Open}
+            suspendEscape={exportA3Open || printPreviewOpen}
             onClose={() => {
               setCoordinatorOpen(false);
               setCoordinatorInitialView('menu');
@@ -1727,7 +1733,20 @@ function BingoApp() {
         />
       )}
 
-      {printPages.length > 0 && (
+      {activeRoom && (
+        <A3PrintPreviewModal
+          open={printPreviewOpen}
+          room={activeRoom}
+          approvedPlayers={approvedPlayers}
+          onClose={() => setPrintPreviewOpen(false)}
+          onDownloadPdf={() => {
+            setPrintPreviewOpen(false);
+            setExportA3Open(true);
+          }}
+        />
+      )}
+
+      {!printPreviewOpen && printPages.length > 0 && (
         <div className="hidden print:block bg-canvas">
           {printPages.map((dataUrl, index) => (
             <div
