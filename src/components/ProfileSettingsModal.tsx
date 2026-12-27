@@ -33,6 +33,7 @@ interface ProfileSettingsModalProps {
   groups?: RecentGroup[];
   activeRoom?: Room | null;
   activePlayer?: Player | null;
+  initialSection?: 'profile' | 'notifications';
   onClose: () => void;
   onSaveProfile: (draft: ProfileDraft) => Promise<{ updatedGroups: number }>;
   onSignIn: () => Promise<void>;
@@ -75,7 +76,7 @@ const CAPTAIN_DIGEST_OPTIONS: ReadonlyArray<{
   {
     value: 'off',
     label: 'Off',
-    description: 'No Admin or Co-admin emails — check the Admin Hub instead.',
+    description: 'No Admin or Co-admin emails — check the Admin Page instead.',
   },
 ];
 
@@ -88,6 +89,7 @@ export function ProfileSettingsModal({
   groups = [],
   activeRoom = null,
   activePlayer = null,
+  initialSection = 'profile',
   onClose,
   onSaveProfile,
   onSignIn,
@@ -115,6 +117,7 @@ export function ProfileSettingsModal({
   >('idle');
   const [cardEmailMessage, setCardEmailMessage] = useState<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+  const notificationsSectionRef = useRef<HTMLDivElement | null>(null);
 
   const displayGroups = useMemo<DisplayGroupLink[]>(() => {
     const byCode = new Map<string, DisplayGroupLink>();
@@ -193,8 +196,16 @@ export function ProfileSettingsModal({
       setLinksEmailMessage(null);
       setCardEmailState('idle');
       setCardEmailMessage(null);
+      if (initialSection === 'notifications') {
+        window.setTimeout(() => {
+          notificationsSectionRef.current?.scrollIntoView({
+            behavior: 'smooth',
+            block: 'start',
+          });
+        }, 80);
+      }
     }
-  }, [open, profile.name, profile.email, profile.photoUrl, profile.notifications]);
+  }, [open, initialSection, profile.name, profile.email, profile.photoUrl, profile.notifications]);
 
   useEffect(() => {
     if (!open) return;
@@ -675,7 +686,7 @@ export function ProfileSettingsModal({
             </div>
 
             {/* Notifications Section */}
-            <div className="pt-4 border-t border-line space-y-4">
+            <div ref={notificationsSectionRef} className="pt-4 border-t border-line space-y-4 scroll-mt-4">
               <div className="flex items-center gap-2">
                 <Bell className="w-4 h-4 text-gold-bright shrink-0" aria-hidden="true" />
                 <h3 className="text-sm font-semibold text-ink">Notifications</h3>

@@ -211,6 +211,9 @@ export function BoardView({
 
   const isCoordinator = isCoordinatorPlayer(player);
   const canDirectConfirm = isCoordinator || coordinatorUnlocked;
+  const isAdminBoardAutoApproved =
+    isCoordinator ||
+    Boolean(room.creatorUserId && player.userId && player.userId === room.creatorUserId);
   const otherSavedGroups = recentGroups.filter(
     (g) => g.roomCode !== room.code && Boolean(g.playerId),
   );
@@ -1136,6 +1139,7 @@ export function BoardView({
         flagsToSave,
         squareCount,
         player.name,
+        { autoApprove: isAdminBoardAutoApproved },
       );
       clearLocalDraft(room.code, player.id);
       const synced = nextGuesses.map((g) => g.text);
@@ -1146,7 +1150,9 @@ export function BoardView({
       setConfirmSubmitOpen(false);
       setFactWarningOpen(false);
       setFactCheckFlags([]);
-      flashSaved('Board locked in');
+      flashSaved(
+        isAdminBoardAutoApproved ? 'Board locked in & approved!' : 'Board locked in',
+      );
     } catch (err) {
       const message =
         err instanceof Error && !err.message.startsWith('{')
@@ -2018,7 +2024,9 @@ export function BoardView({
                 </ol>
 
                 <p className="text-xs text-ink-subtle leading-relaxed">
-                  You&apos;ll still be able to tap squares to mark Bingos all year long.
+                  {isAdminBoardAutoApproved
+                    ? `As Group Admin, your board is automatically approved right away — no self-review needed. You'll still be able to tap squares to mark Bingos all year long.`
+                    : `You'll still be able to tap squares to mark Bingos all year long.`}
                 </p>
 
                 {submitError && (

@@ -1,23 +1,16 @@
-import { BookOpen, LayoutDashboard, Shield, ShieldCheck, User } from 'lucide-react';
-import { LIMITS, type ActiveTab, type UserProfile } from '../types/bingo';
+import { Menu, ShieldCheck } from 'lucide-react';
+import { LIMITS, type ActiveTab } from '../types/bingo';
 import { normalizeSeasonYear } from '../lib/utils';
-import { PlayerAvatar } from './PlayerAvatar';
 
 interface HeaderProps {
   onGoHome: () => void;
   showTabs: boolean;
   activeTab: ActiveTab;
   onSelectTab: (tab: ActiveTab) => void;
-  showCoordinator: boolean;
-  coordinatorUnlocked: boolean;
-  pendingCount: number;
-  onOpenCoordinator: () => void;
-  showAdminHub?: boolean;
-  adminHubPendingCount?: number;
-  onOpenAdminHub?: () => void;
-  onOpenRules: () => void;
-  userProfile: UserProfile;
-  onOpenProfile: () => void;
+  showAdmin: boolean;
+  adminPendingCount: number;
+  onOpenAdmin: () => void;
+  onOpenMenu: () => void;
   unreadBanterCount?: number;
   hasUnseenDispute?: boolean;
   seasonYear?: number;
@@ -28,40 +21,33 @@ export function Header({
   showTabs,
   activeTab,
   onSelectTab,
-  showCoordinator,
-  coordinatorUnlocked,
-  pendingCount,
-  onOpenCoordinator,
-  showAdminHub = false,
-  adminHubPendingCount = 0,
-  onOpenAdminHub,
-  onOpenRules,
-  userProfile,
-  onOpenProfile,
+  showAdmin,
+  adminPendingCount,
+  onOpenAdmin,
+  onOpenMenu,
   unreadBanterCount = 0,
   hasUnseenDispute = false,
   seasonYear,
 }: HeaderProps) {
-  const hasProfileName = userProfile.name.trim().length > 0;
   const displayYear = normalizeSeasonYear(seasonYear ?? LIMITS.DEFAULT_SEASON_YEAR);
 
   return (
     <header className="sticky top-0 z-50 h-14 bg-canvas/90 backdrop-blur-md border-b border-line/80">
-      <div className="max-w-5xl mx-auto h-full px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4 sm:gap-8">
-        {/* Zone 1: Brand wordmark with prominent gold season year emblem */}
+      <div className="max-w-5xl mx-auto h-full px-3.5 sm:px-6 lg:px-8 flex items-center justify-between gap-2 sm:gap-6">
+        {/* Top Left: Compact Bells Bingo 2027 wordmark */}
         <button
           type="button"
           onClick={onGoHome}
-          className="group inline-flex items-center gap-2 font-display text-lg sm:text-xl font-bold tracking-tight text-ink hover:text-gold-bright transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-gold rounded"
+          className="group inline-flex items-center gap-1.5 sm:gap-2 font-display text-base sm:text-xl font-bold tracking-tight text-ink hover:text-gold-bright transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-gold rounded"
         >
           <span>Bells Bingo</span>
-          <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-gold-soft border border-gold/65 font-mono text-[11px] font-bold tracking-wider text-gold-bright font-tabular leading-none group-hover:border-gold-bright transition-colors">
+          <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-gold-soft border border-gold/65 font-mono text-[10px] sm:text-[11px] font-bold tracking-wider text-gold-bright font-tabular leading-none group-hover:border-gold-bright transition-colors">
             {displayYear}
           </span>
         </button>
 
-        {/* Zone 2: Clean single-line navigation links */}
-        <nav aria-label="Primary" className="hidden md:flex items-center gap-8 min-w-0">
+        {/* Desktop center room tabs */}
+        <nav aria-label="Primary" className="hidden md:flex items-center gap-7 min-w-0">
           {showTabs && (
             <>
               <button
@@ -144,25 +130,24 @@ export function Header({
           )}
         </nav>
 
-        {/* Zone 3: Compact Admin Hub, Rules, Profile & contextual Coordinator actions */}
-        <div className="flex items-center justify-end gap-1.5 sm:gap-2 shrink-0">
-          {showAdminHub && onOpenAdminHub && (
+        {/* Top Right: Just Admin pill (if Admin/Co-admin) + 3-line menu button */}
+        <div className="flex items-center justify-end gap-2 shrink-0">
+          {showAdmin && (
             <button
               type="button"
-              onClick={onOpenAdminHub}
+              onClick={onOpenAdmin}
               aria-label={
-                adminHubPendingCount > 0
-                  ? `Open Admin Hub (${adminHubPendingCount} pending)`
-                  : 'Open Admin Hub'
+                adminPendingCount > 0
+                  ? `Open Admin Page (${adminPendingCount} pending)`
+                  : 'Open Admin Page'
               }
-              title="Admin Hub"
-              className="min-h-[40px] min-w-[40px] px-2.5 sm:px-3 py-1.5 rounded-xl border border-line-strong bg-surface/90 text-ink text-xs sm:text-sm font-medium hover:bg-surface-muted hover:border-gold/50 transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
+              className="min-h-[38px] px-3 py-1.5 rounded-full border border-gold/45 bg-surface/90 text-ink text-xs sm:text-sm font-semibold hover:bg-surface-muted hover:border-gold transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
             >
-              <LayoutDashboard className="w-4 h-4 text-gold-bright shrink-0" aria-hidden="true" />
-              <span className="hidden lg:inline">Admin Hub</span>
-              {adminHubPendingCount > 0 && (
+              <ShieldCheck className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-gold-bright shrink-0" aria-hidden="true" />
+              <span>Admin</span>
+              {adminPendingCount > 0 && (
                 <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-gold text-gold-ink text-[10px] font-bold font-tabular leading-none">
-                  {adminHubPendingCount}
+                  {adminPendingCount}
                 </span>
               )}
             </button>
@@ -170,61 +155,12 @@ export function Header({
 
           <button
             type="button"
-            onClick={onOpenRules}
-            aria-label="View Bells Bingo rules"
-            title="Rules"
-            className="min-h-[40px] min-w-[40px] px-2.5 sm:px-3 py-1.5 rounded-xl border border-line-strong bg-surface/90 text-ink text-xs sm:text-sm font-medium hover:bg-surface-muted hover:border-gold/50 transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
+            onClick={onOpenMenu}
+            aria-label="Open menu"
+            className="min-h-[40px] min-w-[40px] rounded-xl border border-line-strong bg-surface/90 text-ink hover:bg-surface-muted hover:border-gold/50 transition-colors inline-flex items-center justify-center shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
           >
-            <BookOpen className="w-4 h-4 text-gold-bright shrink-0" aria-hidden="true" />
-            <span className="hidden sm:inline">Rules</span>
+            <Menu className="w-5 h-5" aria-hidden="true" />
           </button>
-
-          <button
-            type="button"
-            onClick={onOpenProfile}
-            aria-label="Edit profile and account settings"
-            title={hasProfileName ? `${userProfile.name} — Edit profile` : 'Profile & account'}
-            className="min-h-[40px] min-w-[40px] px-2.5 sm:px-3 py-1.5 rounded-xl border border-line-strong bg-surface/90 text-ink text-xs sm:text-sm font-medium hover:bg-surface-muted hover:border-gold/50 transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
-          >
-            {hasProfileName ? (
-              <PlayerAvatar
-                name={userProfile.name}
-                photoUrl={userProfile.photoUrl}
-                size="xs"
-              />
-            ) : (
-              <User className="w-4 h-4 text-ink-muted shrink-0" aria-hidden="true" />
-            )}
-            <span className="hidden sm:inline max-w-[110px] truncate">
-              {hasProfileName ? userProfile.name : 'Profile'}
-            </span>
-          </button>
-
-          {showCoordinator && (
-            <button
-              type="button"
-              onClick={onOpenCoordinator}
-              className="min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl border border-line-strong bg-surface/90 text-ink text-xs sm:text-sm font-medium hover:bg-surface-muted hover:border-gold/50 transition-colors inline-flex items-center gap-1.5 sm:gap-2 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
-            >
-              {coordinatorUnlocked ? (
-                <ShieldCheck className="w-4 h-4 text-gold shrink-0" aria-hidden="true" />
-              ) : (
-                <Shield className="w-4 h-4 text-ink-muted shrink-0" aria-hidden="true" />
-              )}
-              <span>
-                <span className="sm:hidden">Admin</span>
-                <span className="hidden sm:inline">Group Admin</span>
-              </span>
-              {coordinatorUnlocked && pendingCount > 0 ? (
-                <span
-                  aria-label={`${pendingCount} pending ${pendingCount === 1 ? 'item' : 'items'}`}
-                  className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-gold text-gold-ink text-[11px] font-bold font-tabular leading-none"
-                >
-                  {pendingCount}
-                </span>
-              ) : null}
-            </button>
-          )}
         </div>
       </div>
     </header>

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
-import { ArrowLeft, BellRing, Gavel, LayoutGrid, MessageSquare, Sparkles, Users, X } from 'lucide-react';
+import { ArrowLeft, Gavel, LayoutGrid, MessageSquare, Sparkles, Users } from 'lucide-react';
 import {
   LIMITS,
   type ActiveTab,
@@ -74,7 +74,7 @@ import {
   writeSeenDisputeIds,
   type UnseenBingoSummary,
 } from './lib/utils';
-import { AdminHubModal } from './components/AdminHubModal';
+import { AdminPageModal } from './components/AdminPageModal';
 import { BanterView } from './components/BanterView';
 import { BoardView, type BoardWelcomeMode } from './components/BoardView';
 import { CoordinatorDrawer, type CaptainView } from './components/CoordinatorDrawer';
@@ -86,11 +86,11 @@ import { GroupWallView } from './components/GroupWallView';
 import { Header } from './components/Header';
 import { HomeView, type HomeMode } from './components/HomeView';
 import { JoinView } from './components/JoinView';
+import { MenuDrawer } from './components/MenuDrawer';
 import { ProfileSettingsModal } from './components/ProfileSettingsModal';
 import { RulesModal } from './components/RulesModal';
 import { TribunalView } from './components/TribunalView';
 
-const ADMIN_HUB_DISMISSED_KEY = 'bingo2027:adminHubDismissed';
 const EMPTY_ADMIN_HUB_SUMMARY: AdminHubSummary = {
   groups: [],
   managedGroupCount: 0,
@@ -100,14 +100,6 @@ const EMPTY_ADMIN_HUB_SUMMARY: AdminHubSummary = {
   totalDisputes: 0,
   totalPending: 0,
 };
-
-function readAdminHubDismissed(): boolean {
-  try {
-    return typeof window !== 'undefined' && window.sessionStorage.getItem(ADMIN_HUB_DISMISSED_KEY) === '1';
-  } catch {
-    return false;
-  }
-}
 
 function hasMalformedRoomParam(): boolean {
   if (typeof window === 'undefined') return false;
@@ -160,10 +152,11 @@ function BingoApp() {
   const [coordinatorInitialView, setCoordinatorInitialView] = useState<CaptainView>('menu');
   const [adminHubOpen, setAdminHubOpen] = useState(false);
   const [adminHubLoading, setAdminHubLoading] = useState(false);
-  const [adminHubBannerDismissed, setAdminHubBannerDismissed] = useState<boolean>(() =>
-    readAdminHubDismissed(),
-  );
   const [adminHubSummary, setAdminHubSummary] = useState<AdminHubSummary>(EMPTY_ADMIN_HUB_SUMMARY);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [profileInitialSection, setProfileInitialSection] = useState<'profile' | 'notifications'>(
+    'profile',
+  );
   const [rulesOpen, setRulesOpen] = useState(false);
   const [exportA3Open, setExportA3Open] = useState(false);
   const [printPages, setPrintPages] = useState<string[]>([]);
@@ -235,6 +228,7 @@ function BingoApp() {
   const goHome = useCallback(() => {
     setCoordinatorOpen(false);
     setAdminHubOpen(false);
+    setMenuOpen(false);
     setRulesOpen(false);
     setExportA3Open(false);
     setPrintPages([]);
@@ -258,6 +252,7 @@ function BingoApp() {
       setRestoredNotice(null);
       setCoordinatorOpen(false);
       setAdminHubOpen(false);
+      setMenuOpen(false);
       setRulesOpen(false);
       setExportA3Open(false);
       setPrintPages([]);
@@ -999,7 +994,14 @@ function BingoApp() {
   const showPlayerTabs = Boolean(
     activeRoom && activePlayer && activePlayer.status !== 'rejected',
   );
-  const showCoordinatorButton = Boolean(activeRoom);
+  const isRoomAdminOrCoAdmin = Boolean(
+    activeRoom &&
+      (coordinatorUnlocked ||
+        canPromoteCoordinator ||
+        (activePlayer &&
+          (isCoordinatorPlayer(activePlayer) ||
+            isActiveViceCaptain(activeRoom, activePlayer.id)))),
+  );
 
   const boardWelcomeMode: BoardWelcomeMode =
     activePlayer && welcomeState && welcomeState.playerId === activePlayer.id
@@ -1258,16 +1260,39 @@ function BingoApp() {
     [activeRoom?.code, applyPendingAdminTarget, openRoomWithSavedPlayer],
   );
 
-  const handleDismissAdminHubBanner = useCallback(() => {
-    setAdminHubBannerDismissed(true);
-    try {
-      window.sessionStorage.setItem(ADMIN_HUB_DISMISSED_KEY, '1');
-    } catch {
-      // Ignore storage errors
-    }
-  }, []);
+  const handleOpenGroupAdminFromModal = useCallback(
+    (targetRoomCode: string) => {
+      setAdminHubOpen(false);
+      if (activeRoom?.code === targetRoomCode) {
+        setCoordinatorInitialView('menu');
+        setCoordinatorOpen(true);
+        return;
+      }
+      pendingAdminTargetRef.current = {
+        roomCode: targetRoomCode,
+        target: 'review-boards',
+      };
+      openRoomWithSavedPlayer(targetRoomCode);
+    },
+    [activeRoom?.code, openRoomWithSavedPlayer],
+  );
 
-  const showAdminHubBanner = adminHubSummary.totalPending > 0 && !adminHubBannerDismissed;
+  const showAdmin = isRoomAdminOrCoAdmin || adminHubSummary.managedGroupCount > 0;
+  const adminPendingCount = Math.max(adminHubSummary.totalPending, captainAttentionCount);
+
+  const handleOpenUnifiedAdmin = useCallback(() => {
+    setMenuOpen(false);
+    setProfileModalOpen(false);
+    setRulesOpen(false);
+    if (activeRoom && isRoomAdminOrCoAdmin) {
+      setAdminHubOpen(false);
+      setCoordinatorInitialView('menu');
+      setCoordinatorOpen((open) => !open);
+    } else {
+      setCoordinatorOpen(false);
+      setAdminHubOpen((open) => !open);
+    }
+  }, [activeRoom, isRoomAdminOrCoAdmin]);
 
   return (
     <>
@@ -1283,96 +1308,25 @@ function BingoApp() {
             onSelectTab={(tab) => {
               setCoordinatorOpen(false);
               setAdminHubOpen(false);
+              setMenuOpen(false);
               setRulesOpen(false);
               setProfileModalOpen(false);
               setActiveTab(tab);
             }}
-            showCoordinator={showCoordinatorButton}
-            coordinatorUnlocked={coordinatorUnlocked}
-            pendingCount={captainAttentionCount}
-            onOpenCoordinator={() => {
-              setProfileModalOpen(false);
-              setAdminHubOpen(false);
-              setRulesOpen(false);
-              setCoordinatorInitialView('menu');
-              setCoordinatorOpen((open) => !open);
-            }}
-            showAdminHub={adminHubSummary.managedGroupCount > 0}
-            adminHubPendingCount={adminHubSummary.totalPending}
-            onOpenAdminHub={() => {
-              setCoordinatorOpen(false);
-              setProfileModalOpen(false);
-              setRulesOpen(false);
-              setAdminHubOpen((open) => !open);
-            }}
-            onOpenRules={() => {
-              setCoordinatorOpen(false);
-              setAdminHubOpen(false);
-              setProfileModalOpen(false);
-              setRulesOpen((open) => !open);
-            }}
-            userProfile={userProfile}
-            onOpenProfile={() => {
+            showAdmin={showAdmin}
+            adminPendingCount={adminPendingCount}
+            onOpenAdmin={handleOpenUnifiedAdmin}
+            onOpenMenu={() => {
               setCoordinatorOpen(false);
               setAdminHubOpen(false);
               setRulesOpen(false);
-              setProfileModalOpen((open) => !open);
+              setProfileModalOpen(false);
+              setMenuOpen((open) => !open);
             }}
             unreadBanterCount={unreadBanterCount}
             hasUnseenDispute={hasUnseenDispute}
             seasonYear={activeRoom?.seasonYear}
           />
-        )}
-
-        {!roomCode && showAdminHubBanner && (
-          <div
-            role="status"
-            aria-live="polite"
-            className="relative z-20 px-4 sm:px-6 pt-3"
-          >
-            <div className="max-w-5xl mx-auto rounded-2xl border border-gold/40 bg-surface/95 backdrop-blur-md px-3.5 py-2.5 sm:px-4 sm:py-3 flex flex-wrap items-center justify-between gap-2.5 shadow-lg">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <span className="w-8 h-8 rounded-xl bg-gold/15 border border-gold/30 text-gold flex items-center justify-center shrink-0">
-                  <BellRing className="w-4 h-4" aria-hidden="true" />
-                </span>
-                <p className="text-xs sm:text-sm font-medium text-ink leading-snug">
-                  You have{' '}
-                  <strong className="font-semibold text-gold-bright">
-                    {adminHubSummary.totalPending}{' '}
-                    {adminHubSummary.totalPending === 1 ? 'pending item' : 'pending items'}
-                  </strong>{' '}
-                  across{' '}
-                  <strong className="font-semibold text-ink">
-                    {adminHubSummary.groupsWithPendingCount}{' '}
-                    {adminHubSummary.groupsWithPendingCount === 1 ? 'group' : 'groups'}
-                  </strong>
-                  .
-                </p>
-              </div>
-              <div className="flex items-center gap-1.5 ml-auto">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCoordinatorOpen(false);
-                    setProfileModalOpen(false);
-                    setRulesOpen(false);
-                    setAdminHubOpen(true);
-                  }}
-                  className="min-h-[36px] px-3 py-1.5 rounded-xl bg-gold text-gold-ink text-xs font-semibold hover:bg-gold-hover transition-colors whitespace-nowrap"
-                >
-                  Open Admin Hub
-                </button>
-                <button
-                  type="button"
-                  onClick={handleDismissAdminHubBanner}
-                  aria-label="Dismiss Admin Hub banner"
-                  className="w-9 h-9 rounded-xl inline-flex items-center justify-center text-ink-muted hover:text-ink hover:bg-canvas/70 transition-colors"
-                >
-                  <X className="w-4 h-4" aria-hidden="true" />
-                </button>
-              </div>
-            </div>
-          </div>
         )}
 
         <div className="flex-1">
@@ -1624,6 +1578,29 @@ function BingoApp() {
         </div>
       </div>
 
+      <MenuDrawer
+        open={menuOpen}
+        userProfile={userProfile}
+        authEmail={authEmail}
+        isSignedIn={Boolean(authUser)}
+        showAdmin={showAdmin}
+        adminPendingCount={adminPendingCount}
+        seasonYear={activeRoom?.seasonYear}
+        onClose={() => setMenuOpen(false)}
+        onGoHome={goHome}
+        onOpenProfile={() => {
+          setProfileInitialSection('profile');
+          setProfileModalOpen(true);
+        }}
+        onOpenNotifications={() => {
+          setProfileInitialSection('notifications');
+          setProfileModalOpen(true);
+        }}
+        onOpenRules={() => setRulesOpen(true)}
+        onOpenAdmin={handleOpenUnifiedAdmin}
+        onSignOut={handleSignOut}
+      />
+
       <RulesModal
         open={rulesOpen}
         room={activeRoom}
@@ -1639,13 +1616,17 @@ function BingoApp() {
         groups={recentGroups}
         activeRoom={activeRoom}
         activePlayer={activePlayer}
-        onClose={() => setProfileModalOpen(false)}
+        initialSection={profileInitialSection}
+        onClose={() => {
+          setProfileModalOpen(false);
+          setProfileInitialSection('profile');
+        }}
         onSaveProfile={handleSaveProfile}
         onSignIn={handleSignIn}
         onSignOut={handleSignOut}
       />
 
-      <AdminHubModal
+      <AdminPageModal
         open={adminHubOpen}
         belowHeader={showHeader}
         summary={adminHubSummary}
@@ -1654,6 +1635,7 @@ function BingoApp() {
           void refreshAdminHub();
         }}
         onSelectItem={handleSelectAdminHubItem}
+        onOpenGroupAdmin={handleOpenGroupAdminFromModal}
         onClose={() => setAdminHubOpen(false)}
       />
 
@@ -1671,6 +1653,12 @@ function BingoApp() {
             currentUserId={authUid}
             currentProfileEmail={authEmail || userProfile.email}
             canPromoteCoordinator={canPromoteCoordinator}
+            adminSummary={adminHubSummary}
+            adminSummaryLoading={adminHubLoading}
+            onRefreshAdminSummary={() => {
+              void refreshAdminHub();
+            }}
+            onSelectAdminItem={handleSelectAdminHubItem}
             onOpenPlayerBoard={(targetId) => navigate(activeRoom.code, targetId)}
             onOpenTribunalDispute={(disputeId) => {
               setSelectedDisputeId(disputeId);

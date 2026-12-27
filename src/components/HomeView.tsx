@@ -278,7 +278,7 @@ export function HomeView({
                 className="min-h-[42px] px-3.5 py-2 rounded-xl border border-gold/35 bg-surface/80 text-xs sm:text-sm font-medium text-gold-bright hover:border-gold/70 hover:bg-surface transition-colors inline-flex items-center justify-center gap-2 focus-visible:outline-2 focus-visible:outline-gold"
               >
                 <ShieldCheck className="w-4 h-4 shrink-0 text-gold" aria-hidden="true" />
-                <span className="whitespace-nowrap">Admin Hub</span>
+                <span className="whitespace-nowrap">Admin</span>
                 {adminHubPendingCount > 0 && (
                   <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-gold text-gold-ink text-[11px] font-bold font-tabular inline-flex items-center justify-center">
                     {adminHubPendingCount}

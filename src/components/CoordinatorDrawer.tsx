@@ -28,6 +28,8 @@ import {
 } from 'lucide-react';
 import {
   LIMITS,
+  type AdminHubItem,
+  type AdminHubSummary,
   type CoAdminPowers,
   type Dispute,
   type Player,
@@ -106,6 +108,7 @@ import {
   type PendingSquareReplacement,
 } from '../lib/utils';
 import { NoteText } from './NoteText';
+import { PendingTasksStrip } from './PendingTasksStrip';
 import { PlayerAvatar } from './PlayerAvatar';
 import { RejectBoardModal } from './RejectBoardModal';
 import { RoomCodeBadge } from './RoomCodeBadge';
@@ -122,6 +125,10 @@ interface CoordinatorDrawerProps {
   currentUserId: string | null;
   currentProfileEmail: string;
   canPromoteCoordinator: boolean;
+  adminSummary?: AdminHubSummary;
+  adminSummaryLoading?: boolean;
+  onRefreshAdminSummary?: () => void;
+  onSelectAdminItem?: (item: AdminHubItem) => void;
   onOpenPlayerBoard: (playerId: string) => void;
   onOpenTribunalDispute?: (disputeId: string) => void;
   onStartExportA3: () => void;
@@ -153,6 +160,10 @@ export function CoordinatorDrawer({
   currentUserId,
   currentProfileEmail,
   canPromoteCoordinator,
+  adminSummary,
+  adminSummaryLoading = false,
+  onRefreshAdminSummary,
+  onSelectAdminItem,
   onOpenPlayerBoard,
   onOpenTribunalDispute,
   onStartExportA3,
@@ -1256,7 +1267,7 @@ export function CoordinatorDrawer({
   };
 
   const headerTitle = !unlocked
-    ? 'Group Admin'
+    ? 'Admin Page'
     : selectedBoardPlayer
       ? selectedBoardPlayer.name
       : view === 'review-boards'
@@ -1268,8 +1279,8 @@ export function CoordinatorDrawer({
             : view === 'vice-captain'
               ? 'Co-admin'
               : isCurrentCoAdmin
-                ? 'Co-admin Panel'
-                : 'Group Admin';
+                ? 'Co-admin Page'
+                : 'Admin Page';
 
   return (
     <div
@@ -1408,9 +1419,19 @@ export function CoordinatorDrawer({
                 </p>
               )}
 
-              {/* MAIN MENU — 4 clean high-level options */}
+              {/* MAIN MENU — Pooled Pending Tasks strip + 4 clean high-level options */}
               {view === 'menu' && (
                 <>
+                  {adminSummary && onRefreshAdminSummary && onSelectAdminItem && (
+                    <PendingTasksStrip
+                      summary={adminSummary}
+                      loading={adminSummaryLoading}
+                      currentRoomCode={room.code}
+                      onRefresh={onRefreshAdminSummary}
+                      onSelectItem={onSelectAdminItem}
+                    />
+                  )}
+
                   {activeLeaderMissingEmail && activeLeaderPlayer && (
                     <form
                       onSubmit={(e) => void handleSaveCaptainEmail(e)}

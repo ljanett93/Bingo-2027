@@ -1124,6 +1124,36 @@ service cloud.firestore {
                 || guessTextsUnchanged(incoming().guesses, existing().guesses)
               )
             )
+            // Action 8b: Group Admin (or room creator / app admin) submits their own board and is auto-approved immediately.
+            || (
+              (isAppAdmin() || isRoomCreator(roomCode) || isRoomCoordinatorRecord(existing()))
+              && existing().status in ['pending', 'approved']
+              && !isBoardLocked(existing())
+              && incoming().boardLocked == true
+              && (!('boardStatus' in incoming()) || incoming().boardStatus == 'locked')
+              && incoming().captainApproved == true
+              && incoming().captainApprovedAt == request.time
+              && (!('status' in incoming()) || incoming().status == 'approved')
+              && (!('rejectionReason' in incoming()) || incoming().rejectionReason == null)
+              && (!('rejectedAt' in incoming()) || incoming().rejectedAt == null)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'guesses',
+                'status',
+                'boardLocked',
+                'boardStatus',
+                'captainApproved',
+                'captainApprovedAt',
+                'rejectionReason',
+                'rejectedAt',
+                'factCheckFlags'
+              ])
+              && incoming().guesses.size() == getRoomSquareCount(roomCode)
+              && allGuessesFilled(incoming().guesses)
+              && (
+                getRoom(roomCode).locked == false
+                || guessTextsUnchanged(incoming().guesses, existing().guesses)
+              )
+            )
             // Action 9: Coordinator unlocks an individual player's submitted board so they can fix a typo.
             || (
               existing().status in ['pending', 'approved']

@@ -1403,16 +1403,21 @@ export async function submitPlayerBoard(
   factCheckFlags: FactCheckFlag[] = [],
   expectedSquareCount?: number,
   playerName?: string,
+  options?: { autoApprove?: boolean },
 ): Promise<void> {
   const database = requireDb();
   const path = `rooms/${roomCode}/players/${playerId}`;
   const targetCount = normalizeSquareCount(expectedSquareCount ?? guesses.length);
+  const autoApprove = options?.autoApprove === true;
   const cleanGuesses = sanitizeGuesses(
-    guesses.map((g) =>
-      g.reviewStatus === 'rejected'
+    guesses.map((g) => {
+      if (autoApprove) {
+        return { ...g, reviewStatus: 'approved' as const, reviewNote: null };
+      }
+      return g.reviewStatus === 'rejected'
         ? { ...g, reviewStatus: 'pending' as const, reviewNote: null }
-        : g,
-    ),
+        : g;
+    }),
     targetCount,
   );
   if (cleanGuesses.some((g) => g.text.length === 0)) {
@@ -1420,21 +1425,27 @@ export async function submitPlayerBoard(
   }
   const cleanFlags = sanitizeFactCheckFlags(factCheckFlags);
   try {
-    await updateDoc(doc(database, 'rooms', roomCode, 'players', playerId), {
+    const payload: Record<string, unknown> = {
       guesses: cleanGuesses,
       boardLocked: true,
       boardStatus: 'locked',
-      captainApproved: false,
-      captainApprovedAt: null,
+      captainApproved: autoApprove,
+      captainApprovedAt: autoApprove ? serverTimestamp() : null,
       rejectionReason: null,
       rejectedAt: null,
       factCheckFlags: cleanFlags,
-    });
+    };
+    if (autoApprove) {
+      payload.status = 'approved';
+    }
+    await updateDoc(doc(database, 'rooms', roomCode, 'players', playerId), payload);
     const cleanName = playerName?.trim();
     if (cleanName) {
       void postSystemBanterMessage(
         roomCode,
-        `📨 ${cleanName} submitted their board for Admin review`,
+        autoApprove
+          ? `✅ ${cleanName} locked in and approved their board.`
+          : `📨 ${cleanName} submitted their board for Admin review`,
         playerId,
       );
     }
