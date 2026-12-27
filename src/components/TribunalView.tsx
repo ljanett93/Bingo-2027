@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   Check,
   ChevronDown,
+  Clock,
   Gavel,
   Loader2,
   Scale,
@@ -20,6 +21,7 @@ import {
   type Room,
 } from '../types/bingo';
 import {
+  adminOverrideDispute,
   castDisputeVote,
   deleteDisputeMessage,
   forceSquareReplacement,
@@ -30,7 +32,9 @@ import {
 } from '../lib/bingoService';
 import { formatFirestoreUserMessage } from '../lib/firebase';
 import {
+  computeTribunalQuorum,
   fireSquareConfetti,
+  formatDeadlineRemaining,
   formatRelativeTime,
   getDisputeKindLabel,
   getDisputeOutcomeLabel,
@@ -192,6 +196,8 @@ export function TribunalView({
                     key={dispute.id}
                     dispute={dispute}
                     currentPlayerId={currentPlayer.id}
+                    eligibleVoterCount={approvedPlayers.length}
+                    roomQuorum={room.tribunalQuorum}
                     onOpen={() => onSelectDispute(dispute.id)}
                   />
                 ))}
@@ -225,6 +231,8 @@ export function TribunalView({
                       key={dispute.id}
                       dispute={dispute}
                       currentPlayerId={currentPlayer.id}
+                      eligibleVoterCount={approvedPlayers.length}
+                      roomQuorum={room.tribunalQuorum}
                       onOpen={() => onSelectDispute(dispute.id)}
                     />
                   ))}
@@ -241,13 +249,20 @@ export function TribunalView({
 function DisputeSummaryCard({
   dispute,
   currentPlayerId,
+  eligibleVoterCount,
+  roomQuorum,
   onOpen,
 }: {
   dispute: Dispute;
   currentPlayerId: string;
+  eligibleVoterCount: number;
+  roomQuorum?: number | null;
   onOpen: () => void;
 }) {
-  const { keepCount, removeCount } = tallyDisputeVotes(dispute.votes);
+  const { keepCount, removeCount, totalVotes } = tallyDisputeVotes(dispute.votes);
+  const quorum = computeTribunalQuorum(eligibleVoterCount, dispute.quorumVotes ?? roomQuorum);
+  const quorumMet = totalVotes >= quorum;
+  const deadline = formatDeadlineRemaining(dispute.deadlineAt, Date.now());
   const voteLabels = getDisputeVoteLabels(dispute.kind);
   const myVote = dispute.votes[currentPlayerId];
   const isEscalated = dispute.status === 'awaiting_captain';
@@ -288,6 +303,18 @@ function DisputeSummaryCard({
             <span className="px-2 py-0.5 rounded-md bg-canvas border border-line text-[11px] font-medium text-ink-muted leading-none whitespace-nowrap">
               {getDisputeKindLabel(dispute.kind)}
             </span>
+            {!isResolved && deadline && (
+              <span
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-medium leading-none whitespace-nowrap font-tabular ${
+                  deadline.expired
+                    ? 'bg-rose-bg border-rose-line text-rose-accent'
+                    : 'bg-canvas border-line text-ink-muted'
+                }`}
+              >
+                <Clock className="w-3 h-3 shrink-0" aria-hidden="true" />
+                <span>{deadline.label}</span>
+              </span>
+            )}
           </div>
           <span className="text-[11px] text-ink-subtle whitespace-nowrap">
             {formatRelativeTime(createdMs)}
@@ -310,9 +337,22 @@ function DisputeSummaryCard({
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs font-tabular">
-          <span className="text-ink-muted font-medium">
-            {keepCount} {voteLabels.keep} · {removeCount} {voteLabels.remove}
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-ink-muted font-medium">
+              {keepCount} {voteLabels.keep} · {removeCount} {voteLabels.remove}
+            </span>
+            {!isResolved && (
+              <span
+                className={`text-[11px] font-medium ${
+                  quorumMet ? 'text-pine-ink' : 'text-ink-subtle'
+                }`}
+              >
+                {quorumMet
+                  ? `Quorum met (${totalVotes}/${quorum})`
+                  : `${totalVotes}/${quorum} for quorum`}
+              </span>
+            )}
+          </div>
           {!isResolved && (
             <span
               className={
@@ -337,7 +377,7 @@ function DisputeSummaryCard({
   );
 }
 
-function DisputeDetailView({
+export function DisputeDetailView({
   room,
   dispute,
   currentPlayer,
@@ -345,6 +385,7 @@ function DisputeDetailView({
   coordinatorUnlocked,
   onBack,
   onCelebrate,
+  backLabel = 'All Disputes',
 }: {
   room: Room;
   dispute: Dispute;
@@ -353,10 +394,13 @@ function DisputeDetailView({
   coordinatorUnlocked: boolean;
   onBack: () => void;
   onCelebrate: (message: string) => void;
+  backLabel?: string;
 }) {
   const [voting, setVoting] = useState(false);
   const [voteError, setVoteError] = useState<string | null>(null);
   const [confirmResolveOpen, setConfirmResolveOpen] = useState(false);
+  const [overridePanelOpen, setOverridePanelOpen] = useState(false);
+  const [overrideNote, setOverrideNote] = useState('');
   const [confirmForceReplaceOpen, setConfirmForceReplaceOpen] = useState(false);
   const [resolving, setResolving] = useState(false);
   const [resolveError, setResolveError] = useState<string | null>(null);
@@ -402,6 +446,8 @@ function DisputeDetailView({
 
   useEffect(() => {
     setConfirmResolveOpen(false);
+    setOverridePanelOpen(false);
+    setOverrideNote('');
     setResolveError(null);
     setVoteError(null);
   }, [dispute.id, dispute.status]);
@@ -417,6 +463,12 @@ function DisputeDetailView({
 
   const voteLabels = getDisputeVoteLabels(dispute.kind);
   const { keepCount, removeCount, totalVotes } = tallyDisputeVotes(dispute.votes);
+  const quorum = computeTribunalQuorum(
+    approvedPlayers.length,
+    dispute.quorumVotes ?? room.tribunalQuorum,
+  );
+  const quorumMet = totalVotes >= quorum;
+  const deadlineInfo = formatDeadlineRemaining(dispute.deadlineAt, nowMs);
   const myVote = dispute.votes[currentPlayer.id] ?? null;
   const keepPercent = totalVotes > 0 ? Math.round((keepCount / totalVotes) * 100) : 50;
   const canVote = dispute.status === 'open' && currentPlayer.status === 'approved';
@@ -496,6 +548,32 @@ function DisputeDetailView({
         currentPlayer.name,
       );
       onCelebrate(`Tie-breaker complete: ${getDisputeOutcomeLabel(outcome)}.`);
+    } catch (err) {
+      setResolveError(formatFirestoreUserMessage(err));
+    } finally {
+      setResolving(false);
+    }
+  };
+
+  const handleAdminOverride = async (decision: 'keep' | 'remove') => {
+    if (resolving || !coordinatorUnlocked || dispute.status !== 'open') return;
+    setResolving(true);
+    setResolveError(null);
+    try {
+      const outcome = await adminOverrideDispute(
+        room.code,
+        dispute,
+        decision,
+        currentPlayer.name,
+        overrideNote.trim() || undefined,
+      );
+      setOverridePanelOpen(false);
+      setOverrideNote('');
+      if (outcome === 'granted') {
+        fireSquareConfetti();
+        playStampChime(false);
+      }
+      onCelebrate(`Admin ruling: ${getDisputeOutcomeLabel(outcome)}.`);
     } catch (err) {
       setResolveError(formatFirestoreUserMessage(err));
     } finally {
@@ -591,7 +669,7 @@ function DisputeDetailView({
         className="min-h-[38px] -ml-1.5 px-2 inline-flex items-center gap-1.5 text-sm font-medium text-ink-muted hover:text-gold-bright transition-colors rounded-lg"
       >
         <ArrowLeft className="w-4 h-4 shrink-0" aria-hidden="true" />
-        <span>All Disputes</span>
+        <span>{backLabel}</span>
       </button>
 
       {/* Header card */}
@@ -604,6 +682,18 @@ function DisputeDetailView({
           <span className="px-2.5 py-1 rounded-md bg-canvas border border-line text-[11px] font-medium text-ink-muted leading-none whitespace-nowrap">
             {dispute.source === 'captain_referral' ? 'Admin Referral' : 'Player Dispute'}
           </span>
+          {dispute.status === 'open' && deadlineInfo && (
+            <span
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border text-[11px] font-semibold leading-none whitespace-nowrap font-tabular ${
+                deadlineInfo.expired
+                  ? 'bg-rose-bg border-rose-line text-rose-accent'
+                  : 'bg-canvas border-line-strong text-ink-muted'
+              }`}
+            >
+              <Clock className="w-3 h-3 shrink-0" aria-hidden="true" />
+              <span>{deadlineInfo.label}</span>
+            </span>
+          )}
           {dispute.status === 'awaiting_captain' && (
             <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-bg border border-amber-line text-[11px] font-semibold text-amber-ink leading-none whitespace-nowrap">
               <AlertTriangle className="w-3 h-3 shrink-0" aria-hidden="true" />
@@ -665,8 +755,32 @@ function DisputeDetailView({
 
       {/* Vote System */}
       <div className="rounded-3xl bg-surface/95 border border-line p-5 sm:p-6 space-y-4">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <h2 className="text-base font-bold text-ink">Group Vote</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-base font-bold text-ink">Group Vote</h2>
+            {dispute.status === 'open' && (
+              <span
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-semibold font-tabular ${
+                  quorumMet
+                    ? 'bg-pine-soft/80 border-pine-line text-pine-ink'
+                    : deadlineInfo?.expired
+                      ? 'bg-amber-bg border-amber-line text-amber-ink'
+                      : 'bg-canvas border-line text-ink-subtle'
+                }`}
+              >
+                {quorumMet ? (
+                  <>
+                    <Check className="w-3 h-3 shrink-0" aria-hidden="true" />
+                    <span>Quorum reached ({totalVotes}/{quorum})</span>
+                  </>
+                ) : deadlineInfo?.expired ? (
+                  <span>Deadline passed ({totalVotes}/{quorum})</span>
+                ) : (
+                  <span>{totalVotes}/{quorum} votes for quorum</span>
+                )}
+              </span>
+            )}
+          </div>
           <p className="text-xs sm:text-sm font-semibold text-ink-muted font-tabular">
             {keepCount} {voteLabels.keep} · {removeCount} {voteLabels.remove}
           </p>
@@ -726,9 +840,12 @@ function DisputeDetailView({
         </div>
 
         <p className="text-xs text-ink-subtle leading-snug">
+          {quorumMet
+            ? `Quorum reached (${totalVotes}/${quorum}) — ready to close without waiting on everyone. `
+            : `Needs ${quorum} ${quorum === 1 ? 'vote' : 'votes'} for quorum (${totalVotes}/${quorum} cast) — no need to wait for 100% turnout. `}
           {dispute.source === 'captain_referral'
-            ? 'Tie-breaker rule: Majority decides. A 50/50 split automatically grants the Bingo.'
-            : 'Tie-breaker rule: Majority decides. A 50/50 split escalates to the Group Admin for the final call.'}
+            ? 'Majority decides; a 50/50 split grants the claim.'
+            : 'Majority decides; a 50/50 split escalates to the Group Admin.'}
           {currentPlayer.status !== 'approved' &&
             ' (Only approved players can cast a vote.)'}
         </p>
@@ -742,9 +859,9 @@ function DisputeDetailView({
           </p>
         )}
 
-        {/* Captain / Vice Captain Resolution Controls */}
+        {/* Admin / Co-admin Resolution & Override Controls */}
         {coordinatorUnlocked && dispute.status === 'open' && (
-          <div className="pt-4 border-t border-line space-y-3">
+          <div className="pt-4 border-t border-line space-y-2.5">
             {confirmResolveOpen ? (
               <div
                 role="alert"
@@ -773,15 +890,81 @@ function DisputeDetailView({
                   </button>
                 </div>
               </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setConfirmResolveOpen(true)}
-                className="w-full min-h-[42px] px-4 py-2 rounded-xl bg-surface-muted border border-gold/55 text-gold-bright text-xs sm:text-sm font-semibold hover:bg-gold hover:text-gold-ink transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap"
+            ) : overridePanelOpen ? (
+              <div
+                role="alert"
+                className="rounded-xl bg-surface-muted/85 border border-line-strong p-3.5 space-y-3"
               >
-                <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>Close &amp; Resolve Dispute</span>
-              </button>
+                <div className="space-y-1">
+                  <p className="text-xs sm:text-sm font-semibold text-ink flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4 text-gold shrink-0" aria-hidden="true" />
+                    <span>Close &amp; Rule Now (Admin Override)</span>
+                  </p>
+                  <p className="text-xs text-ink-subtle leading-snug">
+                    Resolve this case immediately without waiting for more votes.
+                  </p>
+                </div>
+                <input
+                  type="text"
+                  maxLength={LIMITS.DISPUTE_RESOLUTION_NOTE_MAX - 60}
+                  value={overrideNote}
+                  onChange={(e) => setOverrideNote(e.target.value)}
+                  placeholder="Optional short ruling note..."
+                  className="w-full min-h-[38px] px-3 py-1.5 rounded-xl bg-canvas border border-line-strong text-xs text-ink placeholder:text-ink-subtle focus:outline-none focus:border-gold"
+                />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={resolving}
+                    onClick={() => void handleAdminOverride('keep')}
+                    className="min-h-[40px] px-3 py-2 rounded-xl bg-gold text-gold-ink text-xs font-semibold hover:bg-gold-hover disabled:opacity-60 inline-flex items-center justify-center gap-1.5"
+                  >
+                    {resolving && <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />}
+                    <span>Rule: {voteLabels.keep}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={resolving}
+                    onClick={() => void handleAdminOverride('remove')}
+                    className="min-h-[40px] px-3 py-2 rounded-xl bg-rose-bg border border-rose-line text-rose-accent text-xs font-semibold hover:bg-rose-accent hover:text-canvas disabled:opacity-60 inline-flex items-center justify-center gap-1.5"
+                  >
+                    {resolving && <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />}
+                    <span>Rule: {voteLabels.remove}</span>
+                  </button>
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    disabled={resolving}
+                    onClick={() => {
+                      setOverridePanelOpen(false);
+                      setOverrideNote('');
+                    }}
+                    className="px-3 py-1 rounded-lg text-xs text-ink-muted hover:text-ink"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmResolveOpen(true)}
+                  className="min-h-[42px] px-4 py-2 rounded-xl bg-surface-muted border border-gold/55 text-gold-bright text-xs sm:text-sm font-semibold hover:bg-gold hover:text-gold-ink transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap"
+                >
+                  <Check className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>{quorumMet ? 'Close by Vote (Quorum Met)' : 'Close by Vote'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOverridePanelOpen(true)}
+                  className="min-h-[42px] px-4 py-2 rounded-xl bg-canvas border border-line-strong text-ink text-xs sm:text-sm font-semibold hover:border-gold/60 hover:text-gold-bright transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap"
+                >
+                  <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>Close &amp; Rule Now</span>
+                </button>
+              </div>
             )}
           </div>
         )}

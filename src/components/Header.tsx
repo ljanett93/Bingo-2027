@@ -13,6 +13,7 @@ interface HeaderProps {
   onOpenMenu: () => void;
   unreadBanterCount?: number;
   hasUnseenDispute?: boolean;
+  openTribunalCount?: number;
   seasonYear?: number;
 }
 
@@ -27,6 +28,7 @@ export function Header({
   onOpenMenu,
   unreadBanterCount = 0,
   hasUnseenDispute = false,
+  openTribunalCount = 0,
   seasonYear,
 }: HeaderProps) {
   const displayYear = normalizeSeasonYear(seasonYear ?? LIMITS.DEFAULT_SEASON_YEAR);
@@ -83,46 +85,34 @@ export function Header({
               <button
                 type="button"
                 onClick={() => onSelectTab('banter')}
-                aria-current={activeTab === 'banter' ? 'page' : undefined}
+                aria-current={activeTab === 'banter' || activeTab === 'tribunal' ? 'page' : undefined}
                 className={`relative h-14 inline-flex items-center text-sm font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold ${
-                  activeTab === 'banter'
+                  activeTab === 'banter' || activeTab === 'tribunal'
                     ? 'text-gold-bright'
                     : 'text-ink-muted hover:text-ink'
                 }`}
               >
-                <span className="relative inline-flex items-center pr-0.5">
-                  Banter
-                  {unreadBanterCount > 0 && activeTab !== 'banter' && (
+                <span className="relative inline-flex items-center gap-1.5 pr-0.5">
+                  <span>Banter</span>
+                  {openTribunalCount > 0 ? (
                     <span
-                      aria-label="Unread banter messages"
-                      className="absolute -top-0.5 -right-2 w-2 h-2 rounded-full bg-red-500 ring-2 ring-canvas pointer-events-none"
-                    />
+                      aria-label={`${openTribunalCount} open tribunal ${openTribunalCount === 1 ? 'case' : 'cases'}`}
+                      className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-gold text-gold-ink text-[10px] font-bold font-tabular leading-none"
+                    >
+                      {openTribunalCount}
+                    </span>
+                  ) : (
+                    (unreadBanterCount > 0 || hasUnseenDispute) &&
+                    activeTab !== 'banter' &&
+                    activeTab !== 'tribunal' && (
+                      <span
+                        aria-label="Unread banter or dispute activity"
+                        className="absolute -top-0.5 -right-2 w-2 h-2 rounded-full bg-red-500 ring-2 ring-canvas pointer-events-none"
+                      />
+                    )
                   )}
                 </span>
-                {activeTab === 'banter' && (
-                  <span className="absolute inset-x-0 bottom-0 h-0.5 bg-gold" />
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={() => onSelectTab('tribunal')}
-                aria-current={activeTab === 'tribunal' ? 'page' : undefined}
-                className={`relative h-14 inline-flex items-center text-sm font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold ${
-                  activeTab === 'tribunal'
-                    ? 'text-gold-bright'
-                    : 'text-ink-muted hover:text-ink'
-                }`}
-              >
-                <span className="relative inline-flex items-center pr-0.5">
-                  Tribunal
-                  {hasUnseenDispute && activeTab !== 'tribunal' && (
-                    <span
-                      aria-label="Open disputes to review"
-                      className="absolute -top-0.5 -right-2 w-2 h-2 rounded-full bg-red-500 ring-2 ring-canvas pointer-events-none"
-                    />
-                  )}
-                </span>
-                {activeTab === 'tribunal' && (
+                {(activeTab === 'banter' || activeTab === 'tribunal') && (
                   <span className="absolute inset-x-0 bottom-0 h-0.5 bg-gold" />
                 )}
               </button>

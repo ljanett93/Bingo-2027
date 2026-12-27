@@ -392,6 +392,7 @@ export function getGuessReviewStatus(
     guess?.reviewStatus === 'pending' ||
     guess?.reviewStatus === 'approved' ||
     guess?.reviewStatus === 'rejected' ||
+    guess?.reviewStatus === 'queried' ||
     guess?.reviewStatus === 'tribunal'
   ) {
     return guess.reviewStatus;
@@ -403,6 +404,7 @@ export interface BoardReviewSummary {
   total: number;
   approved: number;
   rejected: number;
+  queried: number;
   tribunal: number;
   pending: number;
   allApproved: boolean;
@@ -415,17 +417,20 @@ export function summarizeBoardReview(
 ): BoardReviewSummary {
   let approved = 0;
   let rejected = 0;
+  let queried = 0;
   let tribunal = 0;
   let pending = 0;
   for (const g of guesses) {
     const status = getGuessReviewStatus(g, boardApproved);
     if (status === 'approved') approved += 1;
     else if (status === 'rejected') rejected += 1;
+    else if (status === 'queried') queried += 1;
     else if (status === 'tribunal') tribunal += 1;
     else pending += 1;
   }
   const total = guesses.length;
   const parts = [`${approved}/${total} approved`];
+  if (queried > 0) parts.push(`${queried} queried`);
   if (rejected > 0) parts.push(`${rejected} rejected`);
   if (tribunal > 0) parts.push(`${tribunal} tribunal`);
   if (pending > 0) parts.push(`${pending} pending`);
@@ -433,6 +438,7 @@ export function summarizeBoardReview(
     total,
     approved,
     rejected,
+    queried,
     tribunal,
     pending,
     allApproved: total > 0 && approved === total,
@@ -1807,6 +1813,46 @@ export function tallyDisputeVotes(
     }
   }
   return { keepCount, removeCount, totalVotes: keepCount + removeCount };
+}
+
+export function computeTribunalQuorum(
+  eligibleVoterCount: number,
+  configuredQuorum?: number | null,
+): number {
+  const voterCap = Math.max(eligibleVoterCount, 1);
+  if (
+    typeof configuredQuorum === 'number' &&
+    Number.isFinite(configuredQuorum) &&
+    configuredQuorum >= 1
+  ) {
+    return Math.min(voterCap, Math.round(configuredQuorum));
+  }
+  // Default: majority of active voters OR at least 3 votes (capped when group has < 3 players)
+  const majority = Math.floor(voterCap / 2) + 1;
+  return Math.min(voterCap, Math.max(3, majority));
+}
+
+export function formatDeadlineRemaining(
+  deadlineIso: string | null | undefined,
+  nowMs: number,
+): { label: string; expired: boolean } | null {
+  if (!deadlineIso) return null;
+  const targetMs = Date.parse(deadlineIso);
+  if (Number.isNaN(targetMs)) return null;
+  const diffMs = targetMs - nowMs;
+  if (diffMs <= 0) {
+    return { label: 'Deadline passed', expired: true };
+  }
+  const mins = Math.floor(diffMs / 60_000);
+  if (mins < 60) {
+    return { label: `${Math.max(1, mins)}m left`, expired: false };
+  }
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) {
+    return { label: `${hours}h left`, expired: false };
+  }
+  const days = Math.floor(hours / 24);
+  return { label: `${days}d left`, expired: false };
 }
 
 function seenDisputesStorageKey(roomCode: string): string {

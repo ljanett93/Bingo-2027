@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
-import { ArrowLeft, Gavel, LayoutGrid, MessageSquare, Sparkles, Users } from 'lucide-react';
+import { ArrowLeft, LayoutGrid, MessageSquare, Sparkles, Users } from 'lucide-react';
 import {
   LIMITS,
   type ActiveTab,
@@ -89,7 +89,6 @@ import { JoinView } from './components/JoinView';
 import { MenuDrawer } from './components/MenuDrawer';
 import { ProfileSettingsModal } from './components/ProfileSettingsModal';
 import { RulesModal } from './components/RulesModal';
-import { TribunalView } from './components/TribunalView';
 
 const EMPTY_ADMIN_HUB_SUMMARY: AdminHubSummary = {
   groups: [],
@@ -1059,9 +1058,20 @@ function BingoApp() {
     pendingReplacementsCount +
     escalatedDisputesCount;
 
+  const openTribunalCount = useMemo(
+    () => disputes.filter((d) => d.status !== 'resolved').length,
+    [disputes],
+  );
+
   const unreadBanterCount = useMemo(() => {
     void seenBanterVersion;
-    if (!activeRoom || !shouldLoadApproved || banterLoading || activeTab === 'banter') {
+    if (
+      !activeRoom ||
+      !shouldLoadApproved ||
+      banterLoading ||
+      activeTab === 'banter' ||
+      activeTab === 'tribunal'
+    ) {
       return 0;
     }
     return computeUnreadBanterCount(activeRoom.code, banterMessages, activePlayerId);
@@ -1077,7 +1087,13 @@ function BingoApp() {
 
   const hasUnseenDispute = useMemo(() => {
     void seenDisputesVersion;
-    if (!activeRoom || !shouldLoadApproved || disputesLoading || activeTab === 'tribunal') {
+    if (
+      !activeRoom ||
+      !shouldLoadApproved ||
+      disputesLoading ||
+      activeTab === 'banter' ||
+      activeTab === 'tribunal'
+    ) {
       return false;
     }
     return hasUnseenOpenDispute(activeRoom.code, disputes, activePlayerId);
@@ -1093,15 +1109,15 @@ function BingoApp() {
 
   // Clear unread Banter badge automatically whenever the player is on the Banter tab
   useEffect(() => {
-    if (activeTab !== 'banter') return;
+    if (activeTab !== 'banter' && activeTab !== 'tribunal') return;
     if (!activeRoom || !shouldLoadApproved || banterLoading) return;
     writeSeenBanterState(activeRoom.code, banterMessages);
     setSeenBanterVersion((v) => v + 1);
   }, [activeTab, activeRoom, shouldLoadApproved, banterLoading, banterMessages]);
 
-  // Clear unseen Tribunal red dot automatically whenever the player visits the Tribunal tab
+  // Clear unseen Tribunal dot automatically whenever the player visits the merged Banter tab
   useEffect(() => {
-    if (activeTab !== 'tribunal') return;
+    if (activeTab !== 'banter' && activeTab !== 'tribunal') return;
     if (!activeRoom || !shouldLoadApproved || disputesLoading) return;
     const openIds = disputes.filter((d) => d.status === 'open').map((d) => d.id);
     if (openIds.length === 0) return;
@@ -1222,7 +1238,7 @@ function BingoApp() {
       pendingAdminTargetRef.current = null;
       if (target.target === 'tribunal') {
         setCoordinatorOpen(false);
-        setActiveTab('tribunal');
+        setActiveTab('banter');
         if (target.disputeId) {
           setSelectedDisputeId(target.disputeId);
         }
@@ -1325,6 +1341,7 @@ function BingoApp() {
             }}
             unreadBanterCount={unreadBanterCount}
             hasUnseenDispute={hasUnseenDispute}
+            openTribunalCount={openTribunalCount}
             seasonYear={activeRoom?.seasonYear}
           />
         )}
@@ -1431,7 +1448,7 @@ function BingoApp() {
                 <div
                   role="tablist"
                   aria-label="Board views"
-                  className="md:hidden grid grid-cols-4 gap-1 p-1 mb-4 rounded-xl bg-surface/90 border border-line"
+                  className="md:hidden grid grid-cols-3 gap-1 p-1 mb-4 rounded-xl bg-surface/90 border border-line"
                 >
                   <button
                     type="button"
@@ -1464,42 +1481,39 @@ function BingoApp() {
                   <button
                     type="button"
                     role="tab"
-                    aria-selected={activeTab === 'banter'}
+                    aria-selected={activeTab === 'banter' || activeTab === 'tribunal'}
                     onClick={() => setActiveTab('banter')}
                     className={`relative min-h-[44px] px-1 py-1.5 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap flex flex-col items-center justify-center gap-0.5 ${
-                      activeTab === 'banter'
+                      activeTab === 'banter' || activeTab === 'tribunal'
                         ? 'bg-gold text-gold-ink'
                         : 'text-ink-muted hover:text-ink'
                     }`}
                   >
                     <MessageSquare className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                    <span>Banter</span>
-                    {unreadBanterCount > 0 && activeTab !== 'banter' && (
-                      <span
-                        aria-label="Unread banter messages"
-                        className="absolute top-1.5 right-2.5 w-2 h-2 rounded-full bg-red-500 ring-2 ring-surface pointer-events-none"
-                      />
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={activeTab === 'tribunal'}
-                    onClick={() => setActiveTab('tribunal')}
-                    className={`relative min-h-[44px] px-1 py-1.5 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap flex flex-col items-center justify-center gap-0.5 ${
-                      activeTab === 'tribunal'
-                        ? 'bg-gold text-gold-ink'
-                        : 'text-ink-muted hover:text-ink'
-                    }`}
-                  >
-                    <Gavel className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                    <span>Tribunal</span>
-                    {hasUnseenDispute && activeTab !== 'tribunal' && (
-                      <span
-                        aria-label="Open disputes to review"
-                        className="absolute top-1.5 right-2.5 w-2 h-2 rounded-full bg-red-500 ring-2 ring-surface pointer-events-none"
-                      />
-                    )}
+                    <span className="inline-flex items-center gap-1">
+                      <span>Banter</span>
+                      {openTribunalCount > 0 && (
+                        <span
+                          aria-label={`${openTribunalCount} open tribunal ${openTribunalCount === 1 ? 'case' : 'cases'}`}
+                          className={`inline-flex items-center justify-center min-w-[16px] h-[16px] px-1 rounded-full text-[9px] font-bold font-tabular leading-none ${
+                            activeTab === 'banter' || activeTab === 'tribunal'
+                              ? 'bg-gold-ink text-gold'
+                              : 'bg-gold text-gold-ink'
+                          }`}
+                        >
+                          {openTribunalCount}
+                        </span>
+                      )}
+                    </span>
+                    {openTribunalCount === 0 &&
+                      (unreadBanterCount > 0 || hasUnseenDispute) &&
+                      activeTab !== 'banter' &&
+                      activeTab !== 'tribunal' && (
+                        <span
+                          aria-label="Unread banter or dispute activity"
+                          className="absolute top-1.5 right-3 w-2 h-2 rounded-full bg-red-500 ring-2 ring-surface pointer-events-none"
+                        />
+                      )}
                   </button>
                 </div>
               )}
@@ -1547,7 +1561,7 @@ function BingoApp() {
                     setDisputeTarget(target);
                   }}
                 />
-              ) : activeTab === 'banter' ? (
+              ) : (
                 <BanterView
                   room={activeRoom}
                   currentPlayer={activePlayer}
@@ -1555,21 +1569,15 @@ function BingoApp() {
                   messages={banterMessages}
                   loading={banterLoading}
                   error={banterError}
-                  coordinatorUnlocked={coordinatorUnlocked}
-                  draftQuote={banterDraftQuote}
-                  onClearDraftQuote={() => setBanterDraftQuote(null)}
-                />
-              ) : (
-                <TribunalView
-                  room={activeRoom}
-                  currentPlayer={activePlayer}
-                  approvedPlayers={approvedPlayers}
                   disputes={disputes}
-                  loading={disputesLoading}
-                  error={disputesError}
-                  coordinatorUnlocked={coordinatorUnlocked}
+                  disputesLoading={disputesLoading}
+                  disputesError={disputesError}
                   selectedDisputeId={selectedDisputeId}
                   onSelectDispute={setSelectedDisputeId}
+                  coordinatorUnlocked={coordinatorUnlocked}
+                  draftQuote={banterDraftQuote}
+                  onSetDraftQuote={setBanterDraftQuote}
+                  onClearDraftQuote={() => setBanterDraftQuote(null)}
                   onCelebrate={showCelebrateToast}
                 />
               )}
@@ -1662,7 +1670,7 @@ function BingoApp() {
             onOpenPlayerBoard={(targetId) => navigate(activeRoom.code, targetId)}
             onOpenTribunalDispute={(disputeId) => {
               setSelectedDisputeId(disputeId);
-              setActiveTab('tribunal');
+              setActiveTab('banter');
             }}
             onStartExportA3={() => setExportA3Open(true)}
             onCelebrate={showCelebrateToast}
@@ -1687,8 +1695,8 @@ function BingoApp() {
             onCreated={(disputeId) => {
               setDisputeTarget(null);
               setSelectedDisputeId(disputeId);
-              setActiveTab('tribunal');
-              showCelebrateToast('Dispute opened in the Tribunal!');
+              setActiveTab('banter');
+              showCelebrateToast('Dispute opened in Banter & Tribunal!');
             }}
           />
         )}

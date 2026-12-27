@@ -8,7 +8,7 @@ export type SquareStatus =
   | 'confirmed'
   | 'replacement_required'
   | 'replacement_pending';
-export type SquareReviewStatus = 'pending' | 'approved' | 'rejected' | 'tribunal';
+export type SquareReviewStatus = 'pending' | 'approved' | 'rejected' | 'queried' | 'tribunal';
 export type BoardStatus = 'draft' | 'locked' | 'rejected';
 
 export interface CoAdminPowers {
@@ -124,6 +124,7 @@ export interface Guess {
   captainNote?: string | null;
   reviewStatus?: SquareReviewStatus;
   reviewNote?: string | null;
+  playerReply?: string | null;
 }
 
 export interface Room {
@@ -146,6 +147,7 @@ export interface Room {
   gameFinalised?: boolean;
   gameFinalisedAt?: Timestamp | null;
   seasonYear?: number;
+  tribunalQuorum?: number | null;
 }
 
 export interface FactCheckFlag {
@@ -216,6 +218,8 @@ export interface Dispute {
   votes: Record<string, DisputeVoteChoice>;
   resolutionNote: string | null;
   resolvedByName: string | null;
+  deadlineAt?: string | null;
+  quorumVotes?: number | null;
   createdAt: Timestamp | null;
   resolvedAt: Timestamp | null;
 }

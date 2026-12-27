@@ -287,6 +287,8 @@ service cloud.firestore {
           'votes',
           'resolutionNote',
           'resolvedByName',
+          'deadlineAt',
+          'quorumVotes',
           'createdAt',
           'resolvedAt'
         ])
@@ -335,6 +337,16 @@ service cloud.firestore {
           !('resolvedByName' in data)
           || data.resolvedByName == null
           || (data.resolvedByName is string && data.resolvedByName.size() >= 1 && data.resolvedByName.size() <= 80)
+        )
+        && (
+          !('deadlineAt' in data)
+          || data.deadlineAt == null
+          || isValidIsoTimestampString(data.deadlineAt)
+        )
+        && (
+          !('quorumVotes' in data)
+          || data.quorumVotes == null
+          || (data.quorumVotes is int && data.quorumVotes >= 1 && data.quorumVotes <= 50)
         )
         && data.createdAt is timestamp
         && (!('resolvedAt' in data) || data.resolvedAt == null || data.resolvedAt is timestamp);
@@ -487,7 +499,8 @@ service cloud.firestore {
           'submissionDeadlineAt',
           'gameFinalised',
           'gameFinalisedAt',
-          'seasonYear'
+          'seasonYear',
+          'tribunalQuorum'
         ])
         && data.name is string
         && data.name.size() >= 1
@@ -532,6 +545,11 @@ service cloud.firestore {
           !('coAdminPowers' in data)
           || data.coAdminPowers == null
           || isValidCoAdminPowers(data.coAdminPowers)
+        )
+        && (
+          !('tribunalQuorum' in data)
+          || data.tribunalQuorum == null
+          || (data.tribunalQuorum is int && data.tribunalQuorum >= 1 && data.tribunalQuorum <= 50)
         )
         && (
           !('finishAt' in data)
@@ -585,7 +603,8 @@ service cloud.firestore {
           'proofNote',
           'captainNote',
           'reviewStatus',
-          'reviewNote'
+          'reviewNote',
+          'playerReply'
         ])
         && guess.id is string
         && guess.id.size() >= 4
@@ -615,11 +634,16 @@ service cloud.firestore {
           || guess.captainNote == null
           || (guess.captainNote is string && guess.captainNote.size() <= 240)
         )
-        && (!('reviewStatus' in guess) || guess.reviewStatus in ['pending', 'approved', 'rejected', 'tribunal'])
+        && (!('reviewStatus' in guess) || guess.reviewStatus in ['pending', 'approved', 'rejected', 'queried', 'tribunal'])
         && (
           !('reviewNote' in guess)
           || guess.reviewNote == null
           || (guess.reviewNote is string && guess.reviewNote.size() <= 240)
+        )
+        && (
+          !('playerReply' in guess)
+          || guess.playerReply == null
+          || (guess.playerReply is string && guess.playerReply.size() <= 240)
         )
         && (
           (
@@ -702,6 +726,15 @@ service cloud.firestore {
           && prevG.status in ['replacement_required', 'replacement_pending']
           && ('status' in nextG)
           && nextG.status == 'replacement_pending'
+          && nextG.text.size() >= 1
+          && nextG.crossedOff == false
+          && nextG.crossedDate == null
+        )
+        || (
+          ('reviewStatus' in prevG)
+          && prevG.reviewStatus == 'queried'
+          && ('reviewStatus' in nextG)
+          && nextG.reviewStatus == 'pending'
           && nextG.text.size() >= 1
           && nextG.crossedOff == false
           && nextG.crossedDate == null
@@ -964,7 +997,7 @@ service cloud.firestore {
           )
           || (
             (!('gameFinalised' in existing()) || existing().gameFinalised == false)
-            && incoming().diff(existing()).affectedKeys().hasOnly(['finishAt', 'startAt', 'submissionDeadlineAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['finishAt', 'startAt', 'submissionDeadlineAt', 'tribunalQuorum'])
           )
           || (
             (!('gameFinalised' in existing()) || existing().gameFinalised == false)

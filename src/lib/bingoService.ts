@@ -149,15 +149,21 @@ function sanitizeGuesses(guesses: Guess[], targetCount?: number): Guess[] {
     const safeCaptainNote = sanitizeOptionalNote(item?.captainNote, LIMITS.CAPTAIN_NOTE_MAX);
     const safeProofNote = sanitizeOptionalNote(item?.proofNote, LIMITS.PROOF_NOTE_MAX);
     const safeReviewNote = sanitizeOptionalNote(item?.reviewNote, LIMITS.CAPTAIN_NOTE_MAX);
+    const safePlayerReply = sanitizeOptionalNote(item?.playerReply, LIMITS.CAPTAIN_NOTE_MAX);
     const hasExplicitReviewStatus =
       item?.reviewStatus === 'pending' ||
       item?.reviewStatus === 'approved' ||
       item?.reviewStatus === 'rejected' ||
+      item?.reviewStatus === 'queried' ||
       item?.reviewStatus === 'tribunal';
     const reviewFields = hasExplicitReviewStatus
       ? {
           reviewStatus: item.reviewStatus as SquareReviewStatus,
-          reviewNote: item.reviewStatus === 'rejected' ? safeReviewNote : null,
+          reviewNote:
+            item.reviewStatus === 'rejected' || item.reviewStatus === 'queried'
+              ? safeReviewNote
+              : null,
+          ...(safePlayerReply ? { playerReply: safePlayerReply } : {}),
         }
       : {};
 
@@ -271,6 +277,13 @@ function mapRoom(code: string, data: DocumentData): Room {
       gameFinalised: Boolean(data.gameFinalised),
       gameFinalisedAt: data.gameFinalisedAt ?? null,
       seasonYear,
+      tribunalQuorum:
+        typeof data.tribunalQuorum === 'number' &&
+        Number.isInteger(data.tribunalQuorum) &&
+        data.tribunalQuorum >= 1 &&
+        data.tribunalQuorum <= 50
+          ? data.tribunalQuorum
+          : null,
     };
 }
 
@@ -288,6 +301,7 @@ function mapPlayer(id: string, data: DocumentData): Player {
       item?.reviewStatus === 'pending' ||
       item?.reviewStatus === 'approved' ||
       item?.reviewStatus === 'rejected' ||
+      item?.reviewStatus === 'queried' ||
       item?.reviewStatus === 'tribunal'
         ? item.reviewStatus
         : undefined;
@@ -306,6 +320,7 @@ function mapPlayer(id: string, data: DocumentData): Player {
       captainNote: typeof item?.captainNote === 'string' ? item.captainNote : null,
       reviewStatus,
       reviewNote: typeof item?.reviewNote === 'string' ? item.reviewNote : null,
+      playerReply: typeof item?.playerReply === 'string' ? item.playerReply : null,
     };
   });
   const status: PlayerStatus =
@@ -1465,18 +1480,27 @@ export async function updateSquareReviewStatus(
   const database = requireDb();
   const path = `rooms/${roomCode}/players/${player.id}`;
   const cleanNote =
-    reviewStatus === 'rejected'
+    reviewStatus === 'rejected' || reviewStatus === 'queried'
       ? sanitizeOptionalNote(reviewNote, LIMITS.CAPTAIN_NOTE_MAX)
       : null;
 
   const nextGuesses = sanitizeGuesses(
     player.guesses.map((g, i) =>
       i === squareIndex
-        ? { ...g, reviewStatus, reviewNote: cleanNote }
+        ? {
+            ...g,
+            reviewStatus,
+            reviewNote: cleanNote,
+            playerReply: reviewStatus === 'queried' ? null : g.playerReply ?? null,
+          }
         : {
             ...g,
             reviewStatus: getGuessReviewStatus(g, player.captainApproved === true),
-            reviewNote: g.reviewStatus === 'rejected' ? g.reviewNote ?? null : null,
+            reviewNote:
+              g.reviewStatus === 'rejected' || g.reviewStatus === 'queried'
+                ? g.reviewNote ?? null
+                : null,
+            playerReply: g.playerReply ?? null,
           },
     ),
   );
@@ -1503,8 +1527,73 @@ export async function updateSquareReviewStatus(
       await updateDoc(doc(database, 'rooms', roomCode, 'players', player.id), {
         guesses: nextGuesses,
       });
+      if (reviewStatus === 'queried' && player.name.trim()) {
+        const num = String(squareIndex + 1).padStart(2, '0');
+        void postSystemBanterMessage(
+          roomCode,
+          `❓ Group Admin queried ${player.name.trim()}'s square #${num} for clarification.`,
+          player.id,
+        );
+      }
     }
     return { guesses: nextGuesses, autoApprovedBoard: shouldAutoApprove };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function replyToQueriedSquare(
+  roomCode: string,
+  player: Player,
+  squareIndex: number,
+  input: { text: string; reply: string },
+): Promise<Guess[]> {
+  const database = requireDb();
+  const path = `rooms/${roomCode}/players/${player.id}`;
+  const cleanText = input.text.trim().slice(0, LIMITS.GUESS_TEXT_MAX);
+  const cleanReply = input.reply.trim().slice(0, LIMITS.CAPTAIN_NOTE_MAX);
+  if (!cleanText) {
+    throw new Error('Prediction text cannot be empty.');
+  }
+  if (!cleanReply) {
+    throw new Error('Add a short reply to clarify this square for the Admin.');
+  }
+
+  const nextGuesses = sanitizeGuesses(
+    player.guesses.map((g, i) =>
+      i === squareIndex
+        ? {
+            ...g,
+            text: cleanText,
+            reviewStatus: 'pending' as const,
+            reviewNote: null,
+            playerReply: cleanReply,
+          }
+        : {
+            ...g,
+            reviewStatus: getGuessReviewStatus(g, player.captainApproved === true),
+            reviewNote:
+              g.reviewStatus === 'rejected' || g.reviewStatus === 'queried'
+                ? g.reviewNote ?? null
+                : null,
+            playerReply: g.playerReply ?? null,
+          },
+    ),
+  );
+
+  try {
+    await updateDoc(doc(database, 'rooms', roomCode, 'players', player.id), {
+      guesses: nextGuesses,
+    });
+    if (player.name.trim()) {
+      const num = String(squareIndex + 1).padStart(2, '0');
+      void postSystemBanterMessage(
+        roomCode,
+        `💬 ${player.name.trim()} replied to the Admin query on square #${num}.`,
+        player.id,
+      );
+    }
+    return nextGuesses;
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -2146,6 +2235,17 @@ function mapDispute(id: string, data: DocumentData): Dispute {
       typeof data.resolvedByName === 'string' && data.resolvedByName.trim()
         ? data.resolvedByName.trim().slice(0, LIMITS.PLAYER_NAME_MAX)
         : null,
+    deadlineAt:
+      typeof data.deadlineAt === 'string' && data.deadlineAt.trim()
+        ? data.deadlineAt.trim().slice(0, LIMITS.ISO_TIMESTAMP_MAX)
+        : null,
+    quorumVotes:
+      typeof data.quorumVotes === 'number' &&
+      Number.isInteger(data.quorumVotes) &&
+      data.quorumVotes >= 1 &&
+      data.quorumVotes <= 50
+        ? data.quorumVotes
+        : null,
     createdAt: data.createdAt ?? null,
     resolvedAt: data.resolvedAt ?? null,
   };
@@ -2211,6 +2311,8 @@ export interface CreateDisputeInput {
   squareId: string;
   predictionText: string;
   reason: string;
+  deadlineAt?: string | null;
+  quorumVotes?: number | null;
 }
 
 export async function createDispute(
@@ -2262,6 +2364,19 @@ export async function createDispute(
       votes: {},
       resolutionNote: null,
       resolvedByName: null,
+      deadlineAt:
+        input.deadlineAt === null
+          ? null
+          : typeof input.deadlineAt === 'string' && LIMITS.ISO_TIMESTAMP_PATTERN.test(input.deadlineAt)
+            ? input.deadlineAt
+            : new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString(),
+      quorumVotes:
+        typeof input.quorumVotes === 'number' &&
+        Number.isInteger(input.quorumVotes) &&
+        input.quorumVotes >= 1 &&
+        input.quorumVotes <= 50
+          ? input.quorumVotes
+          : null,
       createdAt: serverTimestamp(),
       resolvedAt: null,
     });
@@ -2467,6 +2582,89 @@ export async function resolveDisputeByVote(
     );
 
     return { status: 'resolved', outcome };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function adminOverrideDispute(
+  roomCode: string,
+  dispute: Dispute,
+  decision: 'keep' | 'remove',
+  resolverName: string,
+  note?: string,
+): Promise<DisputeOutcome> {
+  const database = requireDb();
+  const path = `rooms/${roomCode}/disputes/${dispute.id}`;
+  const cleanResolver = resolverName.trim().slice(0, LIMITS.PLAYER_NAME_MAX) || 'Group Admin';
+  const { keepCount, removeCount } = tallyDisputeVotes(dispute.votes);
+
+  const outcome: DisputeOutcome =
+    dispute.source === 'captain_referral'
+      ? decision === 'keep'
+        ? 'granted'
+        : 'rejected'
+      : decision === 'keep'
+        ? 'kept'
+        : dispute.kind === 'granted_bingo_challenge'
+          ? 'claim_removed'
+          : 'removed';
+
+  const baseNote = note?.trim()
+    ? note.trim()
+    : `Closed by Group Admin (${keepCount}–${removeCount} votes).`;
+
+  try {
+    const extraNote = await applySquareRemovalSideEffect(roomCode, dispute, outcome);
+    const finalNote = (extraNote ? `${baseNote} ${extraNote}` : baseNote).slice(
+      0,
+      LIMITS.DISPUTE_RESOLUTION_NOTE_MAX,
+    );
+
+    await updateDoc(doc(database, 'rooms', roomCode, 'disputes', dispute.id), {
+      status: 'resolved',
+      outcome,
+      resolutionNote: finalNote,
+      resolvedByName: cleanResolver,
+      resolvedAt: serverTimestamp(),
+    });
+
+    const outcomeLabel =
+      outcome === 'granted'
+        ? `approved/granted for ${dispute.targetPlayerName}`
+        : outcome === 'rejected'
+          ? `rejected for ${dispute.targetPlayerName}`
+          : outcome === 'claim_removed'
+            ? `removed claim for ${dispute.targetPlayerName}`
+            : outcome === 'removed'
+              ? `removed square for replacement (${dispute.targetPlayerName})`
+              : `kept intact (${dispute.targetPlayerName})`;
+    void postSystemBanterMessage(
+      roomCode,
+      `⚖️ Admin closed Tribunal case: ${outcomeLabel}.`,
+      dispute.targetPlayerId,
+    );
+
+    return outcome;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateRoomTribunalQuorum(
+  roomCode: string,
+  quorum: number | null,
+): Promise<void> {
+  const database = requireDb();
+  const path = `rooms/${roomCode}`;
+  const cleanQuorum =
+    typeof quorum === 'number' && Number.isFinite(quorum)
+      ? Math.min(50, Math.max(1, Math.round(quorum)))
+      : null;
+  try {
+    await updateDoc(doc(database, 'rooms', roomCode), {
+      tribunalQuorum: cleanQuorum,
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }

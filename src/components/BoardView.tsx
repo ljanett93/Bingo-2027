@@ -29,6 +29,7 @@ import {
   approveSquareReplacement,
   confirmBingoSquare,
   removePlayer,
+  replyToQueriedSquare,
   returnSquareToOpen,
   submitPlayerBoard,
   submitSquareClaim,
@@ -181,6 +182,13 @@ export function BoardView({
   const [processingReapplyPhoto, setProcessingReapplyPhoto] = useState(false);
   const [reapplyPhotoError, setReapplyPhotoError] = useState<string | null>(null);
   const [reapplying, setReapplying] = useState(false);
+
+  // Direct Admin query reply modal state
+  const [replySquareIndex, setReplySquareIndex] = useState<number | null>(null);
+  const [replyTextDraft, setReplyTextDraft] = useState('');
+  const [replyNoteDraft, setReplyNoteDraft] = useState('');
+  const [replySubmitting, setReplySubmitting] = useState(false);
+  const [replyError, setReplyError] = useState<string | null>(null);
 
   const isMountedRef = useRef(true);
   const prevPlayerIdRef = useRef(player.id);
@@ -1785,6 +1793,16 @@ export function BoardView({
                   : undefined
               }
               onToggleBingo={handleSquareAction}
+              onReplyToQuery={
+                sqReviewStatus === 'queried' && player.status !== 'rejected'
+                  ? (sqIdx) => {
+                      setReplySquareIndex(sqIdx);
+                      setReplyTextDraft(displayGuesses[sqIdx]?.text ?? '');
+                      setReplyNoteDraft('');
+                      setReplyError(null);
+                    }
+                  : undefined
+              }
               seasonYear={seasonYear}
             />
           );
@@ -2067,6 +2085,152 @@ export function BoardView({
                   )}
                 </button>
               </div>
+            </div>
+          </div>,
+          document.body,
+        )}
+      {replySquareIndex !== null &&
+        displayGuesses[replySquareIndex] &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="query-reply-title"
+            className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center p-0 sm:p-4 print:hidden"
+          >
+            <button
+              type="button"
+              aria-label="Close query reply dialog"
+              disabled={replySubmitting}
+              onClick={() => setReplySquareIndex(null)}
+              className="absolute inset-0 bg-black/75 backdrop-blur-xs"
+            />
+            <div className="relative w-full sm:max-w-md max-h-[92dvh] bg-surface border border-line-strong rounded-t-3xl sm:rounded-2xl flex flex-col overflow-hidden animate-sheet-up">
+              <div className="px-5 pt-4 pb-3 border-b border-line flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-xs text-amber-ink font-semibold font-tabular">
+                    Square {String(replySquareIndex + 1).padStart(2, '0')} · Queried by Admin
+                  </p>
+                  <h2 id="query-reply-title" className="text-lg font-bold text-ink mt-0.5">
+                    Reply &amp; Resubmit
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  disabled={replySubmitting}
+                  onClick={() => setReplySquareIndex(null)}
+                  aria-label="Close"
+                  className="min-h-[40px] min-w-[40px] -mr-1.5 flex items-center justify-center rounded-xl text-ink-muted hover:text-ink hover:bg-surface-muted"
+                >
+                  <X className="w-5 h-5" aria-hidden="true" />
+                </button>
+              </div>
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (replySubmitting) return;
+                  const cleanText = replyTextDraft.trim();
+                  const cleanReply = replyNoteDraft.trim();
+                  if (!cleanText) {
+                    setReplyError('Enter your prediction wording.');
+                    return;
+                  }
+                  if (!cleanReply) {
+                    setReplyError('Add a short reply explaining or confirming this square.');
+                    return;
+                  }
+                  setReplySubmitting(true);
+                  setReplyError(null);
+                  try {
+                    await replyToQueriedSquare(room.code, player, replySquareIndex, {
+                      text: cleanText,
+                      reply: cleanReply,
+                    });
+                    setReplySquareIndex(null);
+                    setReplyTextDraft('');
+                    setReplyNoteDraft('');
+                    flashSaved('Reply sent back to Admin!');
+                  } catch (err) {
+                    setReplyError(
+                      err instanceof Error && !err.message.startsWith('{')
+                        ? err.message
+                        : formatFirestoreUserMessage(err),
+                    );
+                  } finally {
+                    setReplySubmitting(false);
+                  }
+                }}
+                className="p-5 space-y-4 overflow-y-auto"
+              >
+                {displayGuesses[replySquareIndex].reviewNote && (
+                  <div className="rounded-xl bg-amber-bg/85 border border-amber-line px-3.5 py-2.5 text-xs text-amber-ink leading-snug">
+                    <span className="font-semibold">Admin asked:</span>{' '}
+                    {displayGuesses[replySquareIndex].reviewNote}
+                  </div>
+                )}
+                <div>
+                  <label
+                    htmlFor="query-reply-prediction"
+                    className="block text-xs font-medium text-ink mb-1.5"
+                  >
+                    Prediction wording (tweak if needed)
+                  </label>
+                  <textarea
+                    id="query-reply-prediction"
+                    rows={2}
+                    maxLength={LIMITS.GUESS_TEXT_MAX}
+                    value={replyTextDraft}
+                    onChange={(e) => setReplyTextDraft(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-canvas border border-line-strong text-sm text-ink focus:outline-none focus:border-gold resize-none"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="query-reply-note"
+                    className="block text-xs font-medium text-ink mb-1.5"
+                  >
+                    Your reply to the Admin
+                  </label>
+                  <textarea
+                    id="query-reply-note"
+                    rows={3}
+                    maxLength={LIMITS.CAPTAIN_NOTE_MAX}
+                    value={replyNoteDraft}
+                    onChange={(e) => setReplyNoteDraft(e.target.value)}
+                    placeholder="Clarify what counts or confirm your wording..."
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-canvas border border-line-strong text-sm text-ink placeholder:text-ink-subtle focus:outline-none focus:border-gold resize-none"
+                  />
+                </div>
+                {replyError && (
+                  <p
+                    role="alert"
+                    className="text-xs text-rose-accent bg-rose-bg border border-rose-line rounded-xl px-3 py-2"
+                  >
+                    {replyError}
+                  </p>
+                )}
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={replySubmitting}
+                    onClick={() => setReplySquareIndex(null)}
+                    className="min-h-[42px] px-4 py-2 rounded-xl text-sm text-ink-muted hover:text-ink"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={replySubmitting}
+                    className="min-h-[42px] px-4 py-2 rounded-xl bg-gold text-gold-ink text-sm font-semibold hover:bg-gold-hover disabled:opacity-60 inline-flex items-center gap-1.5"
+                  >
+                    {replySubmitting && (
+                      <Loader2 className="w-4 h-4 animate-spin shrink-0" aria-hidden="true" />
+                    )}
+                    <span>Resubmit Square</span>
+                  </button>
+                </div>
+              </form>
             </div>
           </div>,
           document.body,

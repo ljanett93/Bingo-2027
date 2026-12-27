@@ -5,6 +5,7 @@ import {
   Clock,
   Flag,
   Lock,
+  MessageSquare,
   MessageSquareWarning,
   Pencil,
   RotateCcw,
@@ -46,6 +47,7 @@ interface BingoSquareProps {
   onApproveReplacement?: (index: number) => void | Promise<void>;
   onBanter?: () => void;
   onFlagDispute?: () => void;
+  onReplyToQuery?: (index: number) => void;
   seasonYear?: number;
   className?: string;
 }
@@ -74,6 +76,7 @@ export function BingoSquare({
   onApproveReplacement,
   onBanter,
   onFlagDispute,
+  onReplyToQuery,
   seasonYear,
   className = '',
 }: BingoSquareProps) {
@@ -118,9 +121,16 @@ export function BingoSquare({
   const reviewStatus = getGuessReviewStatus(guess);
   const showReviewApprovedBadge = Boolean(boardRejected && !readOnly && reviewStatus === 'approved');
   const showReviewRejectedBadge = Boolean(boardRejected && !readOnly && reviewStatus === 'rejected');
+  const showReviewQueriedBadge = Boolean(!readOnly && reviewStatus === 'queried');
   const showReviewTribunalBadge = Boolean(boardRejected && !readOnly && reviewStatus === 'tribunal');
   const reviewNote =
-    showReviewRejectedBadge && guess.reviewNote ? guess.reviewNote.trim() : '';
+    (showReviewRejectedBadge || showReviewQueriedBadge) && guess.reviewNote
+      ? guess.reviewNote.trim()
+      : '';
+  const playerReplyNote =
+    !readOnly && !showReviewQueriedBadge && guess.playerReply
+      ? guess.playerReply.trim()
+      : '';
 
   const squareNumber = String(index + 1).padStart(2, '0');
   const hasText = guess.text.trim().length > 0;
@@ -351,6 +361,16 @@ export function BingoSquare({
             >
               <AlertTriangle className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
               <span>Needs tweak</span>
+            </span>
+          )}
+
+          {showReviewQueriedBadge && (
+            <span
+              aria-label="Queried by Admin, awaiting your reply"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-bg border border-amber-line text-[10px] sm:text-[11px] font-semibold text-amber-ink leading-none whitespace-nowrap select-none"
+            >
+              <MessageSquare className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+              <span>Queried · Awaiting reply</span>
             </span>
           )}
 
@@ -666,9 +686,36 @@ export function BingoSquare({
         )}
 
         {!isEditing && !readOnly && reviewNote && (
-          <p className="mt-2 rounded-lg px-2.5 py-1.5 text-[11px] leading-snug break-words bg-rose-bg/85 border border-rose-line/80 text-rose-accent">
-            <span className="font-semibold">Admin note:</span> {reviewNote}
+          <p
+            className={`mt-2 rounded-lg px-2.5 py-1.5 text-[11px] leading-snug break-words border ${
+              showReviewQueriedBadge
+                ? 'bg-amber-bg/85 border-amber-line/80 text-amber-ink'
+                : 'bg-rose-bg/85 border-rose-line/80 text-rose-accent'
+            }`}
+          >
+            <span className="font-semibold">
+              {showReviewQueriedBadge ? 'Admin query:' : 'Admin note:'}
+            </span>{' '}
+            {reviewNote}
           </p>
+        )}
+
+        {!isEditing && !readOnly && playerReplyNote && (
+          <p className="mt-2 rounded-lg px-2.5 py-1.5 text-[11px] leading-snug break-words bg-surface-muted/80 border border-line text-ink-muted">
+            <span className="font-semibold text-ink">Your reply:</span> {playerReplyNote}
+          </p>
+        )}
+
+        {!isEditing && !readOnly && showReviewQueriedBadge && onReplyToQuery && (
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => onReplyToQuery(index)}
+            className="mt-2.5 w-full min-h-[38px] px-3 py-1.5 rounded-xl bg-gold text-gold-ink text-xs font-semibold hover:bg-gold-hover disabled:opacity-55 transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+          >
+            <MessageSquare className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>Reply &amp; Resubmit</span>
+          </button>
         )}
 
         {!isEditing && !readOnly && captainNote && (
