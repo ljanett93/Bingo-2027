@@ -47,11 +47,21 @@ export interface EmailOutboxItem {
   sentAt: Timestamp | null;
 }
 
+export type CaptainDigestFrequency = 'threshold_or_weekly' | 'weekly' | 'daily' | 'off';
+
+export interface NotificationPreferences {
+  captainDigestFrequency: CaptainDigestFrequency;
+  playerSubmissionReminders: boolean;
+  playerDisputeAlerts: boolean;
+  playerWeeklySummary: boolean;
+}
+
 export interface UserProfile {
   userId: string | null;
   name: string;
   email: string;
   photoUrl: string | null;
+  notifications?: NotificationPreferences;
   updatedAt: number | null;
 }
 
@@ -59,6 +69,40 @@ export interface ProfileDraft {
   name: string;
   email: string;
   photoUrl: string | null;
+  notifications?: NotificationPreferences;
+}
+
+export type AdminHubTarget = 'approvals' | 'review-boards' | 'tribunal';
+
+export interface AdminHubItem {
+  id: string;
+  roomCode: string;
+  roomName: string;
+  kind: 'member_approval' | 'board_review' | 'tribunal_dispute';
+  title: string;
+  subtitle: string;
+  target: AdminHubTarget;
+  disputeId?: string;
+  isEscalated?: boolean;
+}
+
+export interface AdminHubGroupSummary {
+  roomCode: string;
+  roomName: string;
+  pendingApprovals: AdminHubItem[];
+  submittedBoards: AdminHubItem[];
+  openDisputes: AdminHubItem[];
+  totalPending: number;
+}
+
+export interface AdminHubSummary {
+  groups: AdminHubGroupSummary[];
+  managedGroupCount: number;
+  groupsWithPendingCount: number;
+  totalApprovals: number;
+  totalBoards: number;
+  totalDisputes: number;
+  totalPending: number;
 }
 
 export interface Guess {
@@ -119,6 +163,8 @@ export interface Player {
   userId: string | null;
   boardLocked: boolean;
   boardStatus?: BoardStatus;
+  captainApproved?: boolean;
+  captainApprovedAt?: Timestamp | null;
   rejectionReason?: string | null;
   rejectedAt?: Timestamp | null;
   factCheckFlags?: FactCheckFlag[];

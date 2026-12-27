@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { ArrowLeft, ChevronRight, Eye, EyeOff, Loader2, Pencil, User, X } from 'lucide-react';
+import { ArrowLeft, ChevronRight, Eye, EyeOff, Loader2, Pencil, ShieldCheck, User, X } from 'lucide-react';
 import {
   LIMITS,
   type Player,
@@ -36,6 +36,9 @@ interface HomeViewProps {
   onOpenProfile: () => void;
   onSaveProfile: (draft: ProfileDraft) => Promise<{ updatedGroups: number }>;
   unseenBingosByRoom?: Record<string, UnseenBingoSummary>;
+  showAdminHub?: boolean;
+  adminHubPendingCount?: number;
+  onOpenAdminHub?: () => void;
 }
 
 export function HomeView({
@@ -51,6 +54,9 @@ export function HomeView({
   onOpenProfile,
   onSaveProfile,
   unseenBingosByRoom = {},
+  showAdminHub = false,
+  adminHubPendingCount = 0,
+  onOpenAdminHub,
 }: HomeViewProps) {
   const hasSavedProfile = userProfile.name.trim().length > 0;
 
@@ -240,30 +246,47 @@ export function HomeView({
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={onOpenProfile}
-            className="mt-5 min-h-[42px] max-w-full px-3.5 py-2 rounded-xl text-xs sm:text-sm text-ink-muted hover:text-ink hover:bg-surface/75 transition-colors inline-flex items-center justify-center gap-2 focus-visible:outline-2 focus-visible:outline-gold"
-          >
-            {hasSavedProfile ? (
-              <>
-                <PlayerAvatar
-                  name={userProfile.name}
-                  photoUrl={userProfile.photoUrl}
-                  size="xs"
-                />
-                <span className="truncate max-w-[180px] text-ink font-medium">
-                  {userProfile.name}
-                </span>
-                <span className="text-gold-bright whitespace-nowrap">· Edit Profile</span>
-              </>
-            ) : (
-              <>
-                <User className="w-4 h-4 text-ink-subtle shrink-0" aria-hidden="true" />
-                <span className="whitespace-nowrap">Profile &amp; account</span>
-              </>
+          <div className="mt-5 flex flex-wrap items-center justify-center gap-1.5">
+            <button
+              type="button"
+              onClick={onOpenProfile}
+              className="min-h-[42px] max-w-full px-3.5 py-2 rounded-xl text-xs sm:text-sm text-ink-muted hover:text-ink hover:bg-surface/75 transition-colors inline-flex items-center justify-center gap-2 focus-visible:outline-2 focus-visible:outline-gold"
+            >
+              {hasSavedProfile ? (
+                <>
+                  <PlayerAvatar
+                    name={userProfile.name}
+                    photoUrl={userProfile.photoUrl}
+                    size="xs"
+                  />
+                  <span className="truncate max-w-[180px] text-ink font-medium">
+                    {userProfile.name}
+                  </span>
+                  <span className="text-gold-bright whitespace-nowrap">· Edit Profile</span>
+                </>
+              ) : (
+                <>
+                  <User className="w-4 h-4 text-ink-subtle shrink-0" aria-hidden="true" />
+                  <span className="whitespace-nowrap">Profile &amp; account</span>
+                </>
+              )}
+            </button>
+            {showAdminHub && onOpenAdminHub && (
+              <button
+                type="button"
+                onClick={onOpenAdminHub}
+                className="min-h-[42px] px-3.5 py-2 rounded-xl border border-gold/35 bg-surface/80 text-xs sm:text-sm font-medium text-gold-bright hover:border-gold/70 hover:bg-surface transition-colors inline-flex items-center justify-center gap-2 focus-visible:outline-2 focus-visible:outline-gold"
+              >
+                <ShieldCheck className="w-4 h-4 shrink-0 text-gold" aria-hidden="true" />
+                <span className="whitespace-nowrap">Admin Hub</span>
+                {adminHubPendingCount > 0 && (
+                  <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-gold text-gold-ink text-[11px] font-bold font-tabular inline-flex items-center justify-center">
+                    {adminHubPendingCount}
+                  </span>
+                )}
+              </button>
             )}
-          </button>
+          </div>
 
           {recentGroups.length > 0 && (
             <div className="w-full max-w-sm mt-8 pt-7 border-t border-line/80 text-left">
@@ -593,8 +616,8 @@ export function HomeView({
                       className="w-full min-h-[48px] px-4 py-3 rounded-xl bg-canvas border border-line-strong text-sm text-ink placeholder:text-ink-subtle focus:outline-none focus:border-gold"
                     />
                     <p className="text-xs text-ink-subtle mt-1.5 leading-snug">
-                      Required for Captains — we&apos;ll send one daily summary when players,
-                      boards, or bingo claims need your review.
+                      Required for Captains — we&apos;ll send a summary when 5+ items are waiting
+                      or weekly. Change frequency anytime in Profile &amp; Settings.
                     </p>
                   </div>
                 </div>

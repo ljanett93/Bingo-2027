@@ -22,14 +22,21 @@ import {
   buildSubmissionReminderOutboxDocId,
   computePendingCaptainCounts,
   countFilledSquaresSimple,
+  deduplicateDigestItemsByRoom,
   findUnsubmittedApprovedPlayersWithEmail,
   formatDateTimeLabel,
   formatPendingActionsSummary,
   getTodayUtcIsoDate,
   isBasicValidEmail,
+  normalizePendingCounts,
   resolveActiveLeaderForEmail,
+  shouldSendCaptainDigest,
+  type DeduplicatedRoomDigestItem,
+  type DigestFrequency,
   type EmailDisputeLike,
   type EmailParticipantLike,
+  type OutboxDigestCandidate,
+  type PendingCaptainCounts,
 } from '../../src/lib/emailHelpers.ts';
 
 interface ApiRequest {
@@ -57,6 +64,17 @@ interface OutboxDocRecord {
   actionUrl: string;
   status: 'pending' | 'sent' | 'failed';
   digestDate: string;
+  pendingCounts: PendingCaptainCounts | null;
+}
+
+interface LoadedEmailPreferences {
+  exists: boolean;
+  emailHash: string;
+  captainDigestFrequency: DigestFrequency;
+  playerSubmissionReminders: boolean;
+  playerDisputeAlerts: boolean;
+  playerWeeklySummary: boolean;
+  lastCaptainDigestSentAtMs: number | null;
 }
 
 const ROOM_CODE_PATTERN = /^[A-Z0-9]{4,12}$/;
@@ -166,8 +184,108 @@ function getServerFirestore(): Firestore | null {
   return cachedDb;
 }
 
-function buildDigestHtml(recipientName: string, items: OutboxDocRecord[]): string {
+function hashEmailSha256(email: string): string {
+  return crypto.createHash('sha256').update(email.trim().toLowerCase()).digest('hex');
+}
+
+function isValidDigestFrequency(value: unknown): value is DigestFrequency {
+  return (
+    value === 'threshold_or_weekly' ||
+    value === 'weekly' ||
+    value === 'daily' ||
+    value === 'off'
+  );
+}
+
+async function fetchRecipientEmailPreferences(
+  db: Firestore,
+  recipientEmail: string,
+): Promise<LoadedEmailPreferences> {
+  const emailHash = hashEmailSha256(recipientEmail);
+  const defaults: LoadedEmailPreferences = {
+    exists: false,
+    emailHash,
+    captainDigestFrequency: 'threshold_or_weekly',
+    playerSubmissionReminders: true,
+    playerDisputeAlerts: true,
+    playerWeeklySummary: true,
+    lastCaptainDigestSentAtMs: null,
+  };
+  try {
+    const snap = await getDoc(doc(db, 'emailPreferences', emailHash));
+    if (!snap.exists()) return defaults;
+    const data = snap.data();
+    const sentTs = data.lastCaptainDigestSentAt as { toMillis?: () => number } | null | undefined;
+    return {
+      exists: true,
+      emailHash,
+      captainDigestFrequency: isValidDigestFrequency(data.captainDigestFrequency)
+        ? data.captainDigestFrequency
+        : 'threshold_or_weekly',
+      playerSubmissionReminders:
+        typeof data.playerSubmissionReminders === 'boolean'
+          ? data.playerSubmissionReminders
+          : true,
+      playerDisputeAlerts:
+        typeof data.playerDisputeAlerts === 'boolean' ? data.playerDisputeAlerts : true,
+      playerWeeklySummary:
+        typeof data.playerWeeklySummary === 'boolean' ? data.playerWeeklySummary : true,
+      lastCaptainDigestSentAtMs:
+        sentTs && typeof sentTs.toMillis === 'function' ? sentTs.toMillis() : null,
+    };
+  } catch (err) {
+    console.error('[daily-emails] Failed reading emailPreferences:', err);
+    return defaults;
+  }
+}
+
+async function recordCaptainDigestSent(
+  db: Firestore,
+  prefs: LoadedEmailPreferences,
+): Promise<void> {
+  const ref = doc(db, 'emailPreferences', prefs.emailHash);
+  try {
+    if (prefs.exists) {
+      await updateDoc(ref, {
+        lastCaptainDigestSentAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        emailHash: prefs.emailHash,
+        captainDigestFrequency: prefs.captainDigestFrequency,
+        playerSubmissionReminders: prefs.playerSubmissionReminders,
+        playerDisputeAlerts: prefs.playerDisputeAlerts,
+        playerWeeklySummary: prefs.playerWeeklySummary,
+        lastCaptainDigestSentAt: serverTimestamp(),
+        lastPlayerSummarySentAt: null,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    console.error('[daily-emails] Failed updating lastCaptainDigestSentAt:', err);
+  }
+}
+
+function buildDigestHtml(
+  recipientName: string,
+  items: DeduplicatedRoomDigestItem[],
+  digestReason: 'vice_captain' | 'daily' | 'threshold' | 'weekly',
+): string {
   const safeName = escapeHtml(recipientName);
+  const subtitleLabel =
+    digestReason === 'weekly'
+      ? 'WEEKLY CAPTAIN SUMMARY'
+      : digestReason === 'threshold'
+        ? 'ACTION NEEDED · 5+ PENDING'
+        : digestReason === 'vice_captain'
+          ? 'VICE CAPTAIN UPDATE'
+          : 'DAILY CAPTAIN DIGEST';
+  const introText =
+    digestReason === 'weekly'
+      ? 'Here is your weekly summary across all your Bells Bingo groups so nothing slips through the cracks.'
+      : 'We grouped all updates across your Bells Bingo groups into one calm summary — one card per group.';
+
   const rowsHtml = items
     .map((item) => {
       const safeRoomName = escapeHtml(item.roomName);
@@ -197,27 +315,27 @@ function buildDigestHtml(recipientName: string, items: OutboxDocRecord[]): strin
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <title>Bells Bingo: Daily Digest</title>
+    <title>Bells Bingo: Captain Summary</title>
   </head>
   <body style="margin:0;padding:24px;background-color:#0b1221;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#fbf6ea;">
     <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;margin:0 auto;background-color:#121c31;border:1px solid #374c78;border-radius:16px;overflow:hidden;">
       <tr>
         <td style="padding:28px 28px 16px;">
           <p style="margin:0 0 8px;font-size:12px;letter-spacing:0.12em;text-transform:uppercase;color:#e4bd62;font-weight:700;">
-            BELLS BINGO &middot; DAILY CAPTAIN DIGEST
+            BELLS BINGO &middot; ${subtitleLabel}
           </p>
           <h1 style="margin:0 0 12px;font-size:22px;line-height:1.25;color:#fbf6ea;">
             Hey ${safeName}, here&rsquo;s what needs your review
           </h1>
           <p style="margin:0 0 18px;font-size:14px;line-height:1.5;color:#d0c8b8;">
-            We pooled updates from all your Bells Bingo groups into one quick summary so your inbox stays calm.
+            ${introText}
           </p>
           ${rowsHtml}
         </td>
       </tr>
       <tr>
         <td style="padding:14px 28px 20px;border-top:1px solid #253454;font-size:12px;color:#99a3b8;line-height:1.45;">
-          You&rsquo;re receiving this because you&rsquo;re an active Group Captain or Vice Captain with pending approvals.
+          You&rsquo;re receiving this because you&rsquo;re an active Group Captain or Vice Captain. You can adjust email frequency anytime in Bells Bingo under Profile &rarr; Notifications.
         </td>
       </tr>
     </table>
@@ -225,19 +343,23 @@ function buildDigestHtml(recipientName: string, items: OutboxDocRecord[]): strin
 </html>`;
 }
 
-function buildDigestText(recipientName: string, items: OutboxDocRecord[]): string {
-  const lines = [
-    `Hey ${recipientName},`,
-    '',
-    'Here is your daily Bells Bingo summary across your groups:',
-    '',
-  ];
+function buildDigestText(
+  recipientName: string,
+  items: DeduplicatedRoomDigestItem[],
+  digestReason: 'vice_captain' | 'daily' | 'threshold' | 'weekly',
+): string {
+  const header =
+    digestReason === 'weekly'
+      ? 'Here is your weekly Bells Bingo summary across your groups:'
+      : 'Here is your Bells Bingo Captain summary across your groups:';
+  const lines = [`Hey ${recipientName},`, '', header, ''];
   for (const item of items) {
     lines.push(`- ${item.roomName} (${item.roomCode}): ${item.summary}`);
     if (isSafeHttpUrl(item.actionUrl)) {
       lines.push(`  Open: ${item.actionUrl}`);
     }
   }
+  lines.push('', 'Adjust frequency anytime in Bells Bingo under Profile -> Notifications.');
   return lines.join('\n');
 }
 
@@ -407,9 +529,13 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
         ),
       ]);
 
-      const players: EmailParticipantLike[] = playersSnap.docs.map((d) => {
+      const seenPlayerIds = new Set<string>();
+      const players: EmailParticipantLike[] = [];
+      for (const d of playersSnap.docs) {
+        if (seenPlayerIds.has(d.id)) continue;
+        seenPlayerIds.add(d.id);
         const data = d.data();
-        return {
+        players.push({
           id: d.id,
           name: typeof data.name === 'string' ? data.name : 'Player',
           email: typeof data.email === 'string' ? data.email : '',
@@ -417,9 +543,11 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
           role: typeof data.role === 'string' ? data.role : 'member',
           isCoordinator: data.isCoordinator === true,
           boardLocked: data.boardLocked === true,
+          boardStatus: typeof data.boardStatus === 'string' ? data.boardStatus : undefined,
+          captainApproved: data.captainApproved === true,
           guesses: Array.isArray(data.guesses) ? data.guesses : [],
-        };
-      });
+        });
+      }
       const disputes: EmailDisputeLike[] = disputesSnap.docs.map((d) => ({
         status: typeof d.data().status === 'string' ? d.data().status : 'open',
       }));
@@ -547,11 +675,12 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
   }
 
   // Step 2: Query all pending outbox items.
-  // Captain/VC items are pooled into one daily digest per email; card_submission_reminder items send individually with tailored copy.
+  // Captain/VC items are pooled by recipientEmail AND deduplicated by roomCode so each room
+  // appears at most once per email with accurate grouped counts.
   const pendingSnap = await getDocs(
     query(collection(db, 'emailOutbox'), where('status', '==', 'pending'), limit(100)),
   );
-  const pooled = new Map<string, { recipientName: string; items: OutboxDocRecord[] }>();
+  const pooledRaw = new Map<string, { recipientName: string; items: OutboxDigestCandidate[] }>();
   const reminders: OutboxDocRecord[] = [];
 
   for (const snap of pendingSnap.docs) {
@@ -565,6 +694,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
         : data.type === 'card_submission_reminder'
           ? 'card_submission_reminder'
           : 'captain_pending_actions';
+    const roomCode = typeof data.roomCode === 'string' ? data.roomCode.trim().toUpperCase() : '';
     const item: OutboxDocRecord = {
       id: snap.id,
       recipientEmail,
@@ -575,7 +705,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
             ? 'Player'
             : 'Captain',
       type: itemType,
-      roomCode: typeof data.roomCode === 'string' ? data.roomCode : '',
+      roomCode,
       roomName: typeof data.roomName === 'string' ? data.roomName : 'Bells Bingo',
       subject:
         typeof data.subject === 'string'
@@ -589,20 +719,60 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
       actionUrl: typeof data.actionUrl === 'string' ? data.actionUrl : baseUrl,
       status: 'pending',
       digestDate: typeof data.digestDate === 'string' ? data.digestDate : todayIso,
+      pendingCounts: normalizePendingCounts(data.pendingCounts),
     };
     if (itemType === 'card_submission_reminder') {
       reminders.push(item);
       continue;
     }
-    const existing = pooled.get(recipientEmail);
+    const candidate: OutboxDigestCandidate = {
+      id: item.id,
+      recipientEmail: item.recipientEmail,
+      recipientName: item.recipientName,
+      type: itemType,
+      roomCode: item.roomCode,
+      roomName: item.roomName,
+      subject: item.subject,
+      summary: item.summary,
+      actionUrl: item.actionUrl,
+      digestDate: item.digestDate,
+      pendingCounts: item.pendingCounts,
+    };
+    const existing = pooledRaw.get(recipientEmail);
     if (existing) {
-      existing.items.push(item);
+      existing.items.push(candidate);
     } else {
-      pooled.set(recipientEmail, {
+      pooledRaw.set(recipientEmail, {
         recipientName: item.recipientName,
-        items: [item],
+        items: [candidate],
       });
     }
+  }
+
+  // Deduplicate room cards per recipient email before throttling and sending.
+  const pooled = new Map<
+    string,
+    {
+      recipientName: string;
+      dedupedItems: DeduplicatedRoomDigestItem[];
+      allMergedIds: string[];
+      totalPendingItems: number;
+      hasViceCaptainAssignment: boolean;
+    }
+  >();
+
+  for (const [recipientEmail, group] of pooledRaw.entries()) {
+    const dedupedItems = deduplicateDigestItemsByRoom(group.items);
+    const allMergedIds = Array.from(new Set(dedupedItems.flatMap((d) => d.mergedIds)));
+    const totalPendingItems = dedupedItems.reduce((sum, d) => sum + d.effectivePendingCount, 0);
+    const hasViceCaptainAssignment = dedupedItems.some((d) => d.type === 'vice_captain_assigned');
+    pooled.set(recipientEmail, {
+      recipientName: group.recipientName,
+      dedupedItems,
+      allMergedIds,
+      totalPendingItems,
+      hasViceCaptainAssignment,
+    });
   }
 
   const apiKey = process.env.RESEND_API_KEY?.trim();
@@ -612,7 +782,9 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
       queuedSubmissionReminders,
       pendingOutboxItems: pendingSnap.size,
       digestsSent: 0,
+      digestsThrottled: 0,
       remindersSent: 0,
+      remindersSkipped: 0,
       error: 'Email delivery is not configured (missing RESEND_API_KEY).',
     });
     return;
@@ -620,16 +792,53 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
 
   const fromAddress =
     process.env.EMAIL_FROM?.trim() || process.env.RESEND_FROM_EMAIL?.trim() || DEFAULT_FROM;
+  const prefsCache = new Map<string, LoadedEmailPreferences>();
+  const getCachedPrefs = async (email: string): Promise<LoadedEmailPreferences> => {
+    const cached = prefsCache.get(email);
+    if (cached) return cached;
+    const loaded = await fetchRecipientEmailPreferences(db, email);
+    prefsCache.set(email, loaded);
+    return loaded;
+  };
+
   let digestsSent = 0;
+  let digestsThrottled = 0;
+  let digestsAttempted = 0;
   let remindersSent = 0;
+  let remindersSkipped = 0;
+  let remindersAttempted = 0;
   let itemsMarkedSent = 0;
   let itemsMarkedFailed = 0;
 
   for (const [recipientEmail, group] of pooled.entries()) {
+    const prefs = await getCachedPrefs(recipientEmail);
+    const decision = shouldSendCaptainDigest({
+      frequency: prefs.captainDigestFrequency,
+      totalPendingItems: group.totalPendingItems,
+      hasViceCaptainAssignment: group.hasViceCaptainAssignment,
+      lastDigestSentAtMs: prefs.lastCaptainDigestSentAtMs,
+    });
+
+    if (!decision.send) {
+      digestsThrottled += 1;
+      continue;
+    }
+
+    const digestReason: 'vice_captain' | 'daily' | 'threshold' | 'weekly' =
+      decision.reason === 'vice_captain' ||
+      decision.reason === 'daily' ||
+      decision.reason === 'threshold' ||
+      decision.reason === 'weekly'
+        ? decision.reason
+        : 'weekly';
+
+    digestsAttempted += 1;
     const subject =
-      group.items.length === 1
-        ? group.items[0].subject
-        : `Bells Bingo: ${group.items.length} group updates waiting`;
+      group.dedupedItems.length === 1
+        ? group.dedupedItems[0].subject
+        : digestReason === 'weekly'
+          ? `Bells Bingo: Weekly summary (${group.totalPendingItems} pending across ${group.dedupedItems.length} groups)`
+          : `Bells Bingo: ${group.totalPendingItems} pending items across ${group.dedupedItems.length} groups`;
 
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), RESEND_TIMEOUT_MS);
@@ -645,38 +854,48 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
           from: fromAddress,
           to: [recipientEmail],
           subject,
-          html: buildDigestHtml(group.recipientName, group.items),
-          text: buildDigestText(group.recipientName, group.items),
+          html: buildDigestHtml(group.recipientName, group.dedupedItems, digestReason),
+          text: buildDigestText(group.recipientName, group.dedupedItems, digestReason),
         }),
         signal: controller.signal,
       });
 
       const nextStatus: 'sent' | 'failed' = response.ok ? 'sent' : 'failed';
-      if (response.ok) digestsSent += 1;
+      if (response.ok) {
+        digestsSent += 1;
+        await recordCaptainDigestSent(db, prefs);
+      }
 
       await Promise.all(
-        group.items.map(async (item) => {
+        group.allMergedIds.map(async (docId) => {
           try {
-            await updateDoc(doc(db, 'emailOutbox', item.id), {
+            await updateDoc(doc(db, 'emailOutbox', docId), {
               status: nextStatus,
               sentAt: nextStatus === 'sent' ? serverTimestamp() : null,
             });
             if (nextStatus === 'sent') itemsMarkedSent += 1;
             else itemsMarkedFailed += 1;
           } catch (updateErr) {
-            console.error(`[daily-emails] Failed updating outbox doc ${item.id}:`, updateErr);
+            console.error(`[daily-emails] Failed updating outbox doc ${docId}:`, updateErr);
           }
         }),
       );
     } catch (sendErr) {
       console.error('[daily-emails] Digest send failed:', sendErr);
-      itemsMarkedFailed += group.items.length;
+      itemsMarkedFailed += group.allMergedIds.length;
     } finally {
       clearTimeout(timeoutId);
     }
   }
 
   for (const item of reminders) {
+    const prefs = await getCachedPrefs(item.recipientEmail);
+    if (!prefs.playerSubmissionReminders) {
+      remindersSkipped += 1;
+      continue;
+    }
+
+    remindersAttempted += 1;
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), RESEND_TIMEOUT_MS);
     try {
@@ -716,13 +935,17 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
   }
 
   const allFailed =
-    (pooled.size > 0 || reminders.length > 0) && digestsSent === 0 && remindersSent === 0;
+    (digestsAttempted > 0 || remindersAttempted > 0) &&
+    digestsSent === 0 &&
+    remindersSent === 0;
   res.status(allFailed ? 502 : 200).json({
     queuedCaptainAlerts,
     queuedSubmissionReminders,
     pendingOutboxItems: pendingSnap.size,
     digestsSent,
+    digestsThrottled,
     remindersSent,
+    remindersSkipped,
     itemsMarkedSent,
     itemsMarkedFailed,
     ...(allFailed ? { error: 'Failed to send queued emails via Resend.' } : {}),

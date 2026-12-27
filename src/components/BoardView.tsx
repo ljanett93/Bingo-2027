@@ -58,6 +58,7 @@ import {
   getBoardGridClass,
   getGuessStatus,
   getLastSquareSpanClass,
+  getPlayerBoardStage,
   getPlayerBoardStatus,
   getProgressGridColsClass,
   isCoordinatorPlayer,
@@ -1754,12 +1755,37 @@ export function BoardView({
               </h1>
               {isBoardRejected ? (
                 <RejectedBoardStamp size="md" />
-              ) : player.boardLocked ? (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-gold-soft border border-gold/65 text-xs font-semibold text-gold-bright leading-snug whitespace-nowrap shrink-0">
-                  <Lock className="w-3 h-3 shrink-0" aria-hidden="true" />
-                  <span>Locked in</span>
-                </span>
-              ) : null}
+              ) : (() => {
+                const boardStage = getPlayerBoardStage(player, squareCount);
+                if (boardStage.stage === 'approved') {
+                  return (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-gold-soft border border-gold/65 text-xs font-semibold text-gold-bright leading-snug whitespace-nowrap shrink-0">
+                      <Check className="w-3 h-3 shrink-0" aria-hidden="true" />
+                      <span>{boardStage.label}</span>
+                    </span>
+                  );
+                }
+                if (boardStage.stage === 'submitted') {
+                  return (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-bg border border-amber-line text-xs font-semibold text-amber-ink leading-snug whitespace-nowrap shrink-0">
+                      <Clock className="w-3 h-3 shrink-0" aria-hidden="true" />
+                      <span>{boardStage.label}</span>
+                    </span>
+                  );
+                }
+                if (boardStage.stage === 'ready_to_submit') {
+                  return (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-pine-soft/80 border border-pine-line text-xs font-semibold text-pine-ink leading-snug whitespace-nowrap shrink-0">
+                      <span>{boardStage.label}</span>
+                    </span>
+                  );
+                }
+                return (
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-surface-muted border border-line-strong text-xs font-medium text-ink-muted leading-snug whitespace-nowrap shrink-0 font-tabular">
+                    {boardStage.label}
+                  </span>
+                );
+              })()}
             </div>
             <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs sm:text-sm text-ink-muted font-tabular">
               <span
@@ -2200,15 +2226,17 @@ export function BoardView({
 
       <p className={`${isBoardFrozen ? 'mt-6' : 'mt-4'} text-xs sm:text-sm text-ink-subtle`}>
         {player.boardLocked
-          ? canDirectConfirm
-            ? `Your ${squareCount} predictions are locked in for ${seasonYear}. Tap "It Happened!" on any open square to confirm a bingo.`
-            : `Your ${squareCount} predictions are locked in for ${seasonYear}. Tap "It Happened!" on any open square to claim a bingo for your Group Captain to review.`
+          ? player.captainApproved === true
+            ? canDirectConfirm
+              ? `Your ${squareCount} predictions are approved for ${seasonYear}. Tap "It Happened!" on any open square to confirm a bingo.`
+              : `Your ${squareCount} predictions are approved for ${seasonYear}. Tap "It Happened!" on any open square to claim a bingo for your Group Captain to review.`
+            : `Your ${squareCount} predictions are submitted and awaiting Group Captain review. Once approved, you're locked in for ${seasonYear}!`
           : room.locked
             ? canDirectConfirm
               ? 'Predictions are locked by the Group Captain. Tap "It Happened!" on any open square to confirm a bingo.'
               : 'Predictions are locked by the Group Captain. Tap "It Happened!" on any open square to claim a bingo for review.'
             : isBoardRejected
-              ? 'Update the prediction your Group Captain flagged, then tap Submit Board again to lock it in.'
+              ? 'Update the prediction your Group Captain flagged, then tap Submit Board again to send it for review.'
               : `Tap any square to write or edit a prediction. Your draft auto-saves as you type — tap Submit Board once all ${squareCount} are ready.`}
       </p>
 

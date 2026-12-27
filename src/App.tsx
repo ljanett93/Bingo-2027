@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
-import { ArrowLeft, Gavel, LayoutGrid, MessageSquare, Sparkles, Users } from 'lucide-react';
+import { ArrowLeft, BellRing, Gavel, LayoutGrid, MessageSquare, Sparkles, Users, X } from 'lucide-react';
 import {
   LIMITS,
   type ActiveTab,
+  type AdminHubItem,
+  type AdminHubSummary,
   type AppRoute,
   type BanterDraftQuote,
   type BanterMessage,
@@ -16,12 +18,15 @@ import {
 } from './types/bingo';
 import { formatFirestoreUserMessage, isFirebaseConfigured } from './lib/firebase';
 import {
+  fetchAdminHubSummary,
   fetchApprovedPlayers,
   findPlayerByUserId,
   linkPlayerToUser,
+  loadEmailPreferences,
   postWallRevealMessageOnce,
   resubmitRejectedApplication,
   restoreCoordinatorPlayer,
+  saveEmailPreferences,
   subscribeBanterMessages,
   subscribeDisputes,
   subscribePlayer,
@@ -53,8 +58,10 @@ import {
   hasUnseenOpenDispute,
   isActiveViceCaptain,
   isCoordinatorPlayer,
+  isValidEmail,
   loadLocalUserProfile,
   loadRecentGroups,
+  normalizeNotificationPreferences,
   readCoordinatorUnlocked,
   readRouteFromLocation,
   removeRecentGroup,
@@ -67,9 +74,10 @@ import {
   writeSeenDisputeIds,
   type UnseenBingoSummary,
 } from './lib/utils';
+import { AdminHubModal } from './components/AdminHubModal';
 import { BanterView } from './components/BanterView';
 import { BoardView, type BoardWelcomeMode } from './components/BoardView';
-import { CoordinatorDrawer } from './components/CoordinatorDrawer';
+import { CoordinatorDrawer, type CaptainView } from './components/CoordinatorDrawer';
 import { CreateDisputeModal, type DisputeTarget } from './components/CreateDisputeModal';
 import { ExportA3Modal } from './components/ExportA3Modal';
 import { FestiveBackdrop } from './components/FestiveBackdrop';
@@ -81,6 +89,25 @@ import { JoinView } from './components/JoinView';
 import { ProfileSettingsModal } from './components/ProfileSettingsModal';
 import { RulesModal } from './components/RulesModal';
 import { TribunalView } from './components/TribunalView';
+
+const ADMIN_HUB_DISMISSED_KEY = 'bingo2027:adminHubDismissed';
+const EMPTY_ADMIN_HUB_SUMMARY: AdminHubSummary = {
+  groups: [],
+  managedGroupCount: 0,
+  groupsWithPendingCount: 0,
+  totalApprovals: 0,
+  totalBoards: 0,
+  totalDisputes: 0,
+  totalPending: 0,
+};
+
+function readAdminHubDismissed(): boolean {
+  try {
+    return typeof window !== 'undefined' && window.sessionStorage.getItem(ADMIN_HUB_DISMISSED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
 
 function hasMalformedRoomParam(): boolean {
   if (typeof window === 'undefined') return false;
@@ -130,6 +157,13 @@ function BingoApp() {
   const [rejectedPlayers, setRejectedPlayers] = useState<Player[]>([]);
 
   const [coordinatorOpen, setCoordinatorOpen] = useState(false);
+  const [coordinatorInitialView, setCoordinatorInitialView] = useState<CaptainView>('menu');
+  const [adminHubOpen, setAdminHubOpen] = useState(false);
+  const [adminHubLoading, setAdminHubLoading] = useState(false);
+  const [adminHubBannerDismissed, setAdminHubBannerDismissed] = useState<boolean>(() =>
+    readAdminHubDismissed(),
+  );
+  const [adminHubSummary, setAdminHubSummary] = useState<AdminHubSummary>(EMPTY_ADMIN_HUB_SUMMARY);
   const [rulesOpen, setRulesOpen] = useState(false);
   const [exportA3Open, setExportA3Open] = useState(false);
   const [printPages, setPrintPages] = useState<string[]>([]);
@@ -158,6 +192,12 @@ function BingoApp() {
   const restoringIdsRef = useRef<Set<string>>(new Set());
   const toastTimerRef = useRef<number | null>(null);
   const revealingWallRoomRef = useRef<string | null>(null);
+  const syncedEmailPrefsRef = useRef<string>('');
+  const pendingAdminTargetRef = useRef<{
+    roomCode: string;
+    target: 'approvals' | 'review-boards' | 'tribunal';
+    disputeId?: string;
+  } | null>(null);
 
   const showCelebrateToast = useCallback((message: string) => {
     setToastMessage(message);
@@ -194,6 +234,7 @@ function BingoApp() {
 
   const goHome = useCallback(() => {
     setCoordinatorOpen(false);
+    setAdminHubOpen(false);
     setRulesOpen(false);
     setExportA3Open(false);
     setPrintPages([]);
@@ -216,6 +257,7 @@ function BingoApp() {
       setWelcomeState(null);
       setRestoredNotice(null);
       setCoordinatorOpen(false);
+      setAdminHubOpen(false);
       setRulesOpen(false);
       setExportA3Open(false);
       setPrintPages([]);
@@ -295,6 +337,32 @@ function BingoApp() {
     return unsubscribe;
   }, [authUid, authEmail, authEmailVerified, authDisplayName]);
 
+  // Hydrate email-keyed notification preferences when the saved profile email changes
+  const activeProfileEmail = (authEmail || userProfile.email).trim().toLowerCase();
+  useEffect(() => {
+    if (!isValidEmail(activeProfileEmail)) return;
+    if (syncedEmailPrefsRef.current === activeProfileEmail) return;
+    syncedEmailPrefsRef.current = activeProfileEmail;
+    let cancelled = false;
+    void loadEmailPreferences(activeProfileEmail)
+      .then((prefs) => {
+        if (cancelled || !prefs) return;
+        setUserProfile((prev) => {
+          const next = saveLocalUserProfile({
+            ...prev,
+            notifications: prefs,
+          });
+          return next;
+        });
+      })
+      .catch((err) => {
+        console.error('Failed to load email preferences:', err);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeProfileEmail]);
+
   const roomCode = route.roomCode;
   const playerId = route.playerId;
   const activeRoom = room && room.code === roomCode ? room : null;
@@ -307,7 +375,9 @@ function BingoApp() {
     setExportA3Open(false);
     setPrintPages([]);
     setBanterDraftQuote(null);
-    setSelectedDisputeId(null);
+    if (pendingAdminTargetRef.current?.roomCode !== roomCode) {
+      setSelectedDisputeId(null);
+    }
     setDisputeTarget(null);
   }, [roomCode]);
 
@@ -677,18 +747,33 @@ function BingoApp() {
 
   const handleSaveProfile = useCallback(
     async (draft: ProfileDraft): Promise<{ updatedGroups: number }> => {
+      const normalizedNotifications = normalizeNotificationPreferences(
+        draft.notifications ?? userProfile.notifications,
+      );
+      const nextDraft: ProfileDraft = {
+        ...draft,
+        notifications: normalizedNotifications,
+      };
       const savedLocal = saveLocalUserProfile({
         userId: authUid,
-        name: draft.name,
-        email: draft.email,
-        photoUrl: draft.photoUrl,
+        name: nextDraft.name,
+        email: nextDraft.email,
+        photoUrl: nextDraft.photoUrl,
+        notifications: normalizedNotifications,
       });
       setUserProfile(savedLocal);
 
       if (authUid && authEmailVerified) {
-        const savedRemote = await saveRemoteUserProfile(authUid, draft, remoteProfileExists);
+        const savedRemote = await saveRemoteUserProfile(authUid, nextDraft, remoteProfileExists);
         setRemoteProfileExists(true);
         setUserProfile(saveLocalUserProfile(savedRemote));
+      }
+
+      if (isValidEmail(nextDraft.email)) {
+        syncedEmailPrefsRef.current = nextDraft.email.trim().toLowerCase();
+        await saveEmailPreferences(nextDraft.email, normalizedNotifications).catch((err) => {
+          console.error('Failed to save email notification preferences:', err);
+        });
       }
 
       const targets = new Map<string, { roomCode: string; playerId: string }>();
@@ -761,12 +846,18 @@ function BingoApp() {
         name: userProfile.name || activePlayer?.name || '',
         email: userProfile.email || activePlayer?.email || '',
         photoUrl: nextPhotoUrl,
+        notifications: userProfile.notifications,
       });
       setUserProfile(next);
       if (authUid && authEmailVerified && next.name.trim()) {
         void saveRemoteUserProfile(
           authUid,
-          { name: next.name, email: next.email, photoUrl: next.photoUrl },
+          {
+            name: next.name,
+            email: next.email,
+            photoUrl: next.photoUrl,
+            notifications: next.notifications,
+          },
           remoteProfileExists,
         )
           .then(() => setRemoteProfileExists(true))
@@ -892,13 +983,16 @@ function BingoApp() {
     setHomeMode(nextMode);
   };
 
-  const openRoomWithSavedPlayer = (code: string, fallbackPlayerId: string | null = null) => {
-    const saved = findRecentGroup(code);
-    const targetPlayerId = saved?.playerId ?? fallbackPlayerId;
-    setActiveTab('board');
-    setHomeMode('landing');
-    navigate(code, targetPlayerId);
-  };
+  const openRoomWithSavedPlayer = useCallback(
+    (code: string, fallbackPlayerId: string | null = null) => {
+      const saved = findRecentGroup(code);
+      const targetPlayerId = saved?.playerId ?? fallbackPlayerId;
+      setActiveTab('board');
+      setHomeMode('landing');
+      navigate(code, targetPlayerId);
+    },
+    [navigate],
+  );
 
   const handleOpenRecentGroup = (group: RecentGroup) => {
     openRoomWithSavedPlayer(group.roomCode, group.playerId);
@@ -972,8 +1066,29 @@ function BingoApp() {
     () => (coordinatorUnlocked ? disputes.filter((d) => d.status === 'awaiting_captain').length : 0),
     [coordinatorUnlocked, disputes],
   );
+  const boardsAwaitingReviewCount = useMemo(
+    () =>
+      coordinatorUnlocked
+        ? [...approvedPlayers, ...pendingPlayers].filter(
+            (p) =>
+              p.boardStatus !== 'rejected' &&
+              (p.boardLocked === true || p.boardStatus === 'locked') &&
+              p.captainApproved !== true,
+          ).length
+        : 0,
+    [coordinatorUnlocked, approvedPlayers, pendingPlayers],
+  );
+  const pendingJoinOnlyCount = useMemo(
+    () =>
+      coordinatorUnlocked
+        ? pendingPlayers.filter((p) => !(p.boardLocked === true || p.boardStatus === 'locked'))
+            .length
+        : 0,
+    [coordinatorUnlocked, pendingPlayers],
+  );
   const captainAttentionCount =
-    pendingPlayers.length +
+    pendingJoinOnlyCount +
+    boardsAwaitingReviewCount +
     pendingBingoClaimsCount +
     pendingReplacementsCount +
     escalatedDisputesCount;
@@ -1103,6 +1218,93 @@ function BingoApp() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isLandingScreen, recentRoomCodesKey, seenHitsVersion]);
 
+  // Load multi-group Captain / Vice Captain Admin Hub summary
+  const recentGroupsHubKey = recentGroups
+    .map((g) => `${g.roomCode}:${g.playerId ?? ''}:${g.isCoordinator ? '1' : '0'}`)
+    .join('|');
+  const refreshAdminHub = useCallback(async () => {
+    if (recentGroups.length === 0) {
+      setAdminHubSummary(EMPTY_ADMIN_HUB_SUMMARY);
+      return;
+    }
+    setAdminHubLoading(true);
+    try {
+      const summary = await fetchAdminHubSummary({
+        recentGroups,
+        currentUserId: authUid,
+        currentEmail: activeProfileEmail,
+      });
+      setAdminHubSummary(summary);
+    } catch (err) {
+      console.error('Failed to refresh Admin Hub summary:', err);
+    } finally {
+      setAdminHubLoading(false);
+    }
+  }, [recentGroups, authUid, activeProfileEmail]);
+
+  useEffect(() => {
+    void refreshAdminHub();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [recentGroupsHubKey, authUid, activeProfileEmail, coordinatorUnlocked]);
+
+  const applyPendingAdminTarget = useCallback(
+    (target: {
+      roomCode: string;
+      target: 'approvals' | 'review-boards' | 'tribunal';
+      disputeId?: string;
+    }) => {
+      pendingAdminTargetRef.current = null;
+      if (target.target === 'tribunal') {
+        setCoordinatorOpen(false);
+        setActiveTab('tribunal');
+        if (target.disputeId) {
+          setSelectedDisputeId(target.disputeId);
+        }
+        return;
+      }
+      setCoordinatorInitialView(target.target);
+      setCoordinatorOpen(true);
+    },
+    [],
+  );
+
+  // Consume pending Admin Hub navigation once the target room finishes loading
+  useEffect(() => {
+    const pending = pendingAdminTargetRef.current;
+    if (!pending) return;
+    if (!activeRoom || activeRoom.code !== pending.roomCode) return;
+    applyPendingAdminTarget(pending);
+  }, [activeRoom, applyPendingAdminTarget]);
+
+  const handleSelectAdminHubItem = useCallback(
+    (item: AdminHubItem) => {
+      setAdminHubOpen(false);
+      const nextTarget = {
+        roomCode: item.roomCode,
+        target: item.target,
+        disputeId: item.disputeId,
+      };
+      pendingAdminTargetRef.current = nextTarget;
+      if (activeRoom?.code === item.roomCode) {
+        applyPendingAdminTarget(nextTarget);
+      } else {
+        openRoomWithSavedPlayer(item.roomCode);
+      }
+    },
+    [activeRoom?.code, applyPendingAdminTarget, openRoomWithSavedPlayer],
+  );
+
+  const handleDismissAdminHubBanner = useCallback(() => {
+    setAdminHubBannerDismissed(true);
+    try {
+      window.sessionStorage.setItem(ADMIN_HUB_DISMISSED_KEY, '1');
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
+  const showAdminHubBanner = adminHubSummary.totalPending > 0 && !adminHubBannerDismissed;
+
   return (
     <>
       <div className="relative min-h-screen text-ink flex flex-col print:hidden">
@@ -1116,6 +1318,7 @@ function BingoApp() {
             activeTab={activeTab}
             onSelectTab={(tab) => {
               setCoordinatorOpen(false);
+              setAdminHubOpen(false);
               setRulesOpen(false);
               setProfileModalOpen(false);
               setActiveTab(tab);
@@ -1125,17 +1328,29 @@ function BingoApp() {
             pendingCount={captainAttentionCount}
             onOpenCoordinator={() => {
               setProfileModalOpen(false);
+              setAdminHubOpen(false);
               setRulesOpen(false);
+              setCoordinatorInitialView('menu');
               setCoordinatorOpen((open) => !open);
+            }}
+            showAdminHub={adminHubSummary.managedGroupCount > 0}
+            adminHubPendingCount={adminHubSummary.totalPending}
+            onOpenAdminHub={() => {
+              setCoordinatorOpen(false);
+              setProfileModalOpen(false);
+              setRulesOpen(false);
+              setAdminHubOpen((open) => !open);
             }}
             onOpenRules={() => {
               setCoordinatorOpen(false);
+              setAdminHubOpen(false);
               setProfileModalOpen(false);
               setRulesOpen((open) => !open);
             }}
             userProfile={userProfile}
             onOpenProfile={() => {
               setCoordinatorOpen(false);
+              setAdminHubOpen(false);
               setRulesOpen(false);
               setProfileModalOpen((open) => !open);
             }}
@@ -1143,6 +1358,57 @@ function BingoApp() {
             hasUnseenDispute={hasUnseenDispute}
             seasonYear={activeRoom?.seasonYear}
           />
+        )}
+
+        {showAdminHubBanner && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="relative z-20 px-4 sm:px-6 pt-3"
+          >
+            <div className="max-w-5xl mx-auto rounded-2xl border border-gold/40 bg-surface/95 backdrop-blur-md px-3.5 py-2.5 sm:px-4 sm:py-3 flex flex-wrap items-center justify-between gap-2.5 shadow-lg">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="w-8 h-8 rounded-xl bg-gold/15 border border-gold/30 text-gold flex items-center justify-center shrink-0">
+                  <BellRing className="w-4 h-4" aria-hidden="true" />
+                </span>
+                <p className="text-xs sm:text-sm font-medium text-ink leading-snug">
+                  You have{' '}
+                  <strong className="font-semibold text-gold-bright">
+                    {adminHubSummary.totalPending}{' '}
+                    {adminHubSummary.totalPending === 1 ? 'pending item' : 'pending items'}
+                  </strong>{' '}
+                  across{' '}
+                  <strong className="font-semibold text-ink">
+                    {adminHubSummary.groupsWithPendingCount}{' '}
+                    {adminHubSummary.groupsWithPendingCount === 1 ? 'group' : 'groups'}
+                  </strong>
+                  .
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5 ml-auto">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCoordinatorOpen(false);
+                    setProfileModalOpen(false);
+                    setRulesOpen(false);
+                    setAdminHubOpen(true);
+                  }}
+                  className="min-h-[36px] px-3 py-1.5 rounded-xl bg-gold text-gold-ink text-xs font-semibold hover:bg-gold-hover transition-colors whitespace-nowrap"
+                >
+                  Open Admin Hub
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDismissAdminHubBanner}
+                  aria-label="Dismiss Admin Hub banner"
+                  className="w-9 h-9 rounded-xl inline-flex items-center justify-center text-ink-muted hover:text-ink hover:bg-canvas/70 transition-colors"
+                >
+                  <X className="w-4 h-4" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+          </div>
         )}
 
         <div className="flex-1">
@@ -1167,6 +1433,14 @@ function BingoApp() {
               onOpenProfile={() => setProfileModalOpen(true)}
               onSaveProfile={handleSaveProfile}
               unseenBingosByRoom={unseenBingosByRoom}
+              showAdminHub={adminHubSummary.managedGroupCount > 0}
+              adminHubPendingCount={adminHubSummary.totalPending}
+              onOpenAdminHub={() => {
+                setCoordinatorOpen(false);
+                setProfileModalOpen(false);
+                setRulesOpen(false);
+                setAdminHubOpen(true);
+              }}
             />
           ) : roomLoading && !activeRoom ? (
             <LoadingState label="Opening group..." />
@@ -1194,7 +1468,10 @@ function BingoApp() {
               coordinatorUnlocked={coordinatorUnlocked}
               onSaveProfile={handleSaveProfile}
               onSignIn={handleSignIn}
-              onOpenCoordinator={() => setCoordinatorOpen(true)}
+              onOpenCoordinator={() => {
+                setCoordinatorInitialView('menu');
+                setCoordinatorOpen(true);
+              }}
               onJoined={handleJoined}
               onGoHome={goHome}
             />
@@ -1324,7 +1601,10 @@ function BingoApp() {
                   onDismissRestored={() => setRestoredNotice(null)}
                   onDismissWelcome={() => setWelcomeState(null)}
                   onOpenProfile={() => setProfileModalOpen(true)}
-                  onOpenCoordinator={() => setCoordinatorOpen(true)}
+                  onOpenCoordinator={() => {
+                    setCoordinatorInitialView('menu');
+                    setCoordinatorOpen(true);
+                  }}
                   onPhotoSynced={handlePhotoSynced}
                   onWithdrawn={handleWithdrawn}
                   onRestoreCoordinator={handleRestoreCoordinator}
@@ -1341,6 +1621,8 @@ function BingoApp() {
                   loading={approvedLoading}
                   currentPlayerId={activePlayer.id}
                   currentPlayerPending={activePlayer.status === 'pending'}
+                  coordinatorUnlocked={coordinatorUnlocked}
+                  onCelebrate={showCelebrateToast}
                   onDisputeSquare={handleDisputeSquareFromWall}
                   onFlagDispute={(target) => {
                     const { wallRevealed } = getRoomWallRevealState(activeRoom, approvedPlayers);
@@ -1397,9 +1679,22 @@ function BingoApp() {
         onSignOut={handleSignOut}
       />
 
+      <AdminHubModal
+        open={adminHubOpen}
+        belowHeader={showHeader}
+        summary={adminHubSummary}
+        loading={adminHubLoading}
+        onRefresh={() => {
+          void refreshAdminHub();
+        }}
+        onSelectItem={handleSelectAdminHubItem}
+        onClose={() => setAdminHubOpen(false)}
+      />
+
         {activeRoom && (
           <CoordinatorDrawer
             open={coordinatorOpen}
+            initialView={coordinatorInitialView}
             room={activeRoom}
             unlocked={coordinatorUnlocked}
             pendingPlayers={pendingPlayers}
@@ -1418,7 +1713,11 @@ function BingoApp() {
             onStartExportA3={() => setExportA3Open(true)}
             onCelebrate={showCelebrateToast}
             suspendEscape={exportA3Open}
-            onClose={() => setCoordinatorOpen(false)}
+            onClose={() => {
+              setCoordinatorOpen(false);
+              setCoordinatorInitialView('menu');
+              void refreshAdminHub();
+            }}
             onUnlock={handleUnlockCoordinator}
             onLockPanel={handleLockCoordinator}
           />

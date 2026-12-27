@@ -19,6 +19,9 @@ import {
 import {
   LIMITS,
   SQUARE_IDS,
+  type AdminHubGroupSummary,
+  type AdminHubItem,
+  type AdminHubSummary,
   type BanterMessage,
   type BanterMessageType,
   type BoardStatus,
@@ -31,10 +34,12 @@ import {
   type DisputeVoteChoice,
   type FactCheckFlag,
   type Guess,
+  type NotificationPreferences,
   type Player,
   type PlayerRole,
   type PlayerStatus,
   type ProfileDraft,
+  type RecentGroup,
   type Room,
 } from '../types/bingo';
 import { db, handleFirestoreError, OperationType } from './firebase';
@@ -42,16 +47,25 @@ import {
   createEmptyGuesses,
   generatePlayerId,
   generateRoomCode,
+  getDefaultFinishAtForYear,
+  getDisputeKindLabel,
   getGuessStatus,
   getNowIsoTimestamp,
+  getPlayerBoardStage,
   getSquareIdsForCount,
   getTodayIsoDate,
+  hashEmailForPreferences,
+  isActiveViceCaptain,
+  isCoordinatorPlayer,
+  isPlayerBoardAwaitingReview,
+  isPlayerBoardSubmitted,
   isSafePhotoUrl,
-  getDefaultFinishAtForYear,
   normalizeFinishAt,
+  normalizeNotificationPreferences,
   normalizeOptionalDateTime,
   normalizeSeasonYear,
   normalizeSquareCount,
+  readCoordinatorUnlocked,
   tallyDisputeVotes,
   WALL_REVEAL_BANTER_TEXT,
 } from './utils';
@@ -290,6 +304,8 @@ function mapPlayer(id: string, data: DocumentData): Player {
     userId: sanitizeOptionalUserId(data.userId),
     boardLocked,
     boardStatus,
+    captainApproved: data.captainApproved === true,
+    captainApprovedAt: data.captainApprovedAt ?? null,
     rejectionReason,
     rejectedAt: data.rejectedAt ?? null,
     factCheckFlags: sanitizeFactCheckFlags(data.factCheckFlags),
@@ -390,6 +406,8 @@ export async function createRoom(
         photoUrl: cleanPhotoUrl,
         boardLocked: false,
         boardStatus: 'draft',
+        captainApproved: false,
+        captainApprovedAt: null,
         rejectionReason: null,
         rejectedAt: null,
       });
@@ -427,6 +445,8 @@ export async function createRoom(
           photoUrl: cleanPhotoUrl,
           boardLocked: false,
           boardStatus: 'draft',
+          captainApproved: false,
+          captainApprovedAt: null,
           rejectionReason: null,
           rejectedAt: null,
         },
@@ -1346,6 +1366,8 @@ export async function submitPlayerBoard(
       guesses: cleanGuesses,
       boardLocked: true,
       boardStatus: 'locked',
+      captainApproved: false,
+      captainApprovedAt: null,
       rejectionReason: null,
       rejectedAt: null,
       factCheckFlags: cleanFlags,
@@ -1354,7 +1376,7 @@ export async function submitPlayerBoard(
     if (cleanName) {
       void postSystemBanterMessage(
         roomCode,
-        `🔒 ${cleanName} locked in their board`,
+        `📨 ${cleanName} submitted their board for Captain review`,
         playerId,
       );
     }
@@ -1376,6 +1398,8 @@ export async function setPlayerBoardLocked(
       await updateDoc(doc(database, 'rooms', roomCode, 'players', playerId), {
         boardLocked: false,
         boardStatus: 'draft',
+        captainApproved: false,
+        captainApprovedAt: null,
         rejectionReason: null,
         rejectedAt: null,
         factCheckFlags: [],
@@ -1384,10 +1408,101 @@ export async function setPlayerBoardLocked(
       await updateDoc(doc(database, 'rooms', roomCode, 'players', playerId), {
         boardLocked: true,
         boardStatus: 'locked',
+        captainApproved: false,
+        captainApprovedAt: null,
         rejectionReason: null,
         rejectedAt: null,
       });
     }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function approvePlayerBoard(
+  roomCode: string,
+  playerId: string,
+  playerName?: string,
+): Promise<void> {
+  const database = requireDb();
+  const path = `rooms/${roomCode}/players/${playerId}`;
+  try {
+    await updateDoc(doc(database, 'rooms', roomCode, 'players', playerId), {
+      status: 'approved',
+      captainApproved: true,
+      captainApprovedAt: serverTimestamp(),
+    });
+    const cleanName = playerName?.trim();
+    if (cleanName) {
+      void postSystemBanterMessage(
+        roomCode,
+        `✅ ${cleanName}'s board was approved by the Group Captain.`,
+        playerId,
+      );
+    }
+    void refreshCaptainPendingAlertByCode(roomCode);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function unconfirmPlayerBoardApproval(
+  roomCode: string,
+  playerId: string,
+  playerName?: string,
+): Promise<void> {
+  const database = requireDb();
+  const path = `rooms/${roomCode}/players/${playerId}`;
+  try {
+    await updateDoc(doc(database, 'rooms', roomCode, 'players', playerId), {
+      captainApproved: false,
+      captainApprovedAt: null,
+    });
+    const cleanName = playerName?.trim();
+    if (cleanName) {
+      void postSystemBanterMessage(
+        roomCode,
+        `↩️ ${cleanName}'s board was moved back to awaiting review.`,
+        playerId,
+      );
+    }
+    void refreshCaptainPendingAlertByCode(roomCode);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function bulkApproveSubmittedBoards(
+  roomCode: string,
+  players: Player[],
+): Promise<number> {
+  if (players.length === 0) return 0;
+  const database = requireDb();
+  const path = `rooms/${roomCode}/players`;
+  const uniqueIds = new Set<string>();
+  const batch = writeBatch(database);
+  for (const player of players) {
+    if (uniqueIds.has(player.id)) continue;
+    uniqueIds.add(player.id);
+    batch.update(doc(database, 'rooms', roomCode, 'players', player.id), {
+      status: 'approved',
+      captainApproved: true,
+      captainApprovedAt: serverTimestamp(),
+    });
+  }
+  const count = uniqueIds.size;
+  if (count === 0) return 0;
+  try {
+    await batch.commit();
+    void postSystemBanterMessage(
+      roomCode,
+      `✅ Group Captain approved ${count} submitted ${
+        count === 1 ? 'board' : 'boards'
+      }!`,
+      null,
+    );
+    void refreshCaptainPendingAlertByCode(roomCode);
+    return count;
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -1409,6 +1524,8 @@ export async function rejectPlayerBoard(
     await updateDoc(doc(database, 'rooms', roomCode, 'players', playerId), {
       boardLocked: false,
       boardStatus: 'rejected',
+      captainApproved: false,
+      captainApprovedAt: null,
       rejectionReason: cleanReason,
       rejectedAt: serverTimestamp(),
       factCheckFlags: [],
@@ -2680,5 +2797,218 @@ export async function sendSubmissionRemindersNow(params: {
   }
 }
 
+export async function loadEmailPreferences(
+  email: string,
+): Promise<NotificationPreferences | null> {
+  if (!db) return null;
+  const emailHash = await hashEmailForPreferences(email);
+  if (!emailHash) return null;
+  try {
+    const snap = await getDoc(doc(db, 'emailPreferences', emailHash));
+    if (!snap.exists()) return null;
+    return normalizeNotificationPreferences(snap.data());
+  } catch (err) {
+    console.error('[emailPreferences] Failed loading preferences:', err);
+    return null;
+  }
+}
 
+export async function saveEmailPreferences(
+  email: string,
+  prefs: NotificationPreferences,
+): Promise<boolean> {
+  if (!db) return false;
+  const emailHash = await hashEmailForPreferences(email);
+  if (!emailHash) return false;
+  const normalized = normalizeNotificationPreferences(prefs);
+  const ref = doc(db, 'emailPreferences', emailHash);
+  try {
+    const existing = await getDoc(ref);
+    if (existing.exists()) {
+      await updateDoc(ref, {
+        captainDigestFrequency: normalized.captainDigestFrequency,
+        playerSubmissionReminders: normalized.playerSubmissionReminders,
+        playerDisputeAlerts: normalized.playerDisputeAlerts,
+        playerWeeklySummary: normalized.playerWeeklySummary,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        emailHash,
+        captainDigestFrequency: normalized.captainDigestFrequency,
+        playerSubmissionReminders: normalized.playerSubmissionReminders,
+        playerDisputeAlerts: normalized.playerDisputeAlerts,
+        playerWeeklySummary: normalized.playerWeeklySummary,
+        lastCaptainDigestSentAt: null,
+        lastPlayerSummarySentAt: null,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return true;
+  } catch (err) {
+    console.error('[emailPreferences] Failed saving preferences:', err);
+    return false;
+  }
+}
 
+export async function fetchAdminHubSummary(params: {
+  recentGroups: RecentGroup[];
+  currentUserId: string | null;
+  currentEmail: string;
+}): Promise<AdminHubSummary> {
+  const empty: AdminHubSummary = {
+    groups: [],
+    managedGroupCount: 0,
+    groupsWithPendingCount: 0,
+    totalApprovals: 0,
+    totalBoards: 0,
+    totalDisputes: 0,
+    totalPending: 0,
+  };
+  if (!db || params.recentGroups.length === 0) return empty;
+
+  const uniqueGroups = new Map<string, RecentGroup>();
+  for (const g of params.recentGroups) {
+    const code = g.roomCode.trim().toUpperCase();
+    if (!LIMITS.ROOM_CODE_PATTERN.test(code)) continue;
+    if (!uniqueGroups.has(code)) uniqueGroups.set(code, g);
+  }
+
+  const normalizedEmail = params.currentEmail.trim().toLowerCase();
+  const summaries: AdminHubGroupSummary[] = [];
+
+  await Promise.allSettled(
+    Array.from(uniqueGroups.values()).map(async (group) => {
+      const code = group.roomCode.trim().toUpperCase();
+      const room = await fetchRoom(code);
+      if (!room) return;
+
+      const [playersSnap, disputesSnap] = await Promise.all([
+        getDocs(
+          query(
+            collection(db!, 'rooms', code, 'players'),
+            where('status', 'in', ['pending', 'approved']),
+            limit(LIMITS.MAX_PLAYERS_QUERY),
+          ),
+        ),
+        getDocs(
+          query(
+            collection(db!, 'rooms', code, 'disputes'),
+            where('status', 'in', ['open', 'awaiting_captain']),
+            limit(LIMITS.MAX_DISPUTES_QUERY),
+          ),
+        ),
+      ]);
+
+      const players = playersSnap.docs.map((d) => mapPlayer(d.id, d.data()));
+      const disputes = disputesSnap.docs.map((d) => mapDispute(d.id, d.data()));
+
+      const matchingPlayer = players.find((p) => {
+        if (group.playerId && p.id === group.playerId) return true;
+        if (params.currentUserId && p.userId && p.userId === params.currentUserId) return true;
+        if (normalizedEmail && p.email && p.email.trim().toLowerCase() === normalizedEmail) {
+          return true;
+        }
+        return false;
+      });
+
+      const isManager =
+        readCoordinatorUnlocked(code) ||
+        group.isCoordinator ||
+        Boolean(params.currentUserId && room.creatorUserId === params.currentUserId) ||
+        Boolean(
+          matchingPlayer &&
+            (isCoordinatorPlayer(matchingPlayer) ||
+              (room.captainId && matchingPlayer.id === room.captainId) ||
+              isActiveViceCaptain(room, matchingPlayer.id)),
+        );
+
+      if (!isManager) return;
+
+      const squareCount = normalizeSquareCount(room.squareCount);
+      const pendingApprovals: AdminHubItem[] = [];
+      const submittedBoards: AdminHubItem[] = [];
+      const seenPlayerIds = new Set<string>();
+
+      for (const p of players) {
+        if (seenPlayerIds.has(p.id)) continue;
+        seenPlayerIds.add(p.id);
+
+        if (p.status === 'pending' && !isPlayerBoardSubmitted(p)) {
+          pendingApprovals.push({
+            id: `join:${code}:${p.id}`,
+            roomCode: code,
+            roomName: room.name,
+            kind: 'member_approval',
+            title: p.name || 'New player',
+            subtitle: 'Join request awaiting approval',
+            target: 'approvals',
+          });
+        }
+        if ((p.status === 'pending' || p.status === 'approved') && isPlayerBoardAwaitingReview(p)) {
+          const stage = getPlayerBoardStage(p, squareCount);
+          submittedBoards.push({
+            id: `board:${code}:${p.id}`,
+            roomCode: code,
+            roomName: room.name,
+            kind: 'board_review',
+            title: `${p.name || 'Player'}'s board`,
+            subtitle: `${stage.writtenCount}/${squareCount} written · Awaiting review`,
+            target: 'review-boards',
+          });
+        }
+      }
+
+      const openDisputes: AdminHubItem[] = [];
+      const seenDisputeIds = new Set<string>();
+      for (const d of disputes) {
+        if (seenDisputeIds.has(d.id)) continue;
+        seenDisputeIds.add(d.id);
+        const isEscalated = d.status === 'awaiting_captain';
+        openDisputes.push({
+          id: `dispute:${code}:${d.id}`,
+          roomCode: code,
+          roomName: room.name,
+          kind: 'tribunal_dispute',
+          title: `${d.targetPlayerName} · ${getDisputeKindLabel(d.kind)}`,
+          subtitle: isEscalated ? 'Tie-break awaiting Captain decision' : d.predictionText,
+          target: 'tribunal',
+          disputeId: d.id,
+          isEscalated,
+        });
+      }
+
+      openDisputes.sort((a, b) => Number(Boolean(b.isEscalated)) - Number(Boolean(a.isEscalated)));
+
+      summaries.push({
+        roomCode: code,
+        roomName: room.name,
+        pendingApprovals,
+        submittedBoards,
+        openDisputes,
+        totalPending: pendingApprovals.length + submittedBoards.length + openDisputes.length,
+      });
+    }),
+  );
+
+  summaries.sort((a, b) => {
+    if (b.totalPending !== a.totalPending) return b.totalPending - a.totalPending;
+    return a.roomName.localeCompare(b.roomName, undefined, { sensitivity: 'base' });
+  });
+
+  const totalApprovals = summaries.reduce((s, g) => s + g.pendingApprovals.length, 0);
+  const totalBoards = summaries.reduce((s, g) => s + g.submittedBoards.length, 0);
+  const totalDisputes = summaries.reduce((s, g) => s + g.openDisputes.length, 0);
+  const totalPending = totalApprovals + totalBoards + totalDisputes;
+  const groupsWithPendingCount = summaries.filter((g) => g.totalPending > 0).length;
+
+  return {
+    groups: summaries,
+    managedGroupCount: summaries.length,
+    groupsWithPendingCount,
+    totalApprovals,
+    totalBoards,
+    totalDisputes,
+    totalPending,
+  };
+}

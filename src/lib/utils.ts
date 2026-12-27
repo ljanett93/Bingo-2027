@@ -4,10 +4,12 @@ import {
   SQUARE_IDS,
   type AppRoute,
   type BoardStatus,
+  type CaptainDigestFrequency,
   type Dispute,
   type DisputeKind,
   type DisputeOutcome,
   type Guess,
+  type NotificationPreferences,
   type Player,
   type RecentGroup,
   type Room,
@@ -396,15 +398,105 @@ export function getPlayerBoardStatus(
 export const WALL_REVEAL_BANTER_TEXT =
   '🎉 All boards are locked and approved! Predictions are now revealed on the Group Wall.';
 
-export function isPlayerBoardApproved(
+export type BoardStage =
+  | 'not_started'
+  | 'draft'
+  | 'ready_to_submit'
+  | 'submitted'
+  | 'approved'
+  | 'rejected';
+
+export interface PlayerBoardStageInfo {
+  stage: BoardStage;
+  label: string;
+  writtenCount: number;
+  squareCount: number;
+}
+
+export function isPlayerBoardSubmitted(
   player: Pick<Player, 'boardStatus' | 'boardLocked'>,
 ): boolean {
-  return player.boardStatus === 'locked' || player.boardLocked === true;
+  return player.boardLocked === true || player.boardStatus === 'locked';
+}
+
+export function isPlayerBoardApproved(
+  player: Pick<Player, 'boardStatus' | 'boardLocked' | 'captainApproved'>,
+): boolean {
+  return isPlayerBoardSubmitted(player) && player.captainApproved === true;
+}
+
+export function isPlayerBoardAwaitingReview(
+  player: Pick<Player, 'boardStatus' | 'boardLocked' | 'captainApproved'>,
+): boolean {
+  return (
+    player.boardStatus !== 'rejected' &&
+    isPlayerBoardSubmitted(player) &&
+    player.captainApproved !== true
+  );
+}
+
+export function getPlayerBoardStage(
+  player: Pick<Player, 'boardStatus' | 'boardLocked' | 'captainApproved' | 'guesses'>,
+  squareCount: number,
+): PlayerBoardStageInfo {
+  const safeCount = normalizeSquareCount(squareCount);
+  const guesses = normalizeGuessesForCount(player.guesses, safeCount);
+  const writtenCount = countWritten(guesses);
+  const boardStatus = getPlayerBoardStatus(player);
+
+  if (boardStatus === 'rejected') {
+    return {
+      stage: 'rejected',
+      label: 'Rejected · Needs tweak',
+      writtenCount,
+      squareCount: safeCount,
+    };
+  }
+  if (isPlayerBoardApproved(player)) {
+    return {
+      stage: 'approved',
+      label: 'Approved',
+      writtenCount,
+      squareCount: safeCount,
+    };
+  }
+  if (isPlayerBoardSubmitted(player)) {
+    return {
+      stage: 'submitted',
+      label: 'Submitted · Awaiting review',
+      writtenCount,
+      squareCount: safeCount,
+    };
+  }
+  if (writtenCount === 0) {
+    return {
+      stage: 'not_started',
+      label: 'Not started',
+      writtenCount,
+      squareCount: safeCount,
+    };
+  }
+  if (writtenCount >= safeCount) {
+    return {
+      stage: 'ready_to_submit',
+      label: `${writtenCount}/${safeCount} written · Ready to submit`,
+      writtenCount,
+      squareCount: safeCount,
+    };
+  }
+  return {
+    stage: 'draft',
+    label: `Draft · ${writtenCount}/${safeCount} written`,
+    writtenCount,
+    squareCount: safeCount,
+  };
 }
 
 export interface RoomWallRevealState {
   totalApprovedPlayers: number;
   lockedCount: number;
+  approvedCount: number;
+  submittedCount: number;
   allBoardsApproved: boolean;
   revealedEarly: boolean;
   wallRevealed: boolean;
@@ -412,15 +504,18 @@ export interface RoomWallRevealState {
 
 export function getRoomWallRevealState(
   room: Pick<Room, 'revealBoardsEarly'>,
-  approvedPlayers: Pick<Player, 'boardStatus' | 'boardLocked'>[],
+  approvedPlayers: Pick<Player, 'boardStatus' | 'boardLocked' | 'captainApproved'>[],
 ): RoomWallRevealState {
   const totalApprovedPlayers = approvedPlayers.length;
-  const lockedCount = approvedPlayers.filter(isPlayerBoardApproved).length;
-  const allBoardsApproved = totalApprovedPlayers > 0 && lockedCount === totalApprovedPlayers;
+  const approvedCount = approvedPlayers.filter(isPlayerBoardApproved).length;
+  const submittedCount = approvedPlayers.filter(isPlayerBoardSubmitted).length;
+  const allBoardsApproved = totalApprovedPlayers > 0 && approvedCount === totalApprovedPlayers;
   const revealedEarly = Boolean(room.revealBoardsEarly);
   return {
     totalApprovedPlayers,
-    lockedCount,
+    lockedCount: approvedCount,
+    approvedCount,
+    submittedCount,
     allBoardsApproved,
     revealedEarly,
     wallRevealed: allBoardsApproved || revealedEarly,
@@ -1171,11 +1266,64 @@ export function updateRecentGroupPlayerName(
 
 const USER_PROFILE_KEY = 'bingo2027:userProfile';
 
+export const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferences = {
+  captainDigestFrequency: 'threshold_or_weekly',
+  playerSubmissionReminders: true,
+  playerDisputeAlerts: true,
+  playerWeeklySummary: true,
+};
+
+const VALID_CAPTAIN_FREQUENCIES = new Set<CaptainDigestFrequency>([
+  'threshold_or_weekly',
+  'weekly',
+  'daily',
+  'off',
+]);
+
+export function normalizeNotificationPreferences(raw: unknown): NotificationPreferences {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_NOTIFICATION_PREFERENCES };
+  }
+  const rec = raw as Partial<NotificationPreferences>;
+  const freq =
+    typeof rec.captainDigestFrequency === 'string' &&
+    VALID_CAPTAIN_FREQUENCIES.has(rec.captainDigestFrequency as CaptainDigestFrequency)
+      ? (rec.captainDigestFrequency as CaptainDigestFrequency)
+      : DEFAULT_NOTIFICATION_PREFERENCES.captainDigestFrequency;
+  return {
+    captainDigestFrequency: freq,
+    playerSubmissionReminders:
+      typeof rec.playerSubmissionReminders === 'boolean'
+        ? rec.playerSubmissionReminders
+        : DEFAULT_NOTIFICATION_PREFERENCES.playerSubmissionReminders,
+    playerDisputeAlerts:
+      typeof rec.playerDisputeAlerts === 'boolean'
+        ? rec.playerDisputeAlerts
+        : DEFAULT_NOTIFICATION_PREFERENCES.playerDisputeAlerts,
+    playerWeeklySummary:
+      typeof rec.playerWeeklySummary === 'boolean'
+        ? rec.playerWeeklySummary
+        : DEFAULT_NOTIFICATION_PREFERENCES.playerWeeklySummary,
+  };
+}
+
+export async function hashEmailForPreferences(email: string): Promise<string | null> {
+  const normalized = email.trim().toLowerCase();
+  if (!isValidEmail(normalized)) return null;
+  if (typeof crypto === 'undefined' || !crypto.subtle) return null;
+  const bytes = new TextEncoder().encode(normalized);
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
 export const EMPTY_USER_PROFILE: UserProfile = {
   userId: null,
   name: '',
   email: '',
   photoUrl: null,
+  notifications: { ...DEFAULT_NOTIFICATION_PREFERENCES },
   updatedAt: null,
 };
 
@@ -1195,11 +1343,12 @@ export function loadLocalUserProfile(): UserProfile {
         ? rec.email.trim().toLowerCase().slice(0, LIMITS.PLAYER_EMAIL_MAX)
         : '';
     const photoUrl = isSafePhotoUrl(rec.photoUrl) ? rec.photoUrl : null;
+    const notifications = normalizeNotificationPreferences(rec.notifications);
     const updatedAt =
       typeof rec.updatedAt === 'number' && Number.isFinite(rec.updatedAt)
         ? rec.updatedAt
         : null;
-    return { userId, name, email, photoUrl, updatedAt };
+    return { userId, name, email, photoUrl, notifications, updatedAt };
   } catch {
     return EMPTY_USER_PROFILE;
   }
@@ -1210,14 +1359,19 @@ export function saveLocalUserProfile(input: {
   name: string;
   email: string;
   photoUrl: string | null;
+  notifications?: NotificationPreferences;
   updatedAt?: number | null;
 }): UserProfile {
+  const existing = input.notifications === undefined ? loadLocalUserProfile() : null;
   const rawUid = typeof input.userId === 'string' ? input.userId.trim() : null;
   const profile: UserProfile = {
     userId: rawUid && LIMITS.USER_ID_PATTERN.test(rawUid) ? rawUid : null,
     name: input.name.trim().slice(0, LIMITS.PLAYER_NAME_MAX),
     email: input.email.trim().toLowerCase().slice(0, LIMITS.PLAYER_EMAIL_MAX),
     photoUrl: isSafePhotoUrl(input.photoUrl) ? input.photoUrl : null,
+    notifications: normalizeNotificationPreferences(
+      input.notifications !== undefined ? input.notifications : existing?.notifications,
+    ),
     updatedAt: input.updatedAt !== undefined ? input.updatedAt : Date.now(),
   };
   if (typeof window !== 'undefined') {

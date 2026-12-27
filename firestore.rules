@@ -373,6 +373,62 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt;
     }
 
+    function isValidEmailHash(hash) {
+      return hash is string
+        && hash.size() == 64
+        && hash.matches('^[a-f0-9]{64}$');
+    }
+
+    function isValidNotificationPreferences(prefs) {
+      return prefs is map
+        && prefs.keys().hasAll([
+          'captainDigestFrequency',
+          'playerSubmissionReminders',
+          'playerDisputeAlerts',
+          'playerWeeklySummary'
+        ])
+        && prefs.keys().hasOnly([
+          'captainDigestFrequency',
+          'playerSubmissionReminders',
+          'playerDisputeAlerts',
+          'playerWeeklySummary'
+        ])
+        && prefs.captainDigestFrequency in ['threshold_or_weekly', 'weekly', 'daily', 'off']
+        && prefs.playerSubmissionReminders is bool
+        && prefs.playerDisputeAlerts is bool
+        && prefs.playerWeeklySummary is bool;
+    }
+
+    function isValidEmailPreferences(data, docId) {
+      return data.keys().hasAll([
+        'emailHash',
+        'captainDigestFrequency',
+        'playerSubmissionReminders',
+        'playerDisputeAlerts',
+        'playerWeeklySummary',
+        'updatedAt'
+      ])
+        && data.keys().hasOnly([
+          'emailHash',
+          'captainDigestFrequency',
+          'playerSubmissionReminders',
+          'playerDisputeAlerts',
+          'playerWeeklySummary',
+          'lastCaptainDigestSentAt',
+          'lastPlayerSummarySentAt',
+          'updatedAt'
+        ])
+        && isValidEmailHash(data.emailHash)
+        && data.emailHash == docId
+        && data.captainDigestFrequency in ['threshold_or_weekly', 'weekly', 'daily', 'off']
+        && data.playerSubmissionReminders is bool
+        && data.playerDisputeAlerts is bool
+        && data.playerWeeklySummary is bool
+        && (!('lastCaptainDigestSentAt' in data) || data.lastCaptainDigestSentAt == null || data.lastCaptainDigestSentAt is timestamp)
+        && (!('lastPlayerSummarySentAt' in data) || data.lastPlayerSummarySentAt == null || data.lastPlayerSummarySentAt is timestamp)
+        && data.updatedAt is timestamp;
+    }
+
     function isValidUserProfile(data) {
       return data.keys().hasAll(['userId', 'name', 'email', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
@@ -380,6 +436,7 @@ service cloud.firestore {
           'name',
           'email',
           'photoUrl',
+          'notifications',
           'createdAt',
           'updatedAt'
         ])
@@ -390,6 +447,7 @@ service cloud.firestore {
         && data.email is string
         && (data.email == '' || (data.email.size() >= 3 && data.email.size() <= 160))
         && isValidPhotoUrl(data)
+        && (!('notifications' in data) || isValidNotificationPreferences(data.notifications))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -743,6 +801,8 @@ service cloud.firestore {
           'userId',
           'boardLocked',
           'boardStatus',
+          'captainApproved',
+          'captainApprovedAt',
           'rejectionReason',
           'rejectedAt',
           'factCheckFlags'
@@ -761,6 +821,8 @@ service cloud.firestore {
         && (!('userId' in data) || data.userId == null || isValidUserId(data.userId))
         && (!('boardLocked' in data) || data.boardLocked is bool)
         && (!('boardStatus' in data) || data.boardStatus in ['draft', 'locked', 'rejected'])
+        && (!('captainApproved' in data) || data.captainApproved is bool)
+        && (!('captainApprovedAt' in data) || data.captainApprovedAt == null || data.captainApprovedAt is timestamp)
         && (
           !('rejectionReason' in data)
           || data.rejectionReason == null
@@ -804,6 +866,7 @@ service cloud.firestore {
           'name',
           'email',
           'photoUrl',
+          'notifications',
           'updatedAt'
         ]);
 
@@ -913,6 +976,8 @@ service cloud.firestore {
           && allGuessesUncrossed(incoming().guesses)
           && (!('boardLocked' in incoming()) || incoming().boardLocked == false)
           && (!('boardStatus' in incoming()) || incoming().boardStatus == 'draft')
+          && (!('captainApproved' in incoming()) || incoming().captainApproved == false)
+          && (!('captainApprovedAt' in incoming()) || incoming().captainApprovedAt == null)
           && (!('rejectionReason' in incoming()) || incoming().rejectionReason == null)
           && (!('rejectedAt' in incoming()) || incoming().rejectedAt == null)
           && hasNoFactCheckFlags(incoming())
@@ -1014,12 +1079,16 @@ service cloud.firestore {
               && !isBoardLocked(existing())
               && incoming().boardLocked == true
               && (!('boardStatus' in incoming()) || incoming().boardStatus == 'locked')
+              && (!('captainApproved' in incoming()) || incoming().captainApproved == false)
+              && (!('captainApprovedAt' in incoming()) || incoming().captainApprovedAt == null)
               && (!('rejectionReason' in incoming()) || incoming().rejectionReason == null)
               && (!('rejectedAt' in incoming()) || incoming().rejectedAt == null)
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'guesses',
                 'boardLocked',
                 'boardStatus',
+                'captainApproved',
+                'captainApprovedAt',
                 'rejectionReason',
                 'rejectedAt',
                 'factCheckFlags'
@@ -1037,11 +1106,15 @@ service cloud.firestore {
               && isBoardLocked(existing())
               && incoming().boardLocked == false
               && (!('boardStatus' in incoming()) || incoming().boardStatus == 'draft')
+              && (!('captainApproved' in incoming()) || incoming().captainApproved == false)
+              && (!('captainApprovedAt' in incoming()) || incoming().captainApprovedAt == null)
               && (!('rejectionReason' in incoming()) || incoming().rejectionReason == null)
               && (!('rejectedAt' in incoming()) || incoming().rejectedAt == null)
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'boardLocked',
                 'boardStatus',
+                'captainApproved',
+                'captainApprovedAt',
                 'rejectionReason',
                 'rejectedAt',
                 'factCheckFlags'
@@ -1063,6 +1136,8 @@ service cloud.firestore {
               && isBoardLocked(existing())
               && incoming().boardLocked == false
               && incoming().boardStatus == 'rejected'
+              && (!('captainApproved' in incoming()) || incoming().captainApproved == false)
+              && (!('captainApprovedAt' in incoming()) || incoming().captainApprovedAt == null)
               && incoming().rejectionReason is string
               && incoming().rejectionReason.size() >= 1
               && incoming().rejectionReason.size() <= 280
@@ -1070,11 +1145,37 @@ service cloud.firestore {
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'boardLocked',
                 'boardStatus',
+                'captainApproved',
+                'captainApprovedAt',
                 'rejectionReason',
                 'rejectedAt',
                 'factCheckFlags'
               ])
               && hasNoFactCheckFlags(incoming())
+            )
+            // Action 12: Group Captain or Vice Captain explicitly approves a submitted board.
+            || (
+              existing().status in ['pending', 'approved']
+              && isBoardLocked(existing())
+              && incoming().status == 'approved'
+              && incoming().captainApproved == true
+              && incoming().captainApprovedAt == request.time
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'status',
+                'captainApproved',
+                'captainApprovedAt'
+              ])
+            )
+            // Action 13: Group Captain or Vice Captain unconfirms an approved board back to Submitted / Awaiting review.
+            || (
+              existing().status in ['pending', 'approved']
+              && isBoardLocked(existing())
+              && incoming().captainApproved == false
+              && incoming().captainApprovedAt == null
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'captainApproved',
+                'captainApprovedAt'
+              ])
             )
           );
 
@@ -1269,6 +1370,33 @@ service cloud.firestore {
             ])
           )
         );
+
+      allow delete: if false;
+    }
+
+    // Per-email notification preferences and digest send timestamps keyed by SHA-256 hash.
+    // Non-listable and stores no plaintext email address so cron throttling stays privacy-safe.
+    match /emailPreferences/{emailHash} {
+      allow get: if isValidEmailHash(emailHash);
+      allow list: if false;
+
+      allow create: if isValidEmailHash(emailHash)
+        && isValidEmailPreferences(incoming(), emailHash)
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidEmailHash(emailHash)
+        && isValidEmailPreferences(incoming(), emailHash)
+        && incoming().emailHash == existing().emailHash
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'captainDigestFrequency',
+          'playerSubmissionReminders',
+          'playerDisputeAlerts',
+          'playerWeeklySummary',
+          'lastCaptainDigestSentAt',
+          'lastPlayerSummarySentAt',
+          'updatedAt'
+        ]);
 
       allow delete: if false;
     }

@@ -32,6 +32,10 @@
           "maxLength": 60000,
           "pattern": "^data:image/(jpeg|webp);base64,[A-Za-z0-9+/=]+$"
         },
+        "notifications": {
+          "type": "object",
+          "description": "Per-user email notification frequency and player alert toggles."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -44,6 +48,60 @@
         }
       },
       "required": ["userId", "name", "email", "createdAt", "updatedAt"]
+    },
+    "EmailPreferences": {
+      "title": "EmailPreferences",
+      "description": "Cron-readable email notification preferences keyed by lowercase SHA-256 hex hash of normalized email address (no plaintext email stored).",
+      "type": "object",
+      "properties": {
+        "emailHash": {
+          "type": "string",
+          "description": "64-character lowercase hex SHA-256 hash matching the document ID.",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "captainDigestFrequency": {
+          "type": "string",
+          "description": "How often to email Captain/Vice Captain review digests.",
+          "enum": ["threshold_or_weekly", "weekly", "daily", "off"]
+        },
+        "playerSubmissionReminders": {
+          "type": "boolean",
+          "description": "Whether to receive card submission reminder emails."
+        },
+        "playerDisputeAlerts": {
+          "type": "boolean",
+          "description": "Whether to receive rejection and Tribunal alert emails."
+        },
+        "playerWeeklySummary": {
+          "type": "boolean",
+          "description": "Whether to receive weekly room summary emails."
+        },
+        "lastCaptainDigestSentAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the last Captain digest email was sent (or null)."
+        },
+        "lastPlayerSummarySentAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the last weekly player summary email was sent (or null)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when preferences or delivery timestamps were last updated."
+        }
+      },
+      "required": [
+        "emailHash",
+        "captainDigestFrequency",
+        "playerSubmissionReminders",
+        "playerDisputeAlerts",
+        "playerWeeklySummary",
+        "updatedAt"
+      ]
     },
     "Room": {
       "title": "Room",
@@ -275,6 +333,15 @@
           "type": "string",
           "description": "Board submission state, distinct from the join-approval status field.",
           "enum": ["draft", "locked", "rejected"]
+        },
+        "captainApproved": {
+          "type": "boolean",
+          "description": "Explicitly true only after the Group Captain or active Vice Captain approves this submitted board."
+        },
+        "captainApprovedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set when the Group Captain or active Vice Captain explicitly approves the board (or null)."
         },
         "rejectionReason": {
           "type": "string",
@@ -742,6 +809,10 @@
     "/emailOutbox/{emailId}": {
       "schema": { "$ref": "#/entities/EmailOutboxItem" },
       "description": "Queued Captain daily digest alerts and Vice Captain assignment emails."
+    },
+    "/emailPreferences/{emailHash}": {
+      "schema": { "$ref": "#/entities/EmailPreferences" },
+      "description": "Per-email notification preferences and last-sent timestamps keyed by SHA-256 hash."
     }
   }
 }

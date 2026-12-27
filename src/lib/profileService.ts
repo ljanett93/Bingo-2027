@@ -19,7 +19,7 @@ import {
 } from 'firebase/firestore';
 import { LIMITS, type ProfileDraft, type UserProfile } from '../types/bingo';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
-import { isSafePhotoUrl } from './utils';
+import { isSafePhotoUrl, normalizeNotificationPreferences } from './utils';
 
 const BOOTSTRAPPED_ADMIN_EMAIL = 'ljanett93@gmail.com';
 
@@ -75,6 +75,7 @@ function mapUserProfile(userId: string, data: DocumentData): UserProfile {
     name: typeof data.name === 'string' ? data.name : '',
     email: typeof data.email === 'string' ? data.email : '',
     photoUrl: isSafePhotoUrl(data.photoUrl) ? data.photoUrl : null,
+    notifications: normalizeNotificationPreferences(data.notifications),
     updatedAt: updatedTs && typeof updatedTs.toMillis === 'function' ? updatedTs.toMillis() : null,
   };
 }
@@ -137,27 +138,40 @@ export async function saveRemoteUserProfile(
     }
   }
 
+  const cleanNotifications =
+    input.notifications !== undefined
+      ? normalizeNotificationPreferences(input.notifications)
+      : undefined;
+
   if (exists) {
     try {
-      await updateDoc(ref, {
+      const updatePayload: Record<string, unknown> = {
         name: cleanName,
         email: cleanEmail,
         photoUrl: cleanPhotoUrl,
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (cleanNotifications) {
+        updatePayload.notifications = cleanNotifications;
+      }
+      await updateDoc(ref, updatePayload);
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, path);
     }
   } else {
     try {
-      await setDoc(ref, {
+      const createPayload: Record<string, unknown> = {
         userId,
         name: cleanName,
         email: cleanEmail,
         photoUrl: cleanPhotoUrl,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (cleanNotifications) {
+        createPayload.notifications = cleanNotifications;
+      }
+      await setDoc(ref, createPayload);
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, path);
     }
@@ -168,6 +182,7 @@ export async function saveRemoteUserProfile(
     name: cleanName,
     email: cleanEmail,
     photoUrl: cleanPhotoUrl,
+    ...(cleanNotifications ? { notifications: cleanNotifications } : {}),
     updatedAt: Date.now(),
   };
 }

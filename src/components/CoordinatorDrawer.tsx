@@ -28,9 +28,11 @@ import {
 } from 'lucide-react';
 import { LIMITS, type Dispute, type Player, type PlayerStatus, type Room } from '../types/bingo';
 import {
+  approvePlayerBoard,
   approveSquareReplacement,
   bulkApprovePendingPlayers,
   bulkApprovePendingReplacements,
+  bulkApproveSubmittedBoards,
   bulkConfirmBingoClaims,
   confirmBingoSquare,
   createDispute,
@@ -47,6 +49,7 @@ import {
   setRoomLocked,
   setRoomRevealBoardsEarly,
   syncCaptainPendingAlertToOutbox,
+  unconfirmPlayerBoardApproval,
   updatePlayerProfile,
   updateRoomDates,
   updateRoomSquareCount,
@@ -68,10 +71,14 @@ import {
   getDisputeKindLabel,
   getDisputeOutcomeLabel,
   getGuessStatus,
+  getPlayerBoardStage,
   getRoomWallRevealState,
   hasFinishAtPassed,
   isActiveViceCaptain,
   isCoordinatorPlayer,
+  isPlayerBoardApproved,
+  isPlayerBoardAwaitingReview,
+  isPlayerBoardSubmitted,
   isValidEmail,
   normalizeFinishAt,
   normalizeOptionalDateTime,
@@ -107,12 +114,13 @@ interface CoordinatorDrawerProps {
   onStartExportA3: () => void;
   onCelebrate: (message: string) => void;
   suspendEscape?: boolean;
+  initialView?: CaptainView;
   onClose: () => void;
   onUnlock: () => void;
   onLockPanel: () => void;
 }
 
-type CaptainView = 'menu' | 'review-boards' | 'approvals' | 'dates' | 'vice-captain';
+export type CaptainView = 'menu' | 'review-boards' | 'approvals' | 'dates' | 'vice-captain';
 type BulkConfirmKind = 'claims' | 'replacements' | 'boards' | 'approvals';
 
 const QUICK_REJECT_REASONS = [
@@ -137,11 +145,12 @@ export function CoordinatorDrawer({
   onStartExportA3,
   onCelebrate,
   suspendEscape = false,
+  initialView = 'menu',
   onClose,
   onUnlock,
   onLockPanel,
 }: CoordinatorDrawerProps) {
-  const [view, setView] = useState<CaptainView>('menu');
+  const [view, setView] = useState<CaptainView>(initialView);
   const [selectedBoardId, setSelectedBoardId] = useState<string | null>(null);
   const [selectedTribunalSquareIdx, setSelectedTribunalSquareIdx] = useState<number>(0);
 
@@ -283,13 +292,26 @@ export function CoordinatorDrawer({
     return false;
   };
 
-  // Split pending players cleanly into Submitted Boards vs Member Join Requests
+  // Split boards into Submitted (awaiting explicit Captain approval), Approved, and Not Submitted Yet
   const pendingSubmittedBoards = useMemo(
-    () => sortPlayersByNewest(pendingPlayers.filter((p) => p.boardLocked)),
-    [pendingPlayers],
+    () =>
+      sortPlayersByNewest(
+        [...approvedPlayers, ...pendingPlayers].filter((p) => isPlayerBoardAwaitingReview(p)),
+      ),
+    [approvedPlayers, pendingPlayers],
+  );
+  const approvedBoardsList = useMemo(
+    () =>
+      sortPlayersForLeaderboard(approvedPlayers.filter((p) => isPlayerBoardApproved(p))),
+    [approvedPlayers],
+  );
+  const unsubmittedBoardsList = useMemo(
+    () =>
+      sortPlayersForLeaderboard(approvedPlayers.filter((p) => !isPlayerBoardSubmitted(p))),
+    [approvedPlayers],
   );
   const pendingJoinRequests = useMemo(
-    () => sortPlayersByNewest(pendingPlayers.filter((p) => !p.boardLocked)),
+    () => sortPlayersByNewest(pendingPlayers.filter((p) => !isPlayerBoardSubmitted(p))),
     [pendingPlayers],
   );
   const sortedApproved = useMemo(
@@ -340,9 +362,11 @@ export function CoordinatorDrawer({
   const selectedBoardPlayer = useMemo(
     () =>
       selectedBoardId
-        ? pendingSubmittedBoards.find((p) => p.id === selectedBoardId) ?? null
+        ? pendingSubmittedBoards.find((p) => p.id === selectedBoardId) ??
+          approvedBoardsList.find((p) => p.id === selectedBoardId) ??
+          null
         : null,
-    [selectedBoardId, pendingSubmittedBoards],
+    [selectedBoardId, pendingSubmittedBoards, approvedBoardsList],
   );
 
   useEffect(() => {
@@ -351,33 +375,36 @@ export function CoordinatorDrawer({
   }, [open, unlocked, reviewBoardsBadgeCount, approvalsBadgeCount, room, allKnownPlayers, disputes]);
 
   useEffect(() => {
-    if (!open) {
-      setView('menu');
-      setSelectedBoardId(null);
-      setPinInput('');
-      setPinError(null);
-      setActionError(null);
-      setActionNote(null);
-      setReminderError(null);
-      setReminderSuccess(null);
-      setReturningClaimKey(null);
-      setReturnReason('');
-      setReturningReplacementKey(null);
-      setReplacementReason('');
-      setExpandedReviewKey(null);
-      setBulkConfirmState(null);
-      setBulkBusy(false);
-      setConfirmTrimOpen(false);
-      setRejectTarget(null);
-      setConfirmFinaliseOpen(false);
-      setStartAtDraft(normalizedStartAt);
-      setDeadlineAtDraft(normalizedDeadlineAt);
-      setFinishAtDraft(normalizedFinishAt);
-      setBoardSizeDraft(squareCount);
-      setSelectedViceId(room.delegatedToVice && room.viceCaptainId ? room.viceCaptainId : '');
+    if (open) {
+      setView(initialView);
+      return;
     }
+    setView('menu');
+    setSelectedBoardId(null);
+    setPinInput('');
+    setPinError(null);
+    setActionError(null);
+    setActionNote(null);
+    setReminderError(null);
+    setReminderSuccess(null);
+    setReturningClaimKey(null);
+    setReturnReason('');
+    setReturningReplacementKey(null);
+    setReplacementReason('');
+    setExpandedReviewKey(null);
+    setBulkConfirmState(null);
+    setBulkBusy(false);
+    setConfirmTrimOpen(false);
+    setRejectTarget(null);
+    setConfirmFinaliseOpen(false);
+    setStartAtDraft(normalizedStartAt);
+    setDeadlineAtDraft(normalizedDeadlineAt);
+    setFinishAtDraft(normalizedFinishAt);
+    setBoardSizeDraft(squareCount);
+    setSelectedViceId(room.delegatedToVice && room.viceCaptainId ? room.viceCaptainId : '');
   }, [
     open,
+    initialView,
     squareCount,
     normalizedStartAt,
     normalizedDeadlineAt,
@@ -550,7 +577,7 @@ export function CoordinatorDrawer({
           setActionNote(`Approved all ${count} join requests.`);
         }
       } else {
-        const count = await bulkApprovePendingPlayers(room.code, pendingSubmittedBoards);
+        const count = await bulkApproveSubmittedBoards(room.code, pendingSubmittedBoards);
         if (count > 0) {
           fireFullCardConfetti();
           playStampChime(true);
@@ -568,6 +595,43 @@ export function CoordinatorDrawer({
       setBulkConfirmState(null);
     } finally {
       setBulkBusy(false);
+    }
+  };
+
+  const handleApproveBoard = async (player: Player) => {
+    setBusyId(player.id);
+    setActionError(null);
+    setActionNote(null);
+    try {
+      await approvePlayerBoard(room.code, player.id, player.name);
+      if (selectedBoardId === player.id) {
+        setSelectedBoardId(null);
+      }
+      onCelebrate(`Approved ${player.name}'s board!`);
+      setActionNote(`Approved ${player.name}'s submitted board.`);
+    } catch (err) {
+      setActionError(formatFirestoreUserMessage(err));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleUnconfirmBoard = async (player: Player) => {
+    setBusyId(player.id);
+    setActionError(null);
+    setActionNote(null);
+    try {
+      await unconfirmPlayerBoardApproval(room.code, player.id, player.name);
+      if (selectedBoardId === player.id) {
+        setSelectedBoardId(null);
+      }
+      setActionNote(
+        `Moved ${player.name}'s board back to Submitted · Awaiting review. Other players stay sealed until all boards are approved.`,
+      );
+    } catch (err) {
+      setActionError(formatFirestoreUserMessage(err));
+    } finally {
+      setBusyId(null);
     }
   };
 
@@ -1417,12 +1481,11 @@ export function CoordinatorDrawer({
                       <ul className="rounded-2xl bg-canvas/60 border border-line divide-y divide-line/80 overflow-hidden">
                         {sortedApproved.map((player) => {
                           const isCoord = isCoordinatorPlayer(player);
-                          const score = countCrossedOff(player.guesses);
-                          const written = countWritten(player.guesses);
+                          const stageInfo = getPlayerBoardStage(player, squareCount);
                           return (
                             <li
                               key={player.id}
-                              className="px-3.5 py-2.5 flex items-center justify-between gap-3"
+                              className="px-3.5 py-2.5 flex items-center justify-between gap-2.5"
                             >
                               <div className="flex items-center gap-2.5 min-w-0">
                                 <PlayerAvatar
@@ -1444,19 +1507,29 @@ export function CoordinatorDrawer({
                                   </span>
                                 )}
                               </div>
-                              <div className="flex items-center gap-2 shrink-0 text-[11px] font-tabular">
-                                <span className="text-ink-subtle">
-                                  {!room.locked && !player.boardLocked && score === 0
-                                    ? `${written}/${squareCount} filled`
-                                    : `${score}/${squareCount} hit`}
-                                </span>
-                                {player.boardLocked ? (
-                                  <span className="inline-flex items-center gap-0.5 text-gold-bright font-semibold">
-                                    <Lock className="w-3 h-3" aria-hidden="true" />
-                                    <span className="sr-only">Submitted</span>
+                              <div className="shrink-0 text-[10px] font-tabular">
+                                {stageInfo.stage === 'approved' ? (
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-gold-soft border border-gold/55 text-gold-bright font-semibold whitespace-nowrap">
+                                    <Check className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                                    <span>Approved</span>
+                                  </span>
+                                ) : stageInfo.stage === 'submitted' ? (
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-bg border border-amber-line text-amber-ink font-semibold whitespace-nowrap">
+                                    <Clock className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                                    <span>Awaiting review</span>
+                                  </span>
+                                ) : stageInfo.stage === 'ready_to_submit' ? (
+                                  <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-pine-soft/80 border border-pine-line text-pine-ink font-semibold whitespace-nowrap">
+                                    Ready to submit
+                                  </span>
+                                ) : stageInfo.stage === 'rejected' ? (
+                                  <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-rose-bg border border-rose-line text-rose-accent font-semibold whitespace-nowrap">
+                                    Needs tweak
                                   </span>
                                 ) : (
-                                  <span className="text-ink-subtle">Draft</span>
+                                  <span className="text-ink-subtle font-medium whitespace-nowrap">
+                                    {stageInfo.label}
+                                  </span>
                                 )}
                               </div>
                             </li>
@@ -1472,6 +1545,7 @@ export function CoordinatorDrawer({
               {view === 'review-boards' && selectedBoardPlayer && (() => {
                 const isBusy = busyId === selectedBoardPlayer.id;
                 const isSelf = isSelfRow(selectedBoardPlayer);
+                const isBoardAlreadyApproved = isPlayerBoardApproved(selectedBoardPlayer);
                 const selectedGuess = selectedBoardPlayer.guesses[selectedTribunalSquareIdx];
                 const canRefer = Boolean(selectedGuess && selectedGuess.text.trim().length > 0);
                 return (
@@ -1482,13 +1556,26 @@ export function CoordinatorDrawer({
                         photoUrl={selectedBoardPlayer.photoUrl}
                         size="md"
                       />
-                      <div className="min-w-0">
-                        <p className="text-sm font-semibold text-ink truncate">
-                          {selectedBoardPlayer.name}
-                          {isSelf && <span className="font-normal text-gold-bright"> (You)</span>}
-                        </p>
-                        <p className="text-xs text-ink-subtle font-tabular">
-                          {countWritten(selectedBoardPlayer.guesses)}/{squareCount} predictions submitted
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="text-sm font-semibold text-ink truncate">
+                            {selectedBoardPlayer.name}
+                            {isSelf && <span className="font-normal text-gold-bright"> (You)</span>}
+                          </p>
+                          {isBoardAlreadyApproved ? (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-gold-soft border border-gold/55 text-[10px] font-semibold text-gold-bright whitespace-nowrap">
+                              <Check className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                              <span>Approved</span>
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-bg border border-amber-line text-[10px] font-semibold text-amber-ink whitespace-nowrap">
+                              <Clock className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                              <span>Submitted · Awaiting review</span>
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-ink-subtle font-tabular mt-0.5">
+                          {countWritten(selectedBoardPlayer.guesses)}/{squareCount} predictions written
                         </p>
                       </div>
                     </div>
@@ -1544,19 +1631,35 @@ export function CoordinatorDrawer({
                     </p>
 
                     <div className="space-y-2 pt-1">
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => void handleStatusChange(selectedBoardPlayer, 'approved')}
-                        className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-gold text-gold-ink text-sm font-semibold hover:bg-gold-hover disabled:opacity-60 transition-colors inline-flex items-center justify-center gap-2"
-                      >
-                        {isBusy ? (
-                          <Loader2 className="w-4 h-4 animate-spin shrink-0" aria-hidden="true" />
-                        ) : (
-                          <Check className="w-4 h-4 shrink-0" aria-hidden="true" />
-                        )}
-                        <span>Approve Board</span>
-                      </button>
+                      {isBoardAlreadyApproved ? (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleUnconfirmBoard(selectedBoardPlayer)}
+                          className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-amber-bg border border-amber-line text-amber-ink text-sm font-semibold hover:bg-amber-bg/80 disabled:opacity-60 transition-colors inline-flex items-center justify-center gap-2"
+                        >
+                          {isBusy ? (
+                            <Loader2 className="w-4 h-4 animate-spin shrink-0" aria-hidden="true" />
+                          ) : (
+                            <RotateCcw className="w-4 h-4 shrink-0" aria-hidden="true" />
+                          )}
+                          <span>Unconfirm Approval</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleApproveBoard(selectedBoardPlayer)}
+                          className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-gold text-gold-ink text-sm font-semibold hover:bg-gold-hover disabled:opacity-60 transition-colors inline-flex items-center justify-center gap-2"
+                        >
+                          {isBusy ? (
+                            <Loader2 className="w-4 h-4 animate-spin shrink-0" aria-hidden="true" />
+                          ) : (
+                            <Check className="w-4 h-4 shrink-0" aria-hidden="true" />
+                          )}
+                          <span>Approve Board</span>
+                        </button>
+                      )}
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                         {!isSelf && (
@@ -1607,7 +1710,7 @@ export function CoordinatorDrawer({
                   <div>
                     <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                       <h3 className="text-sm font-semibold text-ink font-tabular">
-                        Submitted Boards ({pendingSubmittedBoards.length})
+                        Submitted · Awaiting review ({pendingSubmittedBoards.length})
                       </h3>
                       {pendingSubmittedBoards.length > 0 && (
                         <button
@@ -1644,7 +1747,7 @@ export function CoordinatorDrawer({
                                   setActionNote(null);
                                   setSelectedBoardId(player.id);
                                 }}
-                                className="w-full px-3.5 py-3 rounded-2xl bg-surface-muted/55 border border-line hover:border-gold/70 hover:bg-surface-muted/90 transition-colors flex items-center gap-3 text-left"
+                                className="w-full px-3.5 py-3 rounded-2xl bg-surface-muted/55 border border-amber-line/60 hover:border-gold/70 hover:bg-surface-muted/90 transition-colors flex items-center gap-3 text-left"
                               >
                                 <PlayerAvatar
                                   name={player.name}
@@ -1656,6 +1759,10 @@ export function CoordinatorDrawer({
                                     <p className="text-sm font-semibold text-ink truncate">
                                       {player.name}
                                     </p>
+                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-bg border border-amber-line text-[10px] font-semibold text-amber-ink leading-none">
+                                      <Clock className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                                      <span>Submitted · Awaiting review</span>
+                                    </span>
                                     {flagCount > 0 && (
                                       <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-bg border border-amber-line text-[10px] font-semibold text-amber-ink leading-none">
                                         <AlertTriangle className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
@@ -1675,6 +1782,117 @@ export function CoordinatorDrawer({
                       </ul>
                     )}
                   </div>
+
+                  {/* Approved Boards (tap to inspect or unconfirm approval) */}
+                  {approvedBoardsList.length > 0 && (
+                    <div className="pt-5 border-t border-line space-y-2.5">
+                      <h3 className="text-sm font-semibold text-ink font-tabular">
+                        Approved Boards ({approvedBoardsList.length})
+                      </h3>
+                      <ul className="space-y-2">
+                        {approvedBoardsList.map((player) => {
+                          const isBusy = busyId === player.id;
+                          return (
+                            <li
+                              key={player.id}
+                              className="rounded-2xl bg-canvas/60 border border-line px-3.5 py-2.5 flex items-center justify-between gap-2.5"
+                            >
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setActionError(null);
+                                  setActionNote(null);
+                                  setSelectedBoardId(player.id);
+                                }}
+                                className="flex items-center gap-2.5 min-w-0 flex-1 text-left"
+                              >
+                                <PlayerAvatar
+                                  name={player.name}
+                                  photoUrl={player.photoUrl}
+                                  size="sm"
+                                />
+                                <div className="min-w-0">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <p className="text-sm font-semibold text-ink truncate">
+                                      {player.name}
+                                    </p>
+                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-gold-soft border border-gold/55 text-[10px] font-semibold text-gold-bright leading-none">
+                                      <Check className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                                      <span>Approved</span>
+                                    </span>
+                                  </div>
+                                  <p className="text-[11px] text-ink-subtle font-tabular mt-0.5">
+                                    Tap to inspect full card
+                                  </p>
+                                </div>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleUnconfirmBoard(player)}
+                                className="min-h-[34px] px-2.5 py-1 rounded-lg bg-surface-muted border border-amber-line text-amber-ink text-[11px] font-semibold hover:bg-amber-bg disabled:opacity-55 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                              >
+                                {isBusy ? (
+                                  <Loader2 className="w-3 h-3 animate-spin shrink-0" aria-hidden="true" />
+                                ) : (
+                                  <RotateCcw className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                )}
+                                <span>Unconfirm</span>
+                              </button>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </div>
+                  )}
+
+                  {/* Not Submitted Yet — exact 4-stage progress */}
+                  {unsubmittedBoardsList.length > 0 && (
+                    <div className="pt-5 border-t border-line space-y-2.5">
+                      <h3 className="text-sm font-semibold text-ink font-tabular">
+                        Not Submitted Yet ({unsubmittedBoardsList.length})
+                      </h3>
+                      <ul className="rounded-2xl bg-canvas/50 border border-line divide-y divide-line/80 overflow-hidden">
+                        {unsubmittedBoardsList.map((player) => {
+                          const stageInfo = getPlayerBoardStage(player, squareCount);
+                          return (
+                            <li
+                              key={player.id}
+                              className="px-3.5 py-2.5 flex items-center justify-between gap-2.5"
+                            >
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <PlayerAvatar
+                                  name={player.name}
+                                  photoUrl={player.photoUrl}
+                                  size="xs"
+                                />
+                                <span className="text-sm font-medium text-ink truncate">
+                                  {player.name}
+                                </span>
+                              </div>
+                              {stageInfo.stage === 'ready_to_submit' ? (
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-pine-soft/80 border border-pine-line text-[10px] font-semibold text-pine-ink whitespace-nowrap shrink-0 font-tabular">
+                                  {stageInfo.label}
+                                </span>
+                              ) : stageInfo.stage === 'rejected' ? (
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-rose-bg border border-rose-line text-[10px] font-semibold text-rose-accent whitespace-nowrap shrink-0">
+                                  {stageInfo.label}
+                                </span>
+                              ) : stageInfo.stage === 'draft' ? (
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-surface-muted border border-line-strong text-[10px] font-medium text-ink-muted whitespace-nowrap shrink-0 font-tabular">
+                                  {stageInfo.label}
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-surface-muted/60 border border-line text-[10px] font-medium text-ink-subtle whitespace-nowrap shrink-0">
+                                  {stageInfo.label}
+                                </span>
+                              )}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </div>
+                  )}
 
                   {/* Escalated 50/50 Tribunal Disputes */}
                   {escalatedDisputes.length > 0 && (
@@ -2537,8 +2755,8 @@ export function CoordinatorDrawer({
                       <div className="flex items-center justify-between gap-3 text-xs">
                         <span className="text-ink-subtle font-tabular">
                           {wallReveal.revealedEarly
-                            ? `Wall unlocked early (${wallReveal.lockedCount}/${wallReveal.totalApprovedPlayers})`
-                            : `Wall sealed (${wallReveal.lockedCount}/${wallReveal.totalApprovedPlayers} locked)`}
+                            ? `Wall unlocked early (${wallReveal.approvedCount}/${wallReveal.totalApprovedPlayers} approved)`
+                            : `Wall sealed (${wallReveal.approvedCount}/${wallReveal.totalApprovedPlayers} approved)`}
                         </span>
                         <button
                           type="button"
@@ -2617,7 +2835,6 @@ export function CoordinatorDrawer({
               {view === 'vice-captain' && (
                 <div className="space-y-4">
                   <div className="flex items-start gap-2.5">
-                    <Clock className="w-4 h-4 text-gold shrink-0 mt-0.5 hidden" aria-hidden="true" />
                     <UserCheck className="w-5 h-5 text-gold shrink-0 mt-0.5" aria-hidden="true" />
                     <p className="text-sm text-ink-muted leading-relaxed">
                       {activeVicePlayer

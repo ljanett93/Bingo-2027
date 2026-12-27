@@ -1,4 +1,4 @@
-import { BookOpen, Shield, ShieldCheck, User } from 'lucide-react';
+import { BookOpen, LayoutDashboard, Shield, ShieldCheck, User } from 'lucide-react';
 import { LIMITS, type ActiveTab, type UserProfile } from '../types/bingo';
 import { normalizeSeasonYear } from '../lib/utils';
 import { PlayerAvatar } from './PlayerAvatar';
@@ -12,6 +12,9 @@ interface HeaderProps {
   coordinatorUnlocked: boolean;
   pendingCount: number;
   onOpenCoordinator: () => void;
+  showAdminHub?: boolean;
+  adminHubPendingCount?: number;
+  onOpenAdminHub?: () => void;
   onOpenRules: () => void;
   userProfile: UserProfile;
   onOpenProfile: () => void;
@@ -29,6 +32,9 @@ export function Header({
   coordinatorUnlocked,
   pendingCount,
   onOpenCoordinator,
+  showAdminHub = false,
+  adminHubPendingCount = 0,
+  onOpenAdminHub,
   onOpenRules,
   userProfile,
   onOpenProfile,
@@ -138,8 +144,30 @@ export function Header({
           )}
         </nav>
 
-        {/* Zone 3: Compact Rules, Profile & contextual Coordinator actions */}
+        {/* Zone 3: Compact Admin Hub, Rules, Profile & contextual Coordinator actions */}
         <div className="flex items-center justify-end gap-1.5 sm:gap-2 shrink-0">
+          {showAdminHub && onOpenAdminHub && (
+            <button
+              type="button"
+              onClick={onOpenAdminHub}
+              aria-label={
+                adminHubPendingCount > 0
+                  ? `Open Captain Admin Hub (${adminHubPendingCount} pending)`
+                  : 'Open Captain Admin Hub'
+              }
+              title="Admin Hub"
+              className="min-h-[40px] min-w-[40px] px-2.5 sm:px-3 py-1.5 rounded-xl border border-line-strong bg-surface/90 text-ink text-xs sm:text-sm font-medium hover:bg-surface-muted hover:border-gold/50 transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
+            >
+              <LayoutDashboard className="w-4 h-4 text-gold-bright shrink-0" aria-hidden="true" />
+              <span className="hidden lg:inline">Admin Hub</span>
+              {adminHubPendingCount > 0 && (
+                <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-gold text-gold-ink text-[10px] font-bold font-tabular leading-none">
+                  {adminHubPendingCount}
+                </span>
+              )}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onOpenRules}

@@ -15,6 +15,8 @@ export interface EmailParticipantLike {
   role?: string;
   isCoordinator?: boolean;
   boardLocked?: boolean;
+  boardStatus?: string;
+  captainApproved?: boolean;
   guesses?: Array<{
     text?: string;
     crossedOff?: boolean;
@@ -73,12 +75,15 @@ export function computePendingCaptainCounts(
   let replacementsWaiting = 0;
 
   for (const player of players) {
-    if (player.status === 'pending') {
-      if (player.boardLocked) {
-        boardsWaiting += 1;
-      } else {
-        playersWaiting += 1;
-      }
+    const isSubmitted = player.boardLocked === true || player.boardStatus === 'locked';
+    const isAwaitingBoardReview =
+      isSubmitted && player.boardStatus !== 'rejected' && player.captainApproved !== true;
+
+    if (player.status === 'pending' && !isSubmitted) {
+      playersWaiting += 1;
+    }
+    if ((player.status === 'pending' || player.status === 'approved') && isAwaitingBoardReview) {
+      boardsWaiting += 1;
     }
     if (player.status === 'approved' || player.status === 'pending') {
       for (const guess of player.guesses ?? []) {
@@ -232,3 +237,171 @@ export function formatDateTimeLabel(value: string | null | undefined): string | 
   return `${formattedDate}, ${timePart}`;
 }
 
+export type DigestFrequency = 'threshold_or_weekly' | 'weekly' | 'daily' | 'off';
+
+export interface OutboxDigestCandidate {
+  id: string;
+  recipientEmail: string;
+  recipientName: string;
+  type: 'captain_pending_actions' | 'vice_captain_assigned';
+  roomCode: string;
+  roomName: string;
+  subject: string;
+  summary: string;
+  actionUrl: string;
+  digestDate: string;
+  pendingCounts?: PendingCaptainCounts | null;
+}
+
+export interface DeduplicatedRoomDigestItem extends OutboxDigestCandidate {
+  mergedIds: string[];
+  effectivePendingCount: number;
+}
+
+export function normalizePendingCounts(raw: unknown): PendingCaptainCounts | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const rec = raw as Partial<PendingCaptainCounts>;
+  const safeInt = (v: unknown) =>
+    typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0;
+  const playersWaiting = safeInt(rec.playersWaiting);
+  const boardsWaiting = safeInt(rec.boardsWaiting);
+  const claimsWaiting = safeInt(rec.claimsWaiting);
+  const tiedDisputes = safeInt(rec.tiedDisputes);
+  const replacementsWaiting = safeInt(rec.replacementsWaiting);
+  const computedTotal =
+    playersWaiting + boardsWaiting + claimsWaiting + tiedDisputes + replacementsWaiting;
+  const rawTotal = safeInt(rec.total);
+  return {
+    playersWaiting,
+    boardsWaiting,
+    claimsWaiting,
+    tiedDisputes,
+    replacementsWaiting,
+    total: Math.max(computedTotal, rawTotal),
+  };
+}
+
+/**
+ * Collapses multiple pending outbox entries for the same roomCode into one clean card.
+ * Keeps vice_captain_assigned and captain_pending_actions consolidated per room while
+ * remembering every underlying outbox doc ID so delivery status updates all of them.
+ */
+export function deduplicateDigestItemsByRoom(
+  items: OutboxDigestCandidate[],
+): DeduplicatedRoomDigestItem[] {
+  const byRoom = new Map<string, {
+    pendingItems: OutboxDigestCandidate[];
+    vcItems: OutboxDigestCandidate[];
+    mergedIds: string[];
+  }>();
+
+  for (const item of items) {
+    const key = (item.roomCode || item.roomName || item.id).trim().toUpperCase();
+    let bucket = byRoom.get(key);
+    if (!bucket) {
+      bucket = { pendingItems: [], vcItems: [], mergedIds: [] };
+      byRoom.set(key, bucket);
+    }
+    bucket.mergedIds.push(item.id);
+    if (item.type === 'vice_captain_assigned') {
+      bucket.vcItems.push(item);
+    } else {
+      bucket.pendingItems.push(item);
+    }
+  }
+
+  const results: DeduplicatedRoomDigestItem[] = [];
+  for (const [, bucket] of byRoom.entries()) {
+    const sortByLatest = (a: OutboxDigestCandidate, b: OutboxDigestCandidate) => {
+      const dateCmp = b.digestDate.localeCompare(a.digestDate);
+      if (dateCmp !== 0) return dateCmp;
+      return b.id.localeCompare(a.id);
+    };
+
+    const sortedPending = [...bucket.pendingItems].sort(sortByLatest);
+    const sortedVc = [...bucket.vcItems].sort(sortByLatest);
+    const latestPending = sortedPending[0] ?? null;
+    const latestVc = sortedVc[0] ?? null;
+
+    if (latestPending) {
+      // Pick the latest entry with valid pendingCounts (never double-count across days).
+      let bestCounts: PendingCaptainCounts | null = null;
+      for (const candidate of sortedPending) {
+        const normalized = normalizePendingCounts(candidate.pendingCounts);
+        if (normalized && normalized.total > 0) {
+          bestCounts = normalized;
+          break;
+        }
+      }
+      const roomName = latestPending.roomName || latestVc?.roomName || 'Bells Bingo';
+      const summaryBase = bestCounts
+        ? formatPendingActionsSummary(bestCounts, roomName)
+        : latestPending.summary;
+      const summary = latestVc
+        ? `Appointed Vice Captain · ${summaryBase}`
+        : summaryBase;
+      const effectivePendingCount = bestCounts ? bestCounts.total : 1;
+      const subject = latestVc
+        ? `Bells Bingo: Vice Captain & ${effectivePendingCount} pending ${effectivePendingCount === 1 ? 'review' : 'reviews'} in ${roomName}`
+        : `Bells Bingo: ${effectivePendingCount} pending ${effectivePendingCount === 1 ? 'review' : 'reviews'} in ${roomName}`;
+
+      results.push({
+        ...latestPending,
+        type: latestVc ? 'vice_captain_assigned' : 'captain_pending_actions',
+        subject: subject.slice(0, 160),
+        summary: summary.slice(0, 400),
+        pendingCounts: bestCounts,
+        mergedIds: bucket.mergedIds,
+        effectivePendingCount,
+      });
+    } else if (latestVc) {
+      results.push({
+        ...latestVc,
+        mergedIds: bucket.mergedIds,
+        effectivePendingCount: 0,
+      });
+    }
+  }
+
+  return results;
+}
+
+export const CAPTAIN_DIGEST_THRESHOLD = 5;
+export const WEEKLY_DIGEST_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000;
+
+export function shouldSendCaptainDigest(params: {
+  frequency: DigestFrequency;
+  totalPendingItems: number;
+  hasViceCaptainAssignment: boolean;
+  lastDigestSentAtMs: number | null;
+  nowMs?: number;
+}): { send: boolean; reason: 'vice_captain' | 'daily' | 'threshold' | 'weekly' | 'throttled' | 'off' | 'empty' } {
+  if (params.frequency === 'off') {
+    return { send: false, reason: 'off' };
+  }
+  if (params.hasViceCaptainAssignment) {
+    return { send: true, reason: 'vice_captain' };
+  }
+  if (params.totalPendingItems <= 0) {
+    return { send: false, reason: 'empty' };
+  }
+  if (params.frequency === 'daily') {
+    return { send: true, reason: 'daily' };
+  }
+  const nowMs = params.nowMs ?? Date.now();
+  const weeklyDue =
+    params.lastDigestSentAtMs === null ||
+    nowMs - params.lastDigestSentAtMs >= WEEKLY_DIGEST_INTERVAL_MS;
+
+  if (params.frequency === 'weekly') {
+    return weeklyDue ? { send: true, reason: 'weekly' } : { send: false, reason: 'throttled' };
+  }
+  // Default: 'threshold_or_weekly'
+  if (params.totalPendingItems >= CAPTAIN_DIGEST_THRESHOLD) {
+    return { send: true, reason: 'threshold' };
+  }
+  if (weeklyDue) {
+    return { send: true, reason: 'weekly' };
+  }
+  return { send: false, reason: 'throttled' };
+}
