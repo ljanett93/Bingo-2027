@@ -338,11 +338,11 @@ export function deduplicateDigestItemsByRoom(
         ? formatPendingActionsSummary(bestCounts, roomName)
         : latestPending.summary;
       const summary = latestVc
-        ? `Appointed Vice Captain · ${summaryBase}`
+        ? `Appointed Co-admin · ${summaryBase}`
         : summaryBase;
       const effectivePendingCount = bestCounts ? bestCounts.total : 1;
       const subject = latestVc
-        ? `Bells Bingo: Vice Captain & ${effectivePendingCount} pending ${effectivePendingCount === 1 ? 'review' : 'reviews'} in ${roomName}`
+        ? `Bells Bingo: Co-admin & ${effectivePendingCount} pending ${effectivePendingCount === 1 ? 'review' : 'reviews'} in ${roomName}`
         : `Bells Bingo: ${effectivePendingCount} pending ${effectivePendingCount === 1 ? 'review' : 'reviews'} in ${roomName}`;
 
       results.push({

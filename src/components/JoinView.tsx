@@ -142,7 +142,7 @@ export function JoinView({
             <div className="flex items-start gap-2 min-w-0">
               <ShieldCheck className="w-4 h-4 text-gold shrink-0 mt-0.5" aria-hidden="true" />
               <p className="leading-snug">
-                Group Captain access is unlocked. Already have a board in this group?
+                Group Admin access is unlocked. Already have a board in this group?
               </p>
             </div>
             <button

@@ -192,7 +192,7 @@ export function CreateDisputeModal({
 
           <p className="text-xs text-ink-subtle leading-snug">
             Every approved player gets 1 vote. If the vote ends in a 50/50 split, it escalates to
-            the Group Captain for the final call.
+            the Group Admin for the final call.
           </p>
 
           {error && (

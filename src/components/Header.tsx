@@ -152,8 +152,8 @@ export function Header({
               onClick={onOpenAdminHub}
               aria-label={
                 adminHubPendingCount > 0
-                  ? `Open Captain Admin Hub (${adminHubPendingCount} pending)`
-                  : 'Open Captain Admin Hub'
+                  ? `Open Admin Hub (${adminHubPendingCount} pending)`
+                  : 'Open Admin Hub'
               }
               title="Admin Hub"
               className="min-h-[40px] min-w-[40px] px-2.5 sm:px-3 py-1.5 rounded-xl border border-line-strong bg-surface/90 text-ink text-xs sm:text-sm font-medium hover:bg-surface-muted hover:border-gold/50 transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
@@ -212,8 +212,8 @@ export function Header({
                 <Shield className="w-4 h-4 text-ink-muted shrink-0" aria-hidden="true" />
               )}
               <span>
-                <span className="sm:hidden">Captain</span>
-                <span className="hidden sm:inline">Group Captain</span>
+                <span className="sm:hidden">Admin</span>
+                <span className="hidden sm:inline">Group Admin</span>
               </span>
               {coordinatorUnlocked && pendingCount > 0 ? (
                 <span

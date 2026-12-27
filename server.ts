@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import factCheckHandler from './api/fact-check.ts';
 import sendCardHandler from './api/send-card.ts';
+import sendLinksHandler from './api/send-links.ts';
 import sendRejectionEmailHandler from './api/send-rejection-email.ts';
 import sendSubmissionReminderHandler from './api/send-submission-reminder.ts';
 import sendViceCaptainEmailHandler from './api/send-vice-captain-email.ts';
@@ -37,6 +38,10 @@ async function startServer() {
 
   app.all('/api/send-card', (req: Request, res: Response) => {
     void sendCardHandler(req, res);
+  });
+
+  app.all('/api/send-links', (req: Request, res: Response) => {
+    void sendLinksHandler(req, res);
   });
 
   app.all('/api/send-rejection-email', (req: Request, res: Response) => {

@@ -225,7 +225,7 @@ export function RejectBoardModal({
               {room.locked && (
                 <p className="text-xs text-amber-ink bg-amber-bg/90 border border-amber-line rounded-xl px-3.5 py-2.5 leading-snug">
                   Heads up: <strong>Lock Predictions</strong> is currently on for the whole room.
-                  Turn it off in the Group Captain panel so {player.name} can edit their squares.
+                  Turn it off in the Group Admin panel so {player.name} can edit their squares.
                 </p>
               )}
             </div>

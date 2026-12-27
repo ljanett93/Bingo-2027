@@ -458,6 +458,15 @@ service cloud.firestore {
         && value.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}$');
     }
 
+    function isValidCoAdminPowers(powers) {
+      return powers is map
+        && powers.keys().hasAll(['approveMembers', 'reviewBoards', 'adjustDates'])
+        && powers.keys().hasOnly(['approveMembers', 'reviewBoards', 'adjustDates'])
+        && powers.approveMembers is bool
+        && powers.reviewBoards is bool
+        && powers.adjustDates is bool;
+    }
+
     function isValidRoom(data) {
       return data.keys().hasAll(['name', 'createdAt', 'adminPin', 'locked'])
         && data.keys().hasOnly([
@@ -472,6 +481,7 @@ service cloud.firestore {
           'captainId',
           'viceCaptainId',
           'delegatedToVice',
+          'coAdminPowers',
           'finishAt',
           'startAt',
           'submissionDeadlineAt',
@@ -517,6 +527,11 @@ service cloud.firestore {
         && (
           !('delegatedToVice' in data)
           || data.delegatedToVice is bool
+        )
+        && (
+          !('coAdminPowers' in data)
+          || data.coAdminPowers == null
+          || isValidCoAdminPowers(data.coAdminPowers)
         )
         && (
           !('finishAt' in data)
@@ -568,7 +583,9 @@ service cloud.firestore {
           'claimedAt',
           'confirmedAt',
           'proofNote',
-          'captainNote'
+          'captainNote',
+          'reviewStatus',
+          'reviewNote'
         ])
         && guess.id is string
         && guess.id.size() >= 4
@@ -597,6 +614,12 @@ service cloud.firestore {
           !('captainNote' in guess)
           || guess.captainNote == null
           || (guess.captainNote is string && guess.captainNote.size() <= 240)
+        )
+        && (!('reviewStatus' in guess) || guess.reviewStatus in ['pending', 'approved', 'rejected', 'tribunal'])
+        && (
+          !('reviewNote' in guess)
+          || guess.reviewNote == null
+          || (guess.reviewNote is string && guess.reviewNote.size() <= 240)
         )
         && (
           (
@@ -935,7 +958,8 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'captainId',
               'viceCaptainId',
-              'delegatedToVice'
+              'delegatedToVice',
+              'coAdminPowers'
             ])
           )
           || (
@@ -1130,7 +1154,7 @@ service cloud.firestore {
               && incoming().guesses.size() == getAfterSquareCount(roomCode)
               && guessPrefixUnchanged(incoming().guesses, existing().guesses)
             )
-            // Action 11: Group Captain rejects a locked board with a required reason and sends it back for edits.
+            // Action 11: Group Admin or Co-admin returns a locked board with flagged squares (or whole-board rejection) for edits.
             || (
               existing().status in ['pending', 'approved']
               && isBoardLocked(existing())
@@ -1143,6 +1167,7 @@ service cloud.firestore {
               && incoming().rejectionReason.size() <= 280
               && incoming().rejectedAt == request.time
               && incoming().diff(existing()).affectedKeys().hasOnly([
+                'guesses',
                 'boardLocked',
                 'boardStatus',
                 'captainApproved',
@@ -1151,9 +1176,13 @@ service cloud.firestore {
                 'rejectedAt',
                 'factCheckFlags'
               ])
+              && (
+                !('guesses' in incoming().diff(existing()).affectedKeys())
+                || guessTextsUnchanged(incoming().guesses, existing().guesses)
+              )
               && hasNoFactCheckFlags(incoming())
             )
-            // Action 12: Group Captain or Vice Captain explicitly approves a submitted board.
+            // Action 12: Group Admin or Co-admin explicitly approves a submitted board (and optionally stamps per-square review statuses).
             || (
               existing().status in ['pending', 'approved']
               && isBoardLocked(existing())
@@ -1161,12 +1190,17 @@ service cloud.firestore {
               && incoming().captainApproved == true
               && incoming().captainApprovedAt == request.time
               && incoming().diff(existing()).affectedKeys().hasOnly([
+                'guesses',
                 'status',
                 'captainApproved',
                 'captainApprovedAt'
               ])
+              && (
+                !('guesses' in incoming().diff(existing()).affectedKeys())
+                || guessTextsUnchanged(incoming().guesses, existing().guesses)
+              )
             )
-            // Action 13: Group Captain or Vice Captain unconfirms an approved board back to Submitted / Awaiting review.
+            // Action 13: Group Admin or Co-admin unconfirms an approved board back to Submitted / Awaiting review.
             || (
               existing().status in ['pending', 'approved']
               && isBoardLocked(existing())

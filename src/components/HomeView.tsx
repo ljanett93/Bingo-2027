@@ -125,12 +125,12 @@ export function HomeView({
     }
     if (!effectiveEmail) {
       setEditingProfileInline(true);
-      setError('Enter a valid email address for the Group Captain.');
+      setError('Enter a valid email address for the Group Admin.');
       return;
     }
     if (!isValidEmail(effectiveEmail)) {
       setEditingProfileInline(true);
-      setError('Enter a valid email address for the Group Captain.');
+      setError('Enter a valid email address for the Group Admin.');
       return;
     }
 
@@ -200,7 +200,7 @@ export function HomeView({
     try {
       const room = await fetchRoom(code);
       if (!room) {
-        setError(`No group found with code ${code}. Double-check with your Group Captain.`);
+        setError(`No group found with code ${code}. Double-check with your Group Admin.`);
         return;
       }
       setJoinCode('');
@@ -295,7 +295,7 @@ export function HomeView({
                 {recentGroups.map((group) => {
                   const metaParts = [
                     group.playerName,
-                    group.isCoordinator ? 'Group Captain' : null,
+                    group.isCoordinator ? 'Group Admin' : null,
                     group.roomCode,
                   ].filter(Boolean);
                   return (
@@ -462,7 +462,7 @@ export function HomeView({
                 </button>
               </div>
               <p className="text-xs text-ink-subtle mt-1.5">
-                Used to unlock Group Captain controls on another device.
+                Used to unlock Group Admin controls on another device.
               </p>
             </div>
 
@@ -507,7 +507,7 @@ export function HomeView({
                 })}
               </div>
               <p className="text-xs text-ink-subtle mt-1.5 leading-relaxed">
-                10 recommended for a livelier leaderboard. You can adjust this later in the Captain
+                10 recommended for a livelier leaderboard. You can adjust this later in the Admin
                 Panel before anyone&apos;s board is approved.
               </p>
             </div>
@@ -515,7 +515,7 @@ export function HomeView({
             <div className="pt-4 border-t border-line space-y-4">
               <div className="flex items-center justify-between gap-2">
                 <p className="text-xs font-medium text-gold-bright">
-                  Your Group Captain profile
+                  Your Group Admin profile
                 </p>
                 {hasSavedProfile && editingProfileInline && (
                   <button
@@ -562,7 +562,7 @@ export function HomeView({
                     </button>
                   </div>
                   <p className="text-xs text-ink-subtle">
-                    You&apos;ll be added automatically as an approved Group Captain.
+                    You&apos;ll be added automatically as an approved Group Admin.
                   </p>
                 </div>
               ) : (
@@ -616,7 +616,7 @@ export function HomeView({
                       className="w-full min-h-[48px] px-4 py-3 rounded-xl bg-canvas border border-line-strong text-sm text-ink placeholder:text-ink-subtle focus:outline-none focus:border-gold"
                     />
                     <p className="text-xs text-ink-subtle mt-1.5 leading-snug">
-                      Required for Captains — we&apos;ll send a summary when 5+ items are waiting
+                      Required for Admins — we&apos;ll send a summary when 5+ items are waiting
                       or weekly. Change frequency anytime in Profile &amp; Settings.
                     </p>
                   </div>

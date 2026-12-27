@@ -165,7 +165,17 @@
         },
         "delegatedToVice": {
           "type": "boolean",
-          "description": "When true, admin control is currently delegated to viceCaptainId until the original Captain reclaims control."
+          "description": "When true, admin control is currently delegated to viceCaptainId until the original Admin reclaims control."
+        },
+        "coAdminPowers": {
+          "type": "object",
+          "description": "Optional fine-grained permissions delegated to the Co-admin (approveMembers, reviewBoards, adjustDates). Defaults to all true for legacy delegated rooms.",
+          "properties": {
+            "approveMembers": { "type": "boolean" },
+            "reviewBoards": { "type": "boolean" },
+            "adjustDates": { "type": "boolean" }
+          },
+          "required": ["approveMembers", "reviewBoards", "adjustDates"]
         },
         "finishAt": {
           "type": "string",
@@ -263,7 +273,18 @@
         },
         "captainNote": {
           "type": "string",
-          "description": "Optional short reason note set by the Group Captain when returning a claim to open (or null).",
+          "description": "Optional short reason note set by the Group Admin when returning a claim to open (or null).",
+          "minLength": 0,
+          "maxLength": 240
+        },
+        "reviewStatus": {
+          "type": "string",
+          "description": "Per-square card review status during pre-game review (pending, approved, rejected, or tribunal).",
+          "enum": ["pending", "approved", "rejected", "tribunal"]
+        },
+        "reviewNote": {
+          "type": "string",
+          "description": "Optional short note left by an Admin or Co-admin when rejecting an individual square during review (or null).",
           "minLength": 0,
           "maxLength": 240
         }

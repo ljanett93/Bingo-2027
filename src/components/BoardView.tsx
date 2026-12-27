@@ -1,16 +1,14 @@
-import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   Ban,
-  Camera,
   Check,
   Clock,
   Copy,
   Lightbulb,
   Loader2,
   Lock,
-  Mail,
   Pencil,
   Save,
   ShieldCheck,
@@ -36,14 +34,12 @@ import {
   submitSquareClaim,
   submitSquareReplacement,
   updatePlayerGuesses,
-  updatePlayerPhoto,
   withdrawSquareClaim,
 } from '../lib/bingoService';
 import { checkPredictionsForPastEvents, checkSinglePredictionLive } from '../lib/factCheck';
 import { formatFirestoreUserMessage } from '../lib/firebase';
 import {
   buildInviteUrl,
-  buildPlayerUrl,
   clearLocalDraft,
   copyToClipboard,
   countCrossedOff,
@@ -56,11 +52,13 @@ import {
   fireFullCardConfetti,
   fireSquareConfetti,
   getBoardGridClass,
+  getGuessReviewStatus,
   getGuessStatus,
   getLastSquareSpanClass,
   getPlayerBoardStage,
   getPlayerBoardStatus,
   getProgressGridColsClass,
+  hasSelectiveRejectedSquares,
   isCoordinatorPlayer,
   isValidEmail,
   normalizeGuessesForCount,
@@ -68,21 +66,19 @@ import {
   normalizeSquareCount,
   playStampChime,
   readLocalDraft,
+  summarizeBoardReview,
   type SelfDuplicateConflict,
   type UnseenBingoSummary,
-  validateProfileImageFile,
   writeLocalDraft,
 } from '../lib/utils';
 import { BingoSquare } from './BingoSquare';
 import { CopyFromGroupModal } from './CopyFromGroupModal';
 import { FactCheckWarningModal } from './FactCheckWarningModal';
 import { IdeasDrawer } from './IdeasDrawer';
-import { ImageCropModal } from './ImageCropModal';
 import { NewBingoTag } from './NewBingoTag';
 import { PlayerAvatar } from './PlayerAvatar';
 import { ProfilePhotoPicker } from './ProfilePhotoPicker';
 import { RejectedBoardStamp } from './RejectedBoardStamp';
-import { RoomCodeBadge } from './RoomCodeBadge';
 import { SquareClaimModal } from './SquareClaimModal';
 
 export type BoardWelcomeMode = 'none' | 'created' | 'joined';
@@ -99,7 +95,6 @@ interface BoardViewProps {
   onDismissWelcome: () => void;
   onOpenProfile: () => void;
   onOpenCoordinator: () => void;
-  onPhotoSynced: (nextPhotoUrl: string | null) => void;
   onWithdrawn: () => void;
   onRestoreCoordinator: () => Promise<void>;
   onUpdateProfileAndReapply: (draft: ProfileDraft) => Promise<void>;
@@ -121,7 +116,6 @@ export function BoardView({
   onDismissWelcome,
   onOpenProfile,
   onOpenCoordinator,
-  onPhotoSynced,
   onWithdrawn,
   onRestoreCoordinator,
   onUpdateProfileAndReapply,
@@ -149,8 +143,10 @@ export function BoardView({
   const seasonYear = normalizeSeasonYear(room.seasonYear);
   const boardStatus = getPlayerBoardStatus(player);
   const isBoardRejected = boardStatus === 'rejected';
+  const selectiveReject = isBoardRejected && hasSelectiveRejectedSquares(player);
   const isBoardFrozen = player.boardLocked || room.locked;
   const baseServerGuesses = normalizeGuessesForCount(player.guesses, squareCount);
+  const reviewSummary = selectiveReject ? summarizeBoardReview(baseServerGuesses) : null;
   const serverTextsKey = baseServerGuesses.map((g) => g.text).join('\u0000');
 
   const [ideasOpen, setIdeasOpen] = useState(false);
@@ -169,16 +165,10 @@ export function BoardView({
     const hasDiff = serverTexts.some((srv, idx) => (saved[idx] ?? '').trim() !== srv.trim());
     return hasDiff ? 'saving' : 'saved';
   });
-  const [savingPhoto, setSavingPhoto] = useState(false);
-  const [pendingPhotoFile, setPendingPhotoFile] = useState<File | null>(null);
   const [justStampedIndex, setJustStampedIndex] = useState<number | null>(null);
   const [saveNote, setSaveNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [copiedLink, setCopiedLink] = useState(false);
   const [copiedInvite, setCopiedInvite] = useState(false);
-  const [emailCardStatus, setEmailCardStatus] = useState<'idle' | 'sending' | 'sent' | 'error'>('idle');
-  const [emailCardError, setEmailCardError] = useState<string | null>(null);
-  const emailCardTimerRef = useRef<number | null>(null);
   const [confirmWithdraw, setConfirmWithdraw] = useState(false);
   const [withdrawing, setWithdrawing] = useState(false);
   const [restoring, setRestoring] = useState(false);
@@ -192,7 +182,6 @@ export function BoardView({
   const [reapplyPhotoError, setReapplyPhotoError] = useState<string | null>(null);
   const [reapplying, setReapplying] = useState(false);
 
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const isMountedRef = useRef(true);
   const prevPlayerIdRef = useRef(player.id);
   const prevRoomCodeRef = useRef(room.code);
@@ -226,8 +215,15 @@ export function BoardView({
     (g) => g.roomCode !== room.code && Boolean(g.playerId),
   );
 
+  const selectiveRejectRef = useRef<boolean>(selectiveReject);
+  selectiveRejectRef.current = selectiveReject;
+
   const buildSanitizedGuessesFrom = useCallback((serverGuesses: Guess[], texts: string[]): Guess[] => {
     return serverGuesses.map((g, i) => {
+      const rvStatus = getGuessReviewStatus(g);
+      if (selectiveRejectRef.current && (rvStatus === 'approved' || rvStatus === 'tribunal')) {
+        return g;
+      }
       const text = (texts[i] ?? g.text).trim().slice(0, LIMITS.GUESS_TEXT_MAX);
       const cleared = text.length === 0;
       if (!cleared) {
@@ -360,7 +356,6 @@ export function BoardView({
 
   useEffect(() => {
     setConfirmWithdraw(false);
-    setPendingPhotoFile(null);
     if (!editingReapply) {
       setReapplyName(player.name);
       setReapplyEmail(player.email);
@@ -586,6 +581,11 @@ export function BoardView({
   const handleDraftChange = useCallback(
     (index: number, nextText: string) => {
       if (isBoardFrozen) return;
+      const targetSquare = baseServerGuessesRef.current[index];
+      if (selectiveRejectRef.current && targetSquare) {
+        const rvStatus = getGuessReviewStatus(targetSquare);
+        if (rvStatus === 'approved' || rvStatus === 'tribunal') return;
+      }
       const clamped = nextText.slice(0, LIMITS.GUESS_TEXT_MAX);
       const next = draftTextsRef.current.map((t, i) => (i === index ? clamped : t));
       draftTextsRef.current = next;
@@ -706,34 +706,6 @@ export function BoardView({
     [canDirectConfirm, player, flashSaved],
   );
 
-  const handleCancelCrop = useCallback(() => {
-    setPendingPhotoFile(null);
-  }, []);
-
-  const handleCropError = useCallback((message: string) => {
-    setError(message);
-  }, []);
-
-  const handleConfirmCroppedPhoto = useCallback(
-    async (croppedDataUrl: string) => {
-      setError(null);
-      setSavingPhoto(true);
-      try {
-        await updatePlayerPhoto(room.code, player.id, croppedDataUrl);
-        onPhotoSynced(croppedDataUrl);
-        setPendingPhotoFile(null);
-        flashSaved('Photo saved');
-      } catch (err) {
-        const message = formatFirestoreUserMessage(err);
-        setError(message);
-        throw new Error(message);
-      } finally {
-        setSavingPhoto(false);
-      }
-    },
-    [room.code, player.id, onPhotoSynced, flashSaved],
-  );
-
   const handleWithdraw = async () => {
     setError(null);
     setWithdrawing(true);
@@ -806,9 +778,9 @@ export function BoardView({
             Your request wasn&apos;t approved
           </h2>
           <p className="text-sm text-ink-muted leading-relaxed mb-5">
-            The Group Captain for <strong className="font-semibold text-ink">{room.name}</strong>{' '}
+            The Group Admin for <strong className="font-semibold text-ink">{room.name}</strong>{' '}
             declined this request. You&apos;re not locked out — you can update your details and
-            re-apply, or ask the Group Captain to approve you.
+            re-apply, or ask the Group Admin to approve you.
           </p>
 
           {!editingReapply && (
@@ -918,7 +890,7 @@ export function BoardView({
                     <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
                   )}
                   <span>
-                    {restoring ? 'Restoring...' : 'Restore My Group Captain Access'}
+                    {restoring ? 'Restoring...' : 'Restore My Group Admin Access'}
                   </span>
                 </button>
               )}
@@ -995,7 +967,7 @@ export function BoardView({
 
               {!coordinatorUnlocked && (
                 <p className="pt-3 border-t border-line text-xs text-ink-subtle">
-                  Are you the Group Captain?{' '}
+                  Are you the Group Admin?{' '}
                   <button
                     type="button"
                     onClick={onOpenCoordinator}
@@ -1024,6 +996,10 @@ export function BoardView({
         if (sqStatus === 'replacement_required') {
           return { ...g, text: replacementDrafts[i] ?? g.text };
         }
+        const rvStatus = getGuessReviewStatus(g);
+        if (selectiveReject && (rvStatus === 'approved' || rvStatus === 'tribunal')) {
+          return g;
+        }
         const text = draftTexts[i] ?? g.text;
         const cleared = text.trim().length === 0;
         if (!cleared) {
@@ -1044,6 +1020,10 @@ export function BoardView({
 
   const buildSanitizedGuesses = (): Guess[] =>
     baseServerGuesses.map((g, i) => {
+      const rvStatus = getGuessReviewStatus(g);
+      if (selectiveReject && (rvStatus === 'approved' || rvStatus === 'tribunal')) {
+        return g;
+      }
       const text = (draftTexts[i] ?? g.text).trim().slice(0, LIMITS.GUESS_TEXT_MAX);
       const cleared = text.length === 0;
       if (!cleared) {
@@ -1098,109 +1078,7 @@ export function BoardView({
     return conflicts;
   })();
   const hasSelfDuplicates = Object.keys(selfDuplicateMap).length > 0;
-  const hasEmail = isValidEmail(player.email.trim());
   const inviteUrl = buildInviteUrl(room.code);
-  const personalUrl = buildPlayerUrl(room.code, player.id);
-
-  useEffect(() => {
-    return () => {
-      if (emailCardTimerRef.current !== null) {
-        window.clearTimeout(emailCardTimerRef.current);
-      }
-    };
-  }, []);
-
-  const handleEmailCard = async () => {
-    const trimmedEmail = player.email.trim();
-    if (!isValidEmail(trimmedEmail)) {
-      setEmailCardStatus('error');
-      setEmailCardError('Add an email address in your Profile first to email your card.');
-      onOpenProfile();
-      return;
-    }
-
-    if (emailCardTimerRef.current !== null) {
-      window.clearTimeout(emailCardTimerRef.current);
-      emailCardTimerRef.current = null;
-    }
-
-    setEmailCardStatus('sending');
-    setEmailCardError(null);
-
-    try {
-      const response = await fetch('/api/send-card', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email: trimmedEmail,
-          name: player.name,
-          roomName: room.name,
-          roomCode: room.code,
-          seasonYear,
-          returnUrl: personalUrl,
-          squares: displayGuesses.map((g) => ({
-            text: g.text,
-            crossedOff: g.crossedOff,
-            crossedDate: g.crossedDate,
-            status: getGuessStatus(g),
-          })),
-        }),
-      });
-
-      let payload: { sent?: boolean; error?: string } | null = null;
-      try {
-        payload = (await response.json()) as { sent?: boolean; error?: string };
-      } catch {
-        payload = null;
-      }
-
-      if (!response.ok || !payload?.sent) {
-        setEmailCardStatus('error');
-        setEmailCardError(
-          payload?.error || `Could not send email (HTTP ${response.status}). Please try again.`,
-        );
-        return;
-      }
-
-      setEmailCardStatus('sent');
-      setEmailCardError(null);
-      emailCardTimerRef.current = window.setTimeout(() => {
-        if (isMountedRef.current) {
-          setEmailCardStatus('idle');
-        }
-      }, 4000);
-    } catch {
-      setEmailCardStatus('error');
-      setEmailCardError('Could not reach the server to email your card. Please try again.');
-    }
-  };
-
-  const handlePhotoChange = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    setError(null);
-    const validationError = validateProfileImageFile(file);
-    if (validationError) {
-      setError(validationError);
-      return;
-    }
-    setPendingPhotoFile(file);
-  };
-
-  const handleRemovePhoto = async () => {
-    setError(null);
-    setSavingPhoto(true);
-    try {
-      await updatePlayerPhoto(room.code, player.id, null);
-      onPhotoSynced(null);
-      flashSaved('Photo removed');
-    } catch (err) {
-      setError(formatFirestoreUserMessage(err));
-    } finally {
-      setSavingPhoto(false);
-    }
-  };
 
   const handleSaveDraft = async () => {
     if (isBoardFrozen || savingDraft || submittingBoard || checkingFacts) return;
@@ -1461,14 +1339,6 @@ export function BoardView({
     }
   };
 
-  const handleCopyPersonalLink = async () => {
-    const ok = await copyToClipboard(personalUrl);
-    if (ok) {
-      setCopiedLink(true);
-      window.setTimeout(() => setCopiedLink(false), 2400);
-    }
-  };
-
   const handleCopyInviteLink = async () => {
     const ok = await copyToClipboard(inviteUrl);
     if (ok) {
@@ -1500,140 +1370,44 @@ export function BoardView({
         </div>
       )}
 
-      {/* Group-created welcome banner with shareable invite link */}
+      {/* Compact invite-link strip shown once immediately after creating a new group */}
       {welcomeMode === 'created' && (
         <div
           role="region"
           aria-label="Share your new group invite link"
-          className="mb-5 rounded-2xl bg-surface/95 backdrop-blur-sm border border-gold/55 p-4 sm:p-5 animate-sheet-up"
+          className="mb-4 rounded-2xl bg-surface/95 backdrop-blur-sm border border-gold/50 px-3.5 py-3 flex flex-wrap items-center justify-between gap-2.5 animate-sheet-up"
         >
-          <div className="flex items-start justify-between gap-3 mb-2">
-            <div>
-              <div className="mb-1.5">
-                <RoomCodeBadge roomCode={room.code} size="sm" />
-              </div>
-              <h2 className="text-base sm:text-lg font-semibold text-ink">
-                Share this link or code to invite your group
-              </h2>
-            </div>
-            <button
-              type="button"
-              onClick={onDismissWelcome}
-              aria-label="Dismiss invite link banner"
-              className="min-h-[36px] min-w-[36px] -mr-1.5 -mt-1.5 flex items-center justify-center rounded-lg text-ink-muted hover:text-ink hover:bg-surface-muted transition-colors"
-            >
-              <X className="w-4 h-4" aria-hidden="true" />
-            </button>
-          </div>
-          <p className="text-xs sm:text-sm text-ink-muted leading-snug mb-3">
-            Your board is already approved and Group Captain access is unlocked on this device.
+          <p className="text-xs sm:text-sm text-ink-muted min-w-0 truncate">
+            Group created — share the invite link for{' '}
+            <strong className="font-semibold text-gold-bright">{room.code}</strong>
           </p>
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-            <div className="flex-1 min-w-0 px-3 py-2.5 rounded-xl bg-canvas border border-line font-mono text-xs text-ink truncate">
-              {inviteUrl}
-            </div>
+          <div className="flex items-center gap-1.5 shrink-0 ml-auto">
             <button
               type="button"
               onClick={handleCopyInviteLink}
-              className="min-h-[44px] px-4 py-2.5 rounded-xl bg-gold text-gold-ink text-sm font-semibold hover:bg-gold-hover transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0"
+              className="min-h-[36px] px-3 py-1.5 rounded-xl bg-gold text-gold-ink text-xs font-semibold hover:bg-gold-hover transition-colors inline-flex items-center gap-1.5 whitespace-nowrap"
             >
               {copiedInvite ? (
                 <>
-                  <Check className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   <span>Invite Copied</span>
                 </>
               ) : (
                 <>
-                  <Copy className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  <span>Copy Group Invite Link</span>
+                  <Copy className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>Copy Invite Link</span>
                 </>
               )}
             </button>
-          </div>
-        </div>
-      )}
-
-      {/* Immediate personal return link banner shown right after joining */}
-      {welcomeMode === 'joined' && (
-        <div
-          role="region"
-          aria-label="Your personal return link"
-          className="mb-5 rounded-2xl bg-surface/95 backdrop-blur-sm border border-gold/55 p-4 sm:p-5 animate-sheet-up"
-        >
-          <div className="flex items-start justify-between gap-3 mb-2">
-            <h2 className="text-base sm:text-lg font-semibold text-gold-bright">
-              Save your personal return link
-            </h2>
             <button
               type="button"
               onClick={onDismissWelcome}
-              aria-label="Dismiss return link banner"
-              className="min-h-[36px] min-w-[36px] -mr-1.5 -mt-1.5 flex items-center justify-center rounded-lg text-ink-muted hover:text-ink hover:bg-surface-muted transition-colors"
+              aria-label="Dismiss invite link banner"
+              className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-ink-muted hover:text-ink hover:bg-surface-muted transition-colors"
             >
               <X className="w-4 h-4" aria-hidden="true" />
             </button>
           </div>
-          <p className="text-xs sm:text-sm text-ink-muted leading-snug mb-3">
-            Use this link anytime to jump straight back to your board.
-          </p>
-          <div className="px-3 py-2 rounded-xl bg-canvas border border-line font-mono text-xs text-ink break-all mb-3">
-            {personalUrl}
-          </div>
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-            <button
-              type="button"
-              onClick={handleCopyPersonalLink}
-              className="min-h-[44px] px-4 py-2.5 rounded-xl bg-gold text-gold-ink text-sm font-semibold hover:bg-gold-hover transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap"
-            >
-              {copiedLink ? (
-                <>
-                  <Check className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  <span>Link Copied</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  <span>Copy My Personal Link</span>
-                </>
-              )}
-            </button>
-            <button
-              type="button"
-              disabled={emailCardStatus === 'sending'}
-              onClick={() => void handleEmailCard()}
-              title={
-                hasEmail
-                  ? `Email your card to ${player.email.trim()}`
-                  : 'Add an email in your Profile to email your card'
-              }
-              className="min-h-[44px] px-4 py-2.5 rounded-xl bg-surface-muted border border-line-strong text-ink text-sm font-semibold hover:border-gold/55 disabled:opacity-65 transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap"
-            >
-              {emailCardStatus === 'sending' ? (
-                <>
-                  <Loader2 className="w-4 h-4 shrink-0 animate-spin text-gold-bright" aria-hidden="true" />
-                  <span>Sending...</span>
-                </>
-              ) : emailCardStatus === 'sent' ? (
-                <>
-                  <Check className="w-4 h-4 shrink-0 text-pine-ink" aria-hidden="true" />
-                  <span className="text-pine-ink">Sent!</span>
-                </>
-              ) : (
-                <>
-                  <Mail className="w-4 h-4 shrink-0 text-gold-bright" aria-hidden="true" />
-                  <span>Email My Card to Myself</span>
-                </>
-              )}
-            </button>
-          </div>
-          {emailCardStatus === 'error' && emailCardError && (
-            <p
-              role="alert"
-              className="text-xs sm:text-sm text-rose-accent bg-rose-bg border border-rose-line rounded-xl px-3.5 py-2.5"
-            >
-              {emailCardError}
-            </p>
-          )}
         </div>
       )}
 
@@ -1641,12 +1415,12 @@ export function BoardView({
       {player.status === 'pending' && (
         <div
           role="status"
-          className="mb-6 rounded-xl bg-amber-bg/95 border border-amber-line px-4 py-3 text-amber-ink text-sm space-y-2.5"
+          className="mb-4 rounded-xl bg-amber-bg/95 border border-amber-line px-4 py-3 text-amber-ink text-sm space-y-2.5"
         >
           <div className="flex items-start gap-2.5">
             <Clock className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
             <p className="leading-snug">
-              Waiting for Group Captain approval — your board will appear on the group wall once
+              Waiting for Group Admin approval — your board will appear on the group wall once
               approved.
             </p>
           </div>
@@ -1659,7 +1433,7 @@ export function BoardView({
                 className="text-xs font-semibold text-gold-bright hover:underline inline-flex items-center gap-1 whitespace-nowrap"
               >
                 {restoring && <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />}
-                <span>Approve as Group Captain</span>
+                <span>Approve as Group Admin</span>
               </button>
             )}
             <button
@@ -1706,256 +1480,126 @@ export function BoardView({
         </div>
       )}
 
-      {/* Board header bar with editable circular avatar */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-6 mb-6 border-b border-line">
-        <div className="flex items-center gap-4 min-w-0">
-          <div className="relative shrink-0">
-            <button
-              type="button"
-              disabled={savingPhoto}
-              onClick={() => fileInputRef.current?.click()}
-              aria-label={player.photoUrl ? 'Change profile photo' : 'Add profile photo'}
-              title={player.photoUrl ? 'Change profile photo' : 'Add profile photo'}
-              className="relative rounded-full focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-gold block"
-            >
-              <PlayerAvatar name={player.name} photoUrl={player.photoUrl} size="lg" />
-              <span className="absolute -bottom-0.5 -right-0.5 w-6 h-6 rounded-full bg-gold text-gold-ink border-2 border-canvas flex items-center justify-center">
-                {savingPhoto ? (
-                  <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
-                ) : (
-                  <Camera className="w-3 h-3" aria-hidden="true" />
-                )}
-              </span>
-            </button>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/*"
-              onChange={handlePhotoChange}
-              className="sr-only"
-            />
+      {/* Decluttered board heading: player name + status pill + subtle one-line metadata */}
+      <div className="mb-4 sm:mb-5">
+        {unseenBingo && (
+          <div className="mb-2">
+            <NewBingoTag summary={unseenBingo} onDismiss={onDismissUnseenBingo} />
           </div>
-
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2 mb-1">
-              <p className="text-xs sm:text-sm text-ink-subtle truncate">
-                {room.name}
-                {isCoordinator && <span className="text-gold-bright"> · Group Captain</span>}
-              </p>
-              <RoomCodeBadge roomCode={room.code} size="sm" />
-            </div>
-            {unseenBingo && (
-              <div className="mb-1.5">
-                <NewBingoTag summary={unseenBingo} onDismiss={onDismissUnseenBingo} />
-              </div>
-            )}
-            <div className="flex flex-wrap items-center gap-2.5 min-w-0">
-              <h1 className="text-2xl sm:text-3xl font-bold text-ink headline-balance truncate">
-                {player.name}
-              </h1>
-              {isBoardRejected ? (
-                <RejectedBoardStamp size="md" />
-              ) : (() => {
-                const boardStage = getPlayerBoardStage(player, squareCount);
-                if (boardStage.stage === 'approved') {
-                  return (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-gold-soft border border-gold/65 text-xs font-semibold text-gold-bright leading-snug whitespace-nowrap shrink-0">
-                      <Check className="w-3 h-3 shrink-0" aria-hidden="true" />
-                      <span>{boardStage.label}</span>
-                    </span>
-                  );
-                }
-                if (boardStage.stage === 'submitted') {
-                  return (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-bg border border-amber-line text-xs font-semibold text-amber-ink leading-snug whitespace-nowrap shrink-0">
-                      <Clock className="w-3 h-3 shrink-0" aria-hidden="true" />
-                      <span>{boardStage.label}</span>
-                    </span>
-                  );
-                }
-                if (boardStage.stage === 'ready_to_submit') {
-                  return (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-pine-soft/80 border border-pine-line text-xs font-semibold text-pine-ink leading-snug whitespace-nowrap shrink-0">
-                      <span>{boardStage.label}</span>
-                    </span>
-                  );
-                }
-                return (
-                  <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-surface-muted border border-line-strong text-xs font-medium text-ink-muted leading-snug whitespace-nowrap shrink-0 font-tabular">
-                    {boardStage.label}
-                  </span>
-                );
-              })()}
-            </div>
-            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs sm:text-sm text-ink-muted font-tabular">
-              <span
-                className={
-                  crossedCount === squareCount
-                    ? 'text-gold-bright font-semibold'
-                    : 'text-ink font-medium'
-                }
-              >
-                {crossedCount}/{squareCount} hit
-              </span>
-              {pendingClaimCount > 0 && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="text-amber-ink font-medium">
-                    {pendingClaimCount} pending
-                  </span>
-                </>
-              )}
-              {replacementRequiredCount > 0 && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="text-amber-400 font-semibold">
-                    {replacementRequiredCount} needs replacement
-                  </span>
-                </>
-              )}
-              {replacementPendingCount > 0 && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="text-amber-ink font-medium">
-                    {replacementPendingCount} replacement pending
-                  </span>
-                </>
-              )}
-              <span aria-hidden="true">·</span>
-              <span>{writtenCount}/{squareCount} written</span>
-              {!player.boardLocked && room.locked && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="inline-flex items-center gap-1 text-rose-accent">
-                    <Lock className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Locked by Group Captain</span>
-                  </span>
-                </>
-              )}
-              <span aria-hidden="true">·</span>
-              <button
-                type="button"
-                onClick={onOpenProfile}
-                className="text-gold-bright/90 hover:text-gold-bright transition-colors inline-flex items-center gap-1 whitespace-nowrap"
-              >
-                <Pencil className="w-3 h-3" aria-hidden="true" />
-                <span>Edit Profile</span>
-              </button>
-              {player.photoUrl && !savingPhoto && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <button
-                    type="button"
-                    onClick={handleRemovePhoto}
-                    className="text-ink-subtle hover:text-rose-accent transition-colors whitespace-nowrap"
-                  >
-                    Remove photo
-                  </button>
-                </>
-              )}
-              {saveNote ? (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="text-gold-bright font-medium" role="status">
-                    {saveNote}
-                  </span>
-                </>
-              ) : !isBoardFrozen && autoSaveStatus === 'saving' ? (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span
-                    className="inline-flex items-center gap-1 text-amber-ink font-medium"
-                    role="status"
-                    aria-live="polite"
-                  >
-                    <Loader2 className="w-3 h-3 animate-spin shrink-0" aria-hidden="true" />
-                    <span>Saving...</span>
-                  </span>
-                </>
-              ) : !isBoardFrozen && autoSaveStatus === 'saved' ? (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span
-                    className="text-pine-ink font-medium"
-                    role="status"
-                    aria-live="polite"
-                  >
-                    Saved ✓
-                  </span>
-                </>
-              ) : null}
-            </div>
-          </div>
-        </div>
-
-        <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2.5 shrink-0">
-          <button
-            type="button"
-            onClick={handleCopyPersonalLink}
-            className="min-h-[44px] px-4 py-2.5 rounded-xl bg-gold text-gold-ink text-sm font-semibold hover:bg-gold-hover transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap"
-          >
-            {copiedLink ? (
-              <>
-                <Check className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>Link Copied</span>
-              </>
-            ) : (
-              <>
-                <Copy className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>Copy My Personal Link</span>
-              </>
-            )}
-          </button>
-          <button
-            type="button"
-            disabled={emailCardStatus === 'sending'}
-            onClick={() => void handleEmailCard()}
-            title={
-              hasEmail
-                ? `Email your card to ${player.email.trim()}`
-                : 'Add an email in your Profile to email your card'
+        )}
+        <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+          <h1 className="text-2xl sm:text-3xl font-bold text-ink headline-balance truncate">
+            {player.name}
+          </h1>
+          {isBoardRejected ? (
+            <RejectedBoardStamp size="md" />
+          ) : (() => {
+            const boardStage = getPlayerBoardStage(player, squareCount);
+            if (boardStage.stage === 'approved') {
+              return (
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-gold-soft border border-gold/65 text-xs font-semibold text-gold-bright leading-snug whitespace-nowrap shrink-0">
+                  <Check className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  <span>{boardStage.label}</span>
+                </span>
+              );
             }
-            className="min-h-[44px] px-4 py-2.5 rounded-xl bg-surface/90 border border-line-strong text-ink text-sm font-semibold hover:bg-surface-muted hover:border-gold/55 disabled:opacity-65 transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap"
-          >
-            {emailCardStatus === 'sending' ? (
-              <>
-                <Loader2 className="w-4 h-4 shrink-0 animate-spin text-gold-bright" aria-hidden="true" />
-                <span>Sending...</span>
-              </>
-            ) : emailCardStatus === 'sent' ? (
-              <>
-                <Check className="w-4 h-4 shrink-0 text-pine-ink" aria-hidden="true" />
-                <span className="text-pine-ink">Sent!</span>
-              </>
-            ) : (
-              <>
-                <Mail className="w-4 h-4 shrink-0 text-gold-bright" aria-hidden="true" />
-                <span>Email My Card to Myself</span>
-              </>
-            )}
-          </button>
+            if (boardStage.stage === 'submitted') {
+              return (
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-amber-bg border border-amber-line text-xs font-semibold text-amber-ink leading-snug whitespace-nowrap shrink-0">
+                  <Clock className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  <span>{boardStage.label}</span>
+                </span>
+              );
+            }
+            if (boardStage.stage === 'ready_to_submit') {
+              return (
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-pine-soft/80 border border-pine-line text-xs font-semibold text-pine-ink leading-snug whitespace-nowrap shrink-0">
+                  <span>{boardStage.label}</span>
+                </span>
+              );
+            }
+            return (
+              <span className="inline-flex items-center px-2.5 py-0.5 rounded-md bg-surface-muted border border-line-strong text-xs font-medium text-ink-muted leading-snug whitespace-nowrap shrink-0 font-tabular">
+                {boardStage.label}
+              </span>
+            );
+          })()}
         </div>
+        <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs sm:text-sm text-ink-subtle font-tabular">
+          <span className="truncate">{room.name}</span>
+          {isCoordinator && <span className="text-gold-bright">· Group Admin</span>}
+          <span aria-hidden="true">·</span>
+          <span
+            className={
+              crossedCount === squareCount
+                ? 'text-gold-bright font-semibold'
+                : 'text-ink-muted font-medium'
+            }
+          >
+            {crossedCount}/{squareCount} hit
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>{writtenCount}/{squareCount} written</span>
+          {pendingClaimCount > 0 && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="text-amber-ink font-medium">{pendingClaimCount} pending</span>
+            </>
+          )}
+          {replacementRequiredCount > 0 && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="text-amber-400 font-semibold">
+                {replacementRequiredCount} needs replacement
+              </span>
+            </>
+          )}
+          {replacementPendingCount > 0 && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="text-amber-ink font-medium">
+                {replacementPendingCount} replacement pending
+              </span>
+            </>
+          )}
+          {!player.boardLocked && room.locked && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="inline-flex items-center gap-1 text-rose-accent">
+                <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Locked by Group Admin</span>
+              </span>
+            </>
+          )}
+          {saveNote ? (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="text-gold-bright font-medium" role="status">
+                {saveNote}
+              </span>
+            </>
+          ) : !isBoardFrozen && autoSaveStatus === 'saving' ? (
+            <>
+              <span aria-hidden="true">·</span>
+              <span
+                className="inline-flex items-center gap-1 text-amber-ink font-medium"
+                role="status"
+                aria-live="polite"
+              >
+                <Loader2 className="w-3 h-3 animate-spin shrink-0" aria-hidden="true" />
+                <span>Saving...</span>
+              </span>
+            </>
+          ) : !isBoardFrozen && autoSaveStatus === 'saved' ? (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="text-pine-ink font-medium" role="status" aria-live="polite">
+                Saved ✓
+              </span>
+            </>
+          ) : null}
+        </p>
       </div>
-
-      {emailCardStatus === 'error' && emailCardError && (
-        <div
-          role="alert"
-          className="mb-5 flex items-start justify-between gap-3 text-xs sm:text-sm text-rose-accent bg-rose-bg border border-rose-line rounded-xl px-4 py-3"
-        >
-          <p className="leading-snug">{emailCardError}</p>
-          <button
-            type="button"
-            onClick={() => {
-              setEmailCardStatus('idle');
-              setEmailCardError(null);
-            }}
-            aria-label="Dismiss email error"
-            className="text-rose-accent/80 hover:text-rose-accent shrink-0"
-          >
-            <X className="w-4 h-4" aria-hidden="true" />
-          </button>
-        </div>
-      )}
 
       {/* Rejected board callout banner */}
       {isBoardRejected && (
@@ -1967,8 +1611,15 @@ export function BoardView({
             <Ban className="w-5 h-5 text-rose-accent shrink-0 mt-0.5" aria-hidden="true" />
             <div className="min-w-0 space-y-1">
               <h2 className="text-sm sm:text-base font-bold text-rose-accent leading-snug">
-                Try again, buddy! Your board was sent back.
+                {selectiveReject && reviewSummary
+                  ? `${reviewSummary.rejected} square${reviewSummary.rejected === 1 ? '' : 's'} need${reviewSummary.rejected === 1 ? 's' : ''} a quick tweak`
+                  : 'Try again, buddy! Your board was sent back.'}
               </h2>
+              {selectiveReject && reviewSummary && (
+                <p className="text-xs font-medium text-ink-muted font-tabular">
+                  {reviewSummary.progressLabel}
+                </p>
+              )}
               {player.rejectionReason && (
                 <p className="text-sm text-ink leading-relaxed break-words">
                   {player.rejectionReason}
@@ -1976,8 +1627,10 @@ export function BoardView({
               )}
               <p className="text-xs text-ink-muted leading-snug pt-0.5">
                 {room.locked
-                  ? 'Your predictions are still saved. Ask your Group Captain to turn off Lock Predictions so you can edit and re-submit.'
-                  : 'All your predictions are still saved below — tweak what needs fixing and hit Submit Board again.'}
+                  ? 'Your predictions are still saved. Ask your Group Admin to turn off Lock Predictions so you can edit and re-submit.'
+                  : selectiveReject
+                    ? 'Your approved squares stay locked in — only tweak the flagged square(s) below and tap Submit Board again.'
+                    : 'All your predictions are still saved below — tweak what needs fixing and hit Submit Board again.'}
               </p>
             </div>
           </div>
@@ -2000,7 +1653,7 @@ export function BoardView({
               </h2>
               <p className="text-xs sm:text-sm text-ink-muted leading-relaxed">
                 Tap the highlighted square below to write a new {seasonYear} prediction and submit it for
-                Group Captain approval. All of your other squares stay locked and untouched.
+                Group Admin approval. All of your other squares stay locked and untouched.
               </p>
             </div>
           </div>
@@ -2078,8 +1731,11 @@ export function BoardView({
       <div className={`grid ${getBoardGridClass(squareCount)} gap-3 sm:gap-5`}>
         {displayGuesses.map((guess, idx) => {
           const sqStatus = getGuessStatus(guess);
+          const sqReviewStatus = getGuessReviewStatus(guess);
           const isReplacementSq = sqStatus === 'replacement_required';
-          const showLiveCheck = !isBoardFrozen || isReplacementSq;
+          const sqReviewLocked =
+            selectiveReject && (sqReviewStatus === 'approved' || sqReviewStatus === 'tribunal');
+          const showLiveCheck = (!isBoardFrozen && !sqReviewLocked) || isReplacementSq;
           const squareFlag =
             player.boardLocked && !isReplacementSq
               ? player.factCheckFlags?.find((f) => f.squareId === guess.id)
@@ -2090,6 +1746,8 @@ export function BoardView({
               index={idx}
               guess={guess}
               locked={isBoardFrozen}
+              reviewLocked={sqReviewLocked}
+              boardRejected={isBoardRejected}
               saving={
                 savingIndex === idx ||
                 replacementBusyIndex === idx ||
@@ -2103,7 +1761,7 @@ export function BoardView({
               selfDuplicate={selfDuplicateMap[idx] ?? null}
               warningFlashing={Boolean(flashingWarningIds[guess.id])}
               className={getLastSquareSpanClass(idx, squareCount)}
-              onDraftChange={isBoardFrozen ? undefined : handleDraftChange}
+              onDraftChange={isBoardFrozen || sqReviewLocked ? undefined : handleDraftChange}
               onReplacementDraftChange={isReplacementSq ? handleReplacementDraftChange : undefined}
               onSubmitReplacement={
                 isReplacementSq && player.status !== 'rejected'
@@ -2229,24 +1887,18 @@ export function BoardView({
           ? player.captainApproved === true
             ? canDirectConfirm
               ? `Your ${squareCount} predictions are approved for ${seasonYear}. Tap "It Happened!" on any open square to confirm a bingo.`
-              : `Your ${squareCount} predictions are approved for ${seasonYear}. Tap "It Happened!" on any open square to claim a bingo for your Group Captain to review.`
-            : `Your ${squareCount} predictions are submitted and awaiting Group Captain review. Once approved, you're locked in for ${seasonYear}!`
+              : `Your ${squareCount} predictions are approved for ${seasonYear}. Tap "It Happened!" on any open square to claim a bingo for your Group Admin to review.`
+            : `Your ${squareCount} predictions are submitted and awaiting Group Admin review. Once approved, you're locked in for ${seasonYear}!`
           : room.locked
             ? canDirectConfirm
-              ? 'Predictions are locked by the Group Captain. Tap "It Happened!" on any open square to confirm a bingo.'
-              : 'Predictions are locked by the Group Captain. Tap "It Happened!" on any open square to claim a bingo for review.'
+              ? 'Predictions are locked by the Group Admin. Tap "It Happened!" on any open square to confirm a bingo.'
+              : 'Predictions are locked by the Group Admin. Tap "It Happened!" on any open square to claim a bingo for review.'
             : isBoardRejected
-              ? 'Update the prediction your Group Captain flagged, then tap Submit Board again to send it for review.'
+              ? selectiveReject
+                ? 'Update only the flagged square(s) — approved squares stay locked in — then tap Submit Board again to send for review.'
+                : 'Update the prediction your Group Admin flagged, then tap Submit Board again to send it for review.'
               : `Tap any square to write or edit a prediction. Your draft auto-saves as you type — tap Submit Board once all ${squareCount} are ready.`}
       </p>
-
-      <ImageCropModal
-        file={pendingPhotoFile}
-        saving={savingPhoto}
-        onCancel={handleCancelCrop}
-        onConfirm={handleConfirmCroppedPhoto}
-        onError={handleCropError}
-      />
 
       <SquareClaimModal
         open={claimSquareIndex !== null}

@@ -22,7 +22,7 @@ interface RulesModalProps {
 
 const TABS: { id: RulesTabId; label: string; shortLabel: string }[] = [
   { id: 'golden', label: 'Golden Rules', shortLabel: 'Golden Rules' },
-  { id: 'captain', label: 'Captain & Vice Captain', shortLabel: 'Captain & Vice' },
+  { id: 'captain', label: 'Admin & Co-admin', shortLabel: 'Admin & Co-admin' },
   { id: 'tribunal', label: 'Disputes Tribunal', shortLabel: 'Tribunal' },
   { id: 'winning', label: 'Winning & Finish', shortLabel: 'Winning' },
 ];
@@ -187,7 +187,7 @@ export function RulesModal({ open, room, onClose }: RulesModalProps) {
           )}
 
           {activeTab === 'captain' && (
-            <div role="tabpanel" aria-label="Captain and Vice Captain" className="space-y-4">
+            <div role="tabpanel" aria-label="Admin and Co-admin" className="space-y-4">
               <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-gold-bright">
                 <ShieldCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                 <span>Running the Group</span>
@@ -197,32 +197,32 @@ export function RulesModal({ open, room, onClose }: RulesModalProps) {
                 <div className="px-4 py-3.5 flex items-start gap-3">
                   <CheckCircle2 className="w-4 h-4 text-gold shrink-0 mt-0.5" aria-hidden="true" />
                   <p className="text-sm text-ink-muted leading-relaxed">
-                    The <span className="font-semibold text-ink">Group Captain</span> can reject a
-                    player&apos;s bingo card or reject a bingo claim.
+                    The <span className="font-semibold text-ink">Group Admin</span> can review
+                    each square on a player&apos;s bingo card or reject a bingo claim.
                   </p>
                 </div>
                 <div className="px-4 py-3.5 flex items-start gap-3">
                   <CheckCircle2 className="w-4 h-4 text-gold shrink-0 mt-0.5" aria-hidden="true" />
                   <p className="text-sm text-ink-muted leading-relaxed">
-                    If unsure or expecting debate, the Captain can refer a claim to the{' '}
+                    If unsure or expecting debate, the Admin can refer a square or claim to the{' '}
                     <span className="font-semibold text-ink">Disputes Tribunal</span>.
                   </p>
                 </div>
                 <div className="px-4 py-3.5 flex items-start gap-3">
                   <CheckCircle2 className="w-4 h-4 text-gold shrink-0 mt-0.5" aria-hidden="true" />
                   <p className="text-sm text-ink-muted leading-relaxed">
-                    The Captain can delegate full admin control to a{' '}
-                    <span className="font-semibold text-ink">Vice Captain</span> at any time, and
+                    The Admin can delegate specific powers to a{' '}
+                    <span className="font-semibold text-ink">Co-admin</span> at any time, and
                     reclaim control whenever they want.
                   </p>
                 </div>
               </div>
 
               <p className="text-xs text-ink-subtle leading-relaxed">
-                While delegated, the active Vice Captain shows a subtle{' '}
-                <span className="font-medium text-ink-muted">Vice Captain</span> badge on the Group
-                Wall and can approve or reject boards, handle claims, refer disputes, and update the
-                finish date.
+                While delegated, the active Co-admin shows a subtle{' '}
+                <span className="font-medium text-ink-muted">Co-admin</span> badge on the Group
+                Wall and gets whichever permissions (approvals, reviewing boards, or adjusting
+                dates) the Group Admin has granted.
               </p>
             </div>
           )}
@@ -242,7 +242,7 @@ export function RulesModal({ open, room, onClose }: RulesModalProps) {
 
               <div className="space-y-3">
                 <div className="rounded-2xl bg-pine-soft/45 border border-pine-line/80 px-4 py-3.5">
-                  <p className="text-sm font-semibold text-ink">Captain-referred claims</p>
+                  <p className="text-sm font-semibold text-ink">Admin-referred claims</p>
                   <p className="text-xs sm:text-sm text-ink-muted leading-relaxed mt-1">
                     If votes are split <span className="font-semibold text-pine-ink">50/50</span>,
                     the <span className="font-semibold text-ink">Bingo is granted</span>.
@@ -254,7 +254,7 @@ export function RulesModal({ open, room, onClose }: RulesModalProps) {
                   <p className="text-xs sm:text-sm text-ink-muted leading-relaxed mt-1">
                     Against another player&apos;s card or granted bingo: if votes are split{' '}
                     <span className="font-semibold text-amber-ink">50/50</span>, it escalates back
-                    to the <span className="font-semibold text-ink">Group Captain</span>, who
+                    to the <span className="font-semibold text-ink">Group Admin</span>, who
                     decides whether to delete the square (forcing a replacement) or remove the
                     bingo claim.
                   </p>
@@ -298,7 +298,7 @@ export function RulesModal({ open, room, onClose }: RulesModalProps) {
                   <p className="text-sm font-semibold text-ink">Official Close</p>
                   <p className="text-xs sm:text-sm text-ink-muted leading-relaxed mt-0.5">
                     The game only officially closes once the finish date/time passes{' '}
-                    <span className="font-semibold text-ink">AND</span> the Group Captain taps{' '}
+                    <span className="font-semibold text-ink">AND</span> the Group Admin taps{' '}
                     <span className="font-semibold text-ink">
                       &ldquo;Confirm All Bingos Are In&rdquo;
                     </span>

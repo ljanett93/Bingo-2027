@@ -4,6 +4,7 @@ import {
   Check,
   Clock,
   Flag,
+  Lock,
   MessageSquareWarning,
   Pencil,
   RotateCcw,
@@ -14,6 +15,7 @@ import {
   formatCrossedDate,
   formatHitDate,
   formatIsoTimestampDate,
+  getGuessReviewStatus,
   getGuessStatus,
   normalizeSeasonYear,
   type SelfDuplicateConflict,
@@ -24,6 +26,8 @@ interface BingoSquareProps {
   index: number;
   guess: Guess;
   locked?: boolean;
+  reviewLocked?: boolean;
+  boardRejected?: boolean;
   readOnly?: boolean;
   compact?: boolean;
   saving?: boolean;
@@ -50,6 +54,8 @@ export function BingoSquare({
   index,
   guess,
   locked = false,
+  reviewLocked = false,
+  boardRejected = false,
   readOnly = false,
   compact = false,
   saving = false,
@@ -103,17 +109,25 @@ export function BingoSquare({
   }, [isEditing]);
 
   useEffect(() => {
-    if (locked && !isReplacementRequired && isEditing) {
+    if ((locked || reviewLocked) && !isReplacementRequired && isEditing) {
       setIsEditing(false);
       setDraft(guess.text);
     }
-  }, [locked, isReplacementRequired, isEditing, guess.text]);
+  }, [locked, reviewLocked, isReplacementRequired, isEditing, guess.text]);
+
+  const reviewStatus = getGuessReviewStatus(guess);
+  const showReviewApprovedBadge = Boolean(boardRejected && !readOnly && reviewStatus === 'approved');
+  const showReviewRejectedBadge = Boolean(boardRejected && !readOnly && reviewStatus === 'rejected');
+  const showReviewTribunalBadge = Boolean(boardRejected && !readOnly && reviewStatus === 'tribunal');
+  const reviewNote =
+    showReviewRejectedBadge && guess.reviewNote ? guess.reviewNote.trim() : '';
 
   const squareNumber = String(index + 1).padStart(2, '0');
   const hasText = guess.text.trim().length > 0;
   const hasDraftText = draft.trim().length > 0;
   const canEditReplacement = !readOnly && isReplacementRequired && Boolean(onSubmitReplacement);
-  const canEdit = (!readOnly && !locked && !isReplacementPending) || canEditReplacement;
+  const canEdit =
+    (!readOnly && !locked && !reviewLocked && !isReplacementPending) || canEditReplacement;
   const canInteractLocked =
     !readOnly &&
     locked &&
@@ -276,23 +290,31 @@ export function BingoSquare({
               : 'bg-amber-bg/75 border-amber-500 ring-1 ring-amber-500/35'
           : isConfirmed
             ? 'bg-gold-soft/95 border-gold/70'
-            : isReplacementRequired
-              ? 'bg-amber-bg/70 border-amber-400 ring-1 ring-amber-400/35'
-              : isReplacementPending
-                ? 'bg-amber-bg/85 border-amber-line'
-                : isPending
-                  ? 'bg-amber-bg/90 border-amber-line hover:border-gold/75'
-                  : isEditing
-                    ? warningFlashing
-                      ? 'bg-surface border-amber-400 ring-2 ring-amber-400/45'
-                      : 'bg-surface border-gold ring-2 ring-gold/25'
-                    : hasActiveWarning && !readOnly && !locked
-                      ? 'bg-surface/95 border-amber-line/90 hover:border-amber-400'
-                      : hasText
-                        ? canInteractLocked
-                          ? 'bg-surface/95 border-line hover:border-gold/65'
-                          : 'bg-surface/95 border-line hover:border-line-strong'
-                        : 'bg-surface/80 border-dashed border-line-strong hover:border-gold/65'
+            : showReviewRejectedBadge
+              ? isEditing
+                ? 'bg-surface border-rose-accent ring-2 ring-rose-accent/35'
+                : 'bg-rose-bg/45 border-rose-line ring-1 ring-rose-accent/25 hover:border-rose-accent'
+              : showReviewApprovedBadge
+                ? 'bg-pine-soft/35 border-pine-line/80'
+                : showReviewTribunalBadge
+                  ? 'bg-amber-bg/45 border-amber-line/80'
+                  : isReplacementRequired
+                    ? 'bg-amber-bg/70 border-amber-400 ring-1 ring-amber-400/35'
+                    : isReplacementPending
+                      ? 'bg-amber-bg/85 border-amber-line'
+                      : isPending
+                        ? 'bg-amber-bg/90 border-amber-line hover:border-gold/75'
+                        : isEditing
+                          ? warningFlashing
+                            ? 'bg-surface border-amber-400 ring-2 ring-amber-400/45'
+                            : 'bg-surface border-gold ring-2 ring-gold/25'
+                          : hasActiveWarning && !readOnly && !locked
+                            ? 'bg-surface/95 border-amber-line/90 hover:border-amber-400'
+                            : hasText
+                              ? canInteractLocked
+                                ? 'bg-surface/95 border-line hover:border-gold/65'
+                                : 'bg-surface/95 border-line hover:border-line-strong'
+                              : 'bg-surface/80 border-dashed border-line-strong hover:border-gold/65'
       } ${className}`}
     >
       {/* Top hairline meta row */}
@@ -312,6 +334,36 @@ export function BingoSquare({
         </span>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          {showReviewApprovedBadge && (
+            <span
+              aria-label="Approved and locked in"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-pine-soft/85 border border-pine-line text-[10px] sm:text-[11px] font-semibold text-pine-ink leading-none whitespace-nowrap select-none"
+            >
+              <Lock className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+              <span>Approved</span>
+            </span>
+          )}
+
+          {showReviewRejectedBadge && (
+            <span
+              aria-label="Needs tweak before approval"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-bg border border-rose-line text-[10px] sm:text-[11px] font-semibold text-rose-accent leading-none whitespace-nowrap select-none"
+            >
+              <AlertTriangle className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+              <span>Needs tweak</span>
+            </span>
+          )}
+
+          {showReviewTribunalBadge && (
+            <span
+              aria-label="Sent to Tribunal"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-bg border border-amber-line text-[10px] sm:text-[11px] font-semibold text-amber-ink leading-none whitespace-nowrap select-none"
+            >
+              <Flag className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+              <span>Tribunal</span>
+            </span>
+          )}
+
           {isReplacementRequired && (
             <span
               aria-label="Replacement prediction required"
@@ -324,7 +376,7 @@ export function BingoSquare({
 
           {isReplacementPending && (
             <span
-              aria-label="Replacement pending Group Captain approval"
+              aria-label="Replacement pending Group Admin approval"
               className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-gold/15 border border-amber-line text-[10px] sm:text-[11px] font-semibold text-amber-ink leading-none whitespace-nowrap select-none"
             >
               <Clock className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
@@ -334,7 +386,7 @@ export function BingoSquare({
 
           {isPending && (
             <span
-              aria-label="Claim pending Group Captain approval"
+              aria-label="Claim pending Group Admin approval"
               className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-gold/15 border border-amber-line text-[11px] font-semibold text-amber-ink leading-none whitespace-nowrap select-none"
             >
               <Clock className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
@@ -613,6 +665,12 @@ export function BingoSquare({
           </div>
         )}
 
+        {!isEditing && !readOnly && reviewNote && (
+          <p className="mt-2 rounded-lg px-2.5 py-1.5 text-[11px] leading-snug break-words bg-rose-bg/85 border border-rose-line/80 text-rose-accent">
+            <span className="font-semibold">Admin note:</span> {reviewNote}
+          </p>
+        )}
+
         {!isEditing && !readOnly && captainNote && (
           <p
             className={`mt-2 rounded-lg px-2.5 py-1.5 text-[11px] leading-snug break-words ${
@@ -622,7 +680,7 @@ export function BingoSquare({
             }`}
           >
             <span className="font-semibold">
-              {isReplacementRequired ? 'Captain note:' : 'Not yet:'}
+              {isReplacementRequired ? 'Admin note:' : 'Not yet:'}
             </span>{' '}
             {captainNote}
           </p>
@@ -715,7 +773,7 @@ export function BingoSquare({
                 </button>
               ) : (
                 <p className="text-[11px] sm:text-xs text-amber-ink/90 font-medium leading-snug">
-                  Waiting for Group Captain approval
+                  Waiting for Group Admin approval
                 </p>
               )}
             </div>

@@ -272,7 +272,7 @@ function DisputeSummaryCard({
             {isEscalated ? (
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-bg border border-amber-line text-[11px] font-semibold text-amber-ink leading-none whitespace-nowrap">
                 <AlertTriangle className="w-3 h-3 shrink-0" aria-hidden="true" />
-                <span>50/50 · Escalated to Captain</span>
+                <span>50/50 · Escalated to Admin</span>
               </span>
             ) : isResolved ? (
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-surface-muted border border-line-strong text-[11px] font-semibold text-ink-muted leading-none whitespace-nowrap">
@@ -297,7 +297,7 @@ function DisputeSummaryCard({
         <div className="min-w-0 space-y-1">
           <p className="text-xs text-ink-subtle truncate">
             {dispute.source === 'captain_referral'
-              ? 'Captain referral on '
+              ? 'Admin referral on '
               : `Raised by ${dispute.raisedByName} on `}
             <span className="font-semibold text-ink">{dispute.targetPlayerName}</span>
             {' · Square '}
@@ -428,12 +428,12 @@ function DisputeDetailView({
         return `Majority voted Grant (${keepCount}–${removeCount}). This will automatically grant the Bingo.`;
       }
       if (isTie) {
-        return `50/50 split (${keepCount}–${removeCount}). Captain referrals grant the Bingo on a tie.`;
+        return `50/50 split (${keepCount}–${removeCount}). Admin referrals grant the Bingo on a tie.`;
       }
       return `Majority voted Reject (${keepCount}–${removeCount}). This will reject the claim and send the square back to open.`;
     }
     if (isTie) {
-      return `50/50 split (${keepCount}–${removeCount}). Closing now will escalate this dispute to the Captain Panel for your final tie-breaker.`;
+      return `50/50 split (${keepCount}–${removeCount}). Closing now will escalate this dispute to the Admin Panel for your final tie-breaker.`;
     }
     if (keepCount > removeCount) {
       return `Majority voted ${voteLabels.keep} (${keepCount}–${removeCount}). Dispute dismissed — square stays intact.`;
@@ -469,7 +469,7 @@ function DisputeDetailView({
       const result = await resolveDisputeByVote(room.code, dispute, currentPlayer.name);
       setConfirmResolveOpen(false);
       if (result.status === 'awaiting_captain') {
-        onCelebrate('50/50 tie — escalated to Captain Panel for final call.');
+        onCelebrate('50/50 tie — escalated to Admin Panel for final call.');
       } else if (result.outcome === 'granted') {
         fireSquareConfetti();
         playStampChime(false);
@@ -528,7 +528,7 @@ function DisputeDetailView({
         room.code,
         targetPlayerObj,
         dispute.squareIndex,
-        `Removed by Group Captain / Disputes Tribunal — please submit a replacement ${room.seasonYear ?? 2027} prediction.`,
+        `Removed by Group Admin / Disputes Tribunal — please submit a replacement ${room.seasonYear ?? 2027} prediction.`,
       );
       setConfirmForceReplaceOpen(false);
       onCelebrate(
@@ -602,12 +602,12 @@ function DisputeDetailView({
             <span>{getDisputeKindLabel(dispute.kind)}</span>
           </span>
           <span className="px-2.5 py-1 rounded-md bg-canvas border border-line text-[11px] font-medium text-ink-muted leading-none whitespace-nowrap">
-            {dispute.source === 'captain_referral' ? 'Captain Referral' : 'Player Dispute'}
+            {dispute.source === 'captain_referral' ? 'Admin Referral' : 'Player Dispute'}
           </span>
           {dispute.status === 'awaiting_captain' && (
             <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-bg border border-amber-line text-[11px] font-semibold text-amber-ink leading-none whitespace-nowrap">
               <AlertTriangle className="w-3 h-3 shrink-0" aria-hidden="true" />
-              <span>Awaiting Captain Tie-Breaker</span>
+              <span>Awaiting Admin Tie-Breaker</span>
             </span>
           )}
           {dispute.status === 'resolved' && (
@@ -728,7 +728,7 @@ function DisputeDetailView({
         <p className="text-xs text-ink-subtle leading-snug">
           {dispute.source === 'captain_referral'
             ? 'Tie-breaker rule: Majority decides. A 50/50 split automatically grants the Bingo.'
-            : 'Tie-breaker rule: Majority decides. A 50/50 split escalates to the Group Captain for the final call.'}
+            : 'Tie-breaker rule: Majority decides. A 50/50 split escalates to the Group Admin for the final call.'}
           {currentPlayer.status !== 'approved' &&
             ' (Only approved players can cast a vote.)'}
         </p>
@@ -790,7 +790,7 @@ function DisputeDetailView({
           <div className="pt-4 border-t border-line space-y-3">
             <p className="text-xs sm:text-sm font-semibold text-amber-ink flex items-center gap-1.5">
               <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span>Captain Final Tie-Breaker</span>
+              <span>Admin Final Tie-Breaker</span>
             </p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <button

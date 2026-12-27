@@ -275,12 +275,12 @@ function buildDigestHtml(
   const safeName = escapeHtml(recipientName);
   const subtitleLabel =
     digestReason === 'weekly'
-      ? 'WEEKLY CAPTAIN SUMMARY'
+      ? 'WEEKLY ADMIN SUMMARY'
       : digestReason === 'threshold'
         ? 'ACTION NEEDED · 5+ PENDING'
         : digestReason === 'vice_captain'
-          ? 'VICE CAPTAIN UPDATE'
-          : 'DAILY CAPTAIN DIGEST';
+          ? 'CO-ADMIN UPDATE'
+          : 'DAILY ADMIN DIGEST';
   const introText =
     digestReason === 'weekly'
       ? 'Here is your weekly summary across all your Bells Bingo groups so nothing slips through the cracks.'
@@ -293,7 +293,7 @@ function buildDigestHtml(
       const safeSummary = escapeHtml(item.summary);
       const safeUrl = isSafeHttpUrl(item.actionUrl) ? escapeHtml(item.actionUrl) : '';
       const badgeLabel =
-        item.type === 'vice_captain_assigned' ? 'VICE CAPTAIN' : 'PENDING REVIEW';
+        item.type === 'vice_captain_assigned' ? 'CO-ADMIN' : 'PENDING REVIEW';
       return `<div style="margin:0 0 14px;padding:14px 16px;background-color:#16233c;border:1px solid #374c78;border-radius:12px;">
         <p style="margin:0 0 4px;font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:#e4bd62;font-weight:700;">
           ${badgeLabel} &middot; ${safeRoomName} (${safeRoomCode})
@@ -315,7 +315,7 @@ function buildDigestHtml(
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <title>Bells Bingo: Captain Summary</title>
+    <title>Bells Bingo: Admin Summary</title>
   </head>
   <body style="margin:0;padding:24px;background-color:#0b1221;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#fbf6ea;">
     <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;margin:0 auto;background-color:#121c31;border:1px solid #374c78;border-radius:16px;overflow:hidden;">
@@ -335,7 +335,7 @@ function buildDigestHtml(
       </tr>
       <tr>
         <td style="padding:14px 28px 20px;border-top:1px solid #253454;font-size:12px;color:#99a3b8;line-height:1.45;">
-          You&rsquo;re receiving this because you&rsquo;re an active Group Captain or Vice Captain. You can adjust email frequency anytime in Bells Bingo under Profile &rarr; Notifications.
+          You&rsquo;re receiving this because you&rsquo;re an active Group Admin or Co-admin. You can adjust email frequency anytime in Bells Bingo under Profile &rarr; Notifications.
         </td>
       </tr>
     </table>
@@ -351,7 +351,7 @@ function buildDigestText(
   const header =
     digestReason === 'weekly'
       ? 'Here is your weekly Bells Bingo summary across your groups:'
-      : 'Here is your Bells Bingo Captain summary across your groups:';
+      : 'Here is your Bells Bingo Admin summary across your groups:';
   const lines = [`Hey ${recipientName},`, '', header, ''];
   for (const item of items) {
     lines.push(`- ${item.roomName} (${item.roomCode}): ${item.summary}`);
@@ -644,7 +644,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
       if (!existingSnap.exists()) {
         await setDoc(outboxRef, {
           recipientEmail: leader.email.trim().toLowerCase(),
-          recipientName: leader.name.trim().slice(0, 80) || 'Captain',
+          recipientName: leader.name.trim().slice(0, 80) || 'Admin',
           type: 'captain_pending_actions',
           roomCode,
           roomName,
@@ -661,7 +661,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
       } else if (existingSnap.data().status === 'pending') {
         await updateDoc(outboxRef, {
           recipientEmail: leader.email.trim().toLowerCase(),
-          recipientName: leader.name.trim().slice(0, 80) || 'Captain',
+          recipientName: leader.name.trim().slice(0, 80) || 'Admin',
           roomName,
           subject,
           summary,
@@ -703,7 +703,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
           ? data.recipientName.trim().slice(0, 80)
           : itemType === 'card_submission_reminder'
             ? 'Player'
-            : 'Captain',
+            : 'Admin',
       type: itemType,
       roomCode,
       roomName: typeof data.roomName === 'string' ? data.roomName : 'Bells Bingo',

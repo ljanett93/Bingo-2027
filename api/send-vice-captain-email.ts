@@ -70,20 +70,20 @@ function buildHtml(params: {
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <title>You're Vice Captain for ${safeRoomName}</title>
+    <title>You're Co-admin for ${safeRoomName}</title>
   </head>
   <body style="margin:0;padding:24px;background-color:#0b1221;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#fbf6ea;">
     <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:520px;margin:0 auto;background-color:#121c31;border:1px solid #374c78;border-radius:16px;overflow:hidden;">
       <tr>
         <td style="padding:28px 28px 18px;">
           <p style="margin:0 0 8px;font-size:12px;letter-spacing:0.12em;text-transform:uppercase;color:#e4bd62;font-weight:700;">
-            BELLS BINGO &middot; VICE CAPTAIN &middot; ${safeRoomName} (${safeRoomCode})
+            BELLS BINGO &middot; CO-ADMIN &middot; ${safeRoomName} (${safeRoomCode})
           </p>
           <h1 style="margin:0 0 12px;font-size:24px;line-height:1.25;color:#fbf6ea;">
-            You&rsquo;ve got the Captain&rsquo;s hat!
+            You&rsquo;ve got Co-admin access!
           </h1>
           <p style="margin:0 0 16px;font-size:15px;line-height:1.55;color:#d0c8b8;">
-            Hey ${safeVice}, ${safeCaptain} has handed Vice Captain duties for <strong style="color:#fbf6ea;">${safeRoomName}</strong> over to you. You can now review boards, approve bingo claims, and break Tribunal ties.
+            Hey ${safeVice}, ${safeCaptain} has handed Co-admin duties for <strong style="color:#fbf6ea;">${safeRoomName}</strong> over to you. Open the Admin Panel to view your delegated powers.
           </p>
           <div style="margin:0 0 20px;padding:14px 16px;background-color:#16233c;border:1px solid #374c78;border-radius:12px;">
             <p style="margin:0;font-size:14px;line-height:1.5;color:#fbf6ea;">
@@ -122,7 +122,7 @@ function buildText(params: {
   return [
     `Hey ${params.viceName},`,
     '',
-    `${params.captainName} handed Vice Captain duties for "${params.roomName}" (${params.roomCode}) over to you.`,
+    `${params.captainName} handed Co-admin duties for "${params.roomName}" (${params.roomCode}) over to you.`,
     pendingLine,
     '',
     'Open the room:',
@@ -155,7 +155,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
   const record = body as Record<string, unknown>;
   const to = clampString(record.to, EMAIL_MAX).toLowerCase();
   const viceName = clampString(record.viceName, NAME_MAX);
-  const captainName = clampString(record.captainName, NAME_MAX) || 'Your Group Captain';
+  const captainName = clampString(record.captainName, NAME_MAX) || 'Your Group Admin';
   const roomName = clampString(record.roomName, ROOM_NAME_MAX);
   const roomCode = clampString(record.roomCode, 12).toUpperCase();
   const actionUrl = clampString(record.actionUrl, ACTION_URL_MAX);
@@ -169,7 +169,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
     return;
   }
   if (!viceName) {
-    res.status(400).json({ error: 'Vice Captain name is required' });
+    res.status(400).json({ error: 'Co-admin name is required' });
     return;
   }
   if (!roomName) {
@@ -194,7 +194,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
 
   const fromAddress =
     process.env.EMAIL_FROM?.trim() || process.env.RESEND_FROM_EMAIL?.trim() || DEFAULT_FROM;
-  const subject = `Bells Bingo: You're now Vice Captain for ${roomName} (${roomCode})`;
+  const subject = `Bells Bingo: You're now Co-admin for ${roomName} (${roomCode})`;
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), RESEND_TIMEOUT_MS);
 

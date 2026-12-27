@@ -370,7 +370,7 @@ export function GroupWallView({
               <>
                 <p className="text-sm sm:text-base font-semibold text-ink leading-snug">
                   {finishPassed
-                    ? 'No bingos yet — awaiting Captain confirmation to close'
+                    ? 'No bingos yet — awaiting Admin confirmation to close'
                     : 'No bingos yet — game is live'}
                 </p>
                 <p className="text-xs text-ink-subtle mt-0.5 font-tabular">
@@ -385,7 +385,7 @@ export function GroupWallView({
                 </p>
                 <p className="text-xs text-ink-muted mt-0.5 font-tabular">
                   Agreed finish: {formattedFinish}
-                  {finishPassed ? ' · Awaiting Captain confirmation to crown winner' : ''}
+                  {finishPassed ? ' · Awaiting Admin confirmation to crown winner' : ''}
                 </p>
               </>
             ) : (
@@ -396,7 +396,7 @@ export function GroupWallView({
                 </p>
                 <p className="text-xs text-ink-muted mt-0.5 font-tabular">
                   Agreed finish: {formattedFinish}
-                  {finishPassed ? ' · Awaiting Captain confirmation to crown winner' : ''}
+                  {finishPassed ? ' · Awaiting Admin confirmation to crown winner' : ''}
                 </p>
               </>
             )}
@@ -414,7 +414,7 @@ export function GroupWallView({
             <UserCheck className="w-4 h-4 text-gold-bright shrink-0 mt-0.5 sm:mt-0" aria-hidden="true" />
             <p className="leading-snug font-tabular">
               <span className="font-semibold text-ink">
-                Captain view · {approvedCount}/{totalApprovedPlayers} approved ({submittedCount} submitted)
+                Admin view · {approvedCount}/{totalApprovedPlayers} approved ({submittedCount} submitted)
               </span>{' '}
               — tap any submitted or approved card to inspect. Other players stay sealed until every card is approved.
             </p>
@@ -462,8 +462,8 @@ export function GroupWallView({
           <h2 className="text-xl font-semibold text-ink mb-2">No approved boards yet</h2>
           <p className="text-sm text-ink-muted max-w-md mx-auto leading-relaxed">
             {currentPlayerPending
-              ? 'Once the Group Captain approves your request, approved boards will appear here ranked by bingos.'
-              : 'Share the invite link and approve requests in the Group Captain panel to fill the wall.'}
+              ? 'Once the Group Admin approves your request, approved boards will appear here ranked by bingos.'
+              : 'Share the invite link and approve requests in the Group Admin panel to fill the wall.'}
           </p>
         </div>
       ) : (
@@ -574,7 +574,7 @@ export function GroupWallView({
                         {isActiveViceCaptain(room, player.id) && (
                           <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-pine-soft/75 border border-pine-line text-[11px] font-semibold text-pine-ink leading-none whitespace-nowrap shrink-0">
                             <UserCheck className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-                            <span>Vice Captain</span>
+                            <span>Co-admin</span>
                           </span>
                         )}
                         {stageInfo.stage === 'rejected' ? (
@@ -717,7 +717,7 @@ export function GroupWallView({
                         <p className="text-xs font-medium text-ink-muted">
                           {stageInfo.stage === 'approved' ? (
                             <span className="text-gold-bright font-semibold">
-                              Approved by Group Captain
+                              Approved by Group Admin
                             </span>
                           ) : (
                             <span className="text-amber-ink font-semibold">

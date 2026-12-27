@@ -5,6 +5,7 @@ import {
   type AppRoute,
   type BoardStatus,
   type CaptainDigestFrequency,
+  type CoAdminPowers,
   type Dispute,
   type DisputeKind,
   type DisputeOutcome,
@@ -13,6 +14,7 @@ import {
   type Player,
   type RecentGroup,
   type Room,
+  type SquareReviewStatus,
   type SquareStatus,
   type UserProfile,
 } from '../types/bingo';
@@ -225,7 +227,7 @@ export function buildMailtoUrl(params: {
           ? ` (Bingo, ${formatCrossedDate(guess.crossedDate)})`
           : ' (Bingo)'
         : sqStatus === 'pending'
-          ? ' (Claim pending Group Captain confirmation)'
+          ? ' (Claim pending Group Admin confirmation)'
           : '';
     return `${index + 1}. ${text}${suffix}`;
   });
@@ -296,7 +298,7 @@ export function buildRejectionMailtoUrl(params: {
   const body = [
     `Hey ${params.name},`,
     '',
-    `Try again buddy! Your Group Captain sent your Bells Bingo board for "${params.roomName}" (${params.roomCode}) back for a quick tweak.`,
+    `Try again buddy! Your Group Admin sent your Bells Bingo board for "${params.roomName}" (${params.roomCode}) back for a quick tweak.`,
     '',
     `Reason: ${params.reason}`,
     '',
@@ -380,6 +382,69 @@ export function getGuessStatus(
     return guess.status;
   }
   return guess.crossedOff ? 'confirmed' : 'open';
+}
+
+export function getGuessReviewStatus(
+  guess: Pick<Guess, 'reviewStatus'> | undefined,
+  boardApproved = false,
+): SquareReviewStatus {
+  if (
+    guess?.reviewStatus === 'pending' ||
+    guess?.reviewStatus === 'approved' ||
+    guess?.reviewStatus === 'rejected' ||
+    guess?.reviewStatus === 'tribunal'
+  ) {
+    return guess.reviewStatus;
+  }
+  return boardApproved ? 'approved' : 'pending';
+}
+
+export interface BoardReviewSummary {
+  total: number;
+  approved: number;
+  rejected: number;
+  tribunal: number;
+  pending: number;
+  allApproved: boolean;
+  progressLabel: string;
+}
+
+export function summarizeBoardReview(
+  guesses: Guess[],
+  boardApproved = false,
+): BoardReviewSummary {
+  let approved = 0;
+  let rejected = 0;
+  let tribunal = 0;
+  let pending = 0;
+  for (const g of guesses) {
+    const status = getGuessReviewStatus(g, boardApproved);
+    if (status === 'approved') approved += 1;
+    else if (status === 'rejected') rejected += 1;
+    else if (status === 'tribunal') tribunal += 1;
+    else pending += 1;
+  }
+  const total = guesses.length;
+  const parts = [`${approved}/${total} approved`];
+  if (rejected > 0) parts.push(`${rejected} rejected`);
+  if (tribunal > 0) parts.push(`${tribunal} tribunal`);
+  if (pending > 0) parts.push(`${pending} pending`);
+  return {
+    total,
+    approved,
+    rejected,
+    tribunal,
+    pending,
+    allApproved: total > 0 && approved === total,
+    progressLabel: parts.join(' · '),
+  };
+}
+
+export function hasSelectiveRejectedSquares(
+  player: Pick<Player, 'boardStatus' | 'guesses'>,
+): boolean {
+  if (player.boardStatus !== 'rejected') return false;
+  return player.guesses.some((g) => g.reviewStatus === 'rejected');
 }
 
 export function getPlayerBoardStatus(
@@ -645,6 +710,42 @@ export function isActiveViceCaptain(
       room.viceCaptainId &&
       room.viceCaptainId === playerId,
   );
+}
+
+export const DEFAULT_CO_ADMIN_POWERS: CoAdminPowers = {
+  approveMembers: true,
+  reviewBoards: true,
+  adjustDates: true,
+};
+
+export function normalizeCoAdminPowers(
+  powers: Partial<CoAdminPowers> | null | undefined,
+): CoAdminPowers {
+  if (!powers || typeof powers !== 'object') {
+    return { ...DEFAULT_CO_ADMIN_POWERS };
+  }
+  return {
+    approveMembers: powers.approveMembers !== false,
+    reviewBoards: powers.reviewBoards !== false,
+    adjustDates: powers.adjustDates !== false,
+  };
+}
+
+export function getCoAdminPowersForRoom(
+  room: Pick<Room, 'coAdminPowers'>,
+): CoAdminPowers {
+  return normalizeCoAdminPowers(room.coAdminPowers);
+}
+
+export function canPerformCoAdminAction(
+  room: Pick<Room, 'viceCaptainId' | 'delegatedToVice' | 'coAdminPowers'>,
+  playerId: string | null | undefined,
+  action: keyof CoAdminPowers,
+  isOriginalAdmin: boolean,
+): boolean {
+  if (isOriginalAdmin) return true;
+  if (!isActiveViceCaptain(room, playerId)) return false;
+  return getCoAdminPowersForRoom(room)[action];
 }
 
 export function getNowIsoTimestamp(): string {

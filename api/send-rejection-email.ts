@@ -80,11 +80,11 @@ function buildEmailHtml(params: {
             Try again, buddy!
           </h1>
           <p style="margin:0 0 16px;font-size:15px;line-height:1.55;color:#d0c8b8;">
-            Hey ${safeName}, your Group Captain bumped your Bells Bingo board back for a quick tweak before it locks in for the year.
+            Hey ${safeName}, your Group Admin bumped your Bells Bingo board back for a quick tweak before it locks in for the year.
           </p>
           <div style="margin:0 0 20px;padding:14px 16px;background-color:#2c151d;border:1px solid #7e3342;border-radius:12px;">
             <p style="margin:0 0 4px;font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:#f28492;font-weight:700;">
-              Reason from your Group Captain
+              Reason from your Group Admin
             </p>
             <p style="margin:0;font-size:15px;line-height:1.5;color:#fbf6ea;">
               ${safeReason}
@@ -119,7 +119,7 @@ function buildEmailText(params: {
   return [
     `Try again, buddy!`,
     '',
-    `Hey ${params.name}, your Group Captain sent your Bells Bingo board for "${params.roomName}" (${params.roomCode}) back for a quick tweak.`,
+    `Hey ${params.name}, your Group Admin sent your Bells Bingo board for "${params.roomName}" (${params.roomCode}) back for a quick tweak.`,
     '',
     `Reason: ${params.reason}`,
     '',

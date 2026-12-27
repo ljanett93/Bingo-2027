@@ -855,7 +855,7 @@ function drawPlayerCell(
   const textMaxW = metrics.playerColW - padX * 2 - avatarD - textGap;
   const crossed = countCrossedOff(player.guesses.slice(0, metrics.squareCount));
   const subParts: string[] = [];
-  if (isCoord) subParts.push('Group Captain');
+  if (isCoord) subParts.push('Group Admin');
   if (crossed > 0) subParts.push(`${crossed}/${metrics.squareCount}`);
   const subText = subParts.join(' · ');
 

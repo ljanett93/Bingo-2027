@@ -135,13 +135,13 @@ export function SquareClaimModal({
                 <p className="text-sm sm:text-base font-medium text-ink leading-snug break-words">
                   Claim a Bingo for{' '}
                   <span className="font-semibold text-gold-bright">&ldquo;{guess.text}&rdquo;</span>?
-                  Your Group Captain can review it.
+                  Your Group Admin can review it.
                 </p>
               </div>
 
               {guess.captainNote && (
                 <div className="rounded-xl bg-rose-bg/85 border border-rose-line px-3.5 py-2.5 text-xs sm:text-sm text-rose-accent leading-snug">
-                  <span className="font-semibold">Previous note from Group Captain:</span>{' '}
+                  <span className="font-semibold">Previous note from Group Admin:</span>{' '}
                   <span className="break-words">{guess.captainNote}</span>
                 </div>
               )}
@@ -173,8 +173,8 @@ export function SquareClaimModal({
                 />
                 <p className="mt-1.5 text-xs text-ink-subtle leading-snug">
                   {isDirectConfirm
-                    ? 'As Group Captain, confirming will mark this Bingo on your board right away.'
-                    : 'Your Group Captain will review and confirm this claim before it counts toward your score.'}
+                    ? 'As Group Admin, confirming will mark this Bingo on your board right away.'
+                    : 'Your Group Admin will review and confirm this claim before it counts toward your score.'}
                 </p>
               </div>
 
@@ -248,7 +248,7 @@ export function SquareClaimModal({
               </div>
 
               <p className="text-xs text-ink-subtle leading-relaxed">
-                Waiting for your Group Captain to confirm this bingo. You can withdraw it if you
+                Waiting for your Group Admin to confirm this bingo. You can withdraw it if you
                 jumped the gun.
               </p>
 
@@ -315,7 +315,7 @@ export function SquareClaimModal({
               )}
 
               <p className="text-xs text-ink-subtle leading-relaxed">
-                This bingo has been confirmed by your Group Captain and counts toward your score.
+                This bingo has been confirmed by your Group Admin and counts toward your score.
               </p>
             </div>
 

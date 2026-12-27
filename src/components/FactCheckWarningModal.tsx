@@ -87,7 +87,7 @@ export function FactCheckWarningModal({
           <p className="text-sm text-ink-muted leading-relaxed">
             Our quick check spotted {flags.length === 1 ? 'a prediction' : 'predictions'} that may
             have already happened before {seasonYear}. You can edit{' '}
-            {flags.length === 1 ? 'it' : 'them'} now, or submit anyway for your Group Captain to
+            {flags.length === 1 ? 'it' : 'them'} now, or submit anyway for your Group Admin to
             review.
           </p>
 

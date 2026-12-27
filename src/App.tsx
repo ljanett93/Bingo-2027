@@ -687,7 +687,7 @@ function BingoApp() {
     const shouldPromote = canPromoteCoordinator || activePlayerIsCoord;
     void restoreCoordinatorPlayer(roomCode, activePlayerId, shouldPromote)
       .then(() => {
-        setRestoredNotice('Your Group Captain membership was restored automatically — welcome back!');
+        setRestoredNotice('Your Group Admin membership was restored automatically — welcome back!');
       })
       .catch((err) => {
         restoringIdsRef.current.delete(activePlayerId);
@@ -726,7 +726,7 @@ function BingoApp() {
     const shouldPromote = canPromoteCoordinator || isCoordinatorPlayer(match);
     void restoreCoordinatorPlayer(roomCode, match.id, shouldPromote)
       .then(() => {
-        setRestoredNotice('Your Group Captain membership was restored automatically — welcome back!');
+        setRestoredNotice('Your Group Admin membership was restored automatically — welcome back!');
         const nextUrl = buildRelativeUrl(roomCode, match.id);
         window.history.replaceState({}, '', nextUrl);
         setRoute({ roomCode, playerId: match.id });
@@ -831,42 +831,6 @@ function BingoApp() {
     [authUid, authEmailVerified, remoteProfileExists, activeRoom, activePlayer],
   );
 
-  const handlePhotoSynced = useCallback(
-    (nextPhotoUrl: string | null) => {
-      if (
-        activePlayer &&
-        authUid &&
-        activePlayer.userId &&
-        activePlayer.userId !== authUid
-      ) {
-        return;
-      }
-      const next = saveLocalUserProfile({
-        userId: authUid,
-        name: userProfile.name || activePlayer?.name || '',
-        email: userProfile.email || activePlayer?.email || '',
-        photoUrl: nextPhotoUrl,
-        notifications: userProfile.notifications,
-      });
-      setUserProfile(next);
-      if (authUid && authEmailVerified && next.name.trim()) {
-        void saveRemoteUserProfile(
-          authUid,
-          {
-            name: next.name,
-            email: next.email,
-            photoUrl: next.photoUrl,
-            notifications: next.notifications,
-          },
-          remoteProfileExists,
-        )
-          .then(() => setRemoteProfileExists(true))
-          .catch(() => {});
-      }
-    },
-    [activePlayer, authUid, authEmailVerified, userProfile, remoteProfileExists],
-  );
-
   const handleSignIn = useCallback(async () => {
     await signInWithGoogle();
   }, []);
@@ -955,7 +919,7 @@ function BingoApp() {
     if (!activeRoom || !activePlayer) return;
     const shouldPromote = canPromoteCoordinator || isCoordinatorPlayer(activePlayer);
     await restoreCoordinatorPlayer(activeRoom.code, activePlayer.id, shouldPromote);
-    setRestoredNotice('Your Group Captain membership is active again.');
+    setRestoredNotice('Your Group Admin membership is active again.');
   };
 
   const handleUpdateProfileAndReapply = async (draft: ProfileDraft) => {
@@ -1360,7 +1324,7 @@ function BingoApp() {
           />
         )}
 
-        {showAdminHubBanner && (
+        {!roomCode && showAdminHubBanner && (
           <div
             role="status"
             aria-live="polite"
@@ -1415,7 +1379,7 @@ function BingoApp() {
           {malformedRoom ? (
             <NotFoundCard
               title="That room link isn't valid"
-              description="Room codes use letters and numbers like XMAS26. Double-check the invite link from your Group Captain."
+              description="Room codes use letters and numbers like XMAS26. Double-check the invite link from your Group Admin."
               primaryLabel="Back to Home"
               onPrimary={goHome}
             />
@@ -1454,7 +1418,7 @@ function BingoApp() {
           ) : !activeRoom ? (
             <NotFoundCard
               title={`Group ${roomCode} not found`}
-              description="We couldn't find a Bells Bingo group with that code. Check the spelling or ask your Group Captain for a fresh link."
+              description="We couldn't find a Bells Bingo group with that code. Check the spelling or ask your Group Admin for a fresh link."
               primaryLabel="Back to Home"
               onPrimary={goHome}
             />
@@ -1495,13 +1459,13 @@ function BingoApp() {
               }}
             />
           ) : (
-            <main className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 pt-4 pb-16 sm:pt-7 sm:pb-24">
+            <main className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 pt-3 pb-16 sm:pt-5 sm:pb-24">
               {/* Clear Home / Back control for switching groups */}
-              <div className="mb-3">
+              <div className="mb-2">
                 <button
                   type="button"
                   onClick={goHome}
-                  className="min-h-[40px] -ml-1.5 px-1.5 inline-flex items-center gap-1.5 text-sm font-medium text-ink-muted hover:text-gold-bright transition-colors whitespace-nowrap rounded-lg focus-visible:outline-2 focus-visible:outline-gold"
+                  className="min-h-[38px] -ml-1.5 px-1.5 inline-flex items-center gap-1.5 text-sm font-medium text-ink-muted hover:text-gold-bright transition-colors whitespace-nowrap rounded-lg focus-visible:outline-2 focus-visible:outline-gold"
                 >
                   <ArrowLeft className="w-4 h-4 shrink-0" aria-hidden="true" />
                   <span>Home</span>
@@ -1513,7 +1477,7 @@ function BingoApp() {
                 <div
                   role="tablist"
                   aria-label="Board views"
-                  className="md:hidden grid grid-cols-4 gap-1 p-1 mb-6 rounded-xl bg-surface/90 border border-line"
+                  className="md:hidden grid grid-cols-4 gap-1 p-1 mb-4 rounded-xl bg-surface/90 border border-line"
                 >
                   <button
                     type="button"
@@ -1605,7 +1569,6 @@ function BingoApp() {
                     setCoordinatorInitialView('menu');
                     setCoordinatorOpen(true);
                   }}
-                  onPhotoSynced={handlePhotoSynced}
                   onWithdrawn={handleWithdrawn}
                   onRestoreCoordinator={handleRestoreCoordinator}
                   onUpdateProfileAndReapply={handleUpdateProfileAndReapply}
@@ -1673,6 +1636,9 @@ function BingoApp() {
         profile={userProfile}
         authEmail={authEmail}
         isSignedIn={Boolean(authUser)}
+        groups={recentGroups}
+        activeRoom={activeRoom}
+        activePlayer={activePlayer}
         onClose={() => setProfileModalOpen(false)}
         onSaveProfile={handleSaveProfile}
         onSignIn={handleSignIn}

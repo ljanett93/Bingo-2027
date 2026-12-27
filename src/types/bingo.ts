@@ -8,7 +8,14 @@ export type SquareStatus =
   | 'confirmed'
   | 'replacement_required'
   | 'replacement_pending';
+export type SquareReviewStatus = 'pending' | 'approved' | 'rejected' | 'tribunal';
 export type BoardStatus = 'draft' | 'locked' | 'rejected';
+
+export interface CoAdminPowers {
+  approveMembers: boolean;
+  reviewBoards: boolean;
+  adjustDates: boolean;
+}
 export type BanterMessageType = 'chat' | 'system' | 'dispute';
 export type DisputeSource = 'captain_referral' | 'player_dispute';
 export type DisputeKind = 'bingo_claim' | 'card_challenge' | 'granted_bingo_challenge';
@@ -115,6 +122,8 @@ export interface Guess {
   confirmedAt?: string | null;
   proofNote?: string | null;
   captainNote?: string | null;
+  reviewStatus?: SquareReviewStatus;
+  reviewNote?: string | null;
 }
 
 export interface Room {
@@ -130,6 +139,7 @@ export interface Room {
   captainId?: string | null;
   viceCaptainId?: string | null;
   delegatedToVice?: boolean;
+  coAdminPowers?: CoAdminPowers;
   finishAt?: string | null;
   startAt?: string | null;
   submissionDeadlineAt?: string | null;

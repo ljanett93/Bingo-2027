@@ -75,7 +75,7 @@ export function AdminHubModal({
               <div className="flex items-center gap-2">
                 <LayoutDashboard className="w-5 h-5 text-gold shrink-0" aria-hidden="true" />
                 <h2 id="admin-hub-title" className="text-xl sm:text-2xl font-bold text-ink">
-                  Captain Admin Hub
+                  Admin Hub
                 </h2>
               </div>
               <p className="text-xs sm:text-sm text-ink-subtle mt-1">
