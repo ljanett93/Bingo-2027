@@ -12,7 +12,6 @@ import {
   ClipboardCheck,
   Clock,
   Copy,
-  Gavel,
   Loader2,
   Lock,
   LockOpen,
@@ -45,13 +44,11 @@ import {
   bulkApproveSubmittedBoards,
   bulkConfirmBingoClaims,
   confirmBingoSquare,
-  createDispute,
   delegateToViceCaptain,
   finaliseRoomGame,
   queueAndSendViceCaptainEmail,
   reclaimCaptainControl,
   rejectSquareReplacement,
-  resolveEscalatedDispute,
   restoreCoordinatorPlayer,
   returnFlaggedBoardSquares,
   returnSquareToOpen,
@@ -65,7 +62,6 @@ import {
   updatePlayerProfile,
   updateRoomDates,
   updateRoomSquareCount,
-  updateRoomTribunalQuorum,
   updateSquareReviewStatus,
 } from '../lib/bingoService';
 import { findUnsubmittedApprovedPlayersWithEmail } from '../lib/emailHelpers';
@@ -83,8 +79,6 @@ import {
   formatFinishAt,
   formatIsoTimestampDate,
   getCoAdminPowersForRoom,
-  getDisputeKindLabel,
-  getDisputeOutcomeLabel,
   getGuessReviewStatus,
   getGuessStatus,
   getPlayerBoardStage,
@@ -105,7 +99,6 @@ import {
   sortPlayersByNewest,
   sortPlayersForLeaderboard,
   summarizeBoardReview,
-  tallyDisputeVotes,
   type PendingBingoClaim,
   type PendingSquareReplacement,
 } from '../lib/utils';
@@ -138,6 +131,7 @@ interface CoordinatorDrawerProps {
   onCelebrate: (message: string) => void;
   suspendEscape?: boolean;
   initialView?: CaptainView;
+  initialSelectedBoardId?: string | null;
   onClose: () => void;
   onUnlock: () => void;
   onLockPanel: () => void;
@@ -174,18 +168,22 @@ export function CoordinatorDrawer({
   onRefreshAdminSummary,
   onSelectAdminItem,
   onOpenPlayerBoard,
-  onOpenTribunalDispute,
+  onOpenTribunalDispute: _onOpenTribunalDispute,
   onOpenA3Print,
   onStartExportA3,
   onCelebrate,
   suspendEscape = false,
   initialView = 'menu',
+  initialSelectedBoardId = null,
   onClose,
   onUnlock,
   onLockPanel,
 }: CoordinatorDrawerProps) {
   const [adminTab, setAdminTab] = useState<'reviews' | 'group-admin'>(() =>
     initialView === 'dates' || initialView === 'vice-captain' ? 'group-admin' : 'reviews',
+  );
+  const [showGroupSettings, setShowGroupSettings] = useState<boolean>(
+    () => initialView === 'dates' || initialView === 'vice-captain',
   );
   const [view, setView] = useState<CaptainView>(initialView);
   const [selectedBoardId, setSelectedBoardId] = useState<string | null>(null);
@@ -209,7 +207,6 @@ export function CoordinatorDrawer({
     type: 'sent' | 'error';
     message: string;
   } | null>(null);
-  const [savingQuorum, setSavingQuorum] = useState(false);
 
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState<string | null>(null);
@@ -265,8 +262,7 @@ export function CoordinatorDrawer({
   const [captainEmailDraft, setCaptainEmailDraft] = useState('');
   const [savingCaptainEmail, setSavingCaptainEmail] = useState(false);
 
-  // Tribunal & replacement state
-  const [escalatedBusyId, setEscalatedBusyId] = useState<string | null>(null);
+  // Replacement state
   const [replacementBusyKey, setReplacementBusyKey] = useState<string | null>(null);
   const [returningReplacementKey, setReturningReplacementKey] = useState<string | null>(null);
   const [replacementReason, setReplacementReason] = useState('');
@@ -374,9 +370,20 @@ export function CoordinatorDrawer({
       sortPlayersForLeaderboard(approvedPlayers.filter((p) => isPlayerBoardApproved(p))),
     [approvedPlayers],
   );
+  const rejectedBoardsList = useMemo(
+    () =>
+      sortPlayersByNewest(
+        [...approvedPlayers, ...pendingPlayers].filter((p) => p.boardStatus === 'rejected'),
+      ),
+    [approvedPlayers, pendingPlayers],
+  );
   const unsubmittedBoardsList = useMemo(
     () =>
-      sortPlayersForLeaderboard(approvedPlayers.filter((p) => !isPlayerBoardSubmitted(p))),
+      sortPlayersForLeaderboard(
+        approvedPlayers.filter(
+          (p) => !isPlayerBoardSubmitted(p) && p.boardStatus !== 'rejected',
+        ),
+      ),
     [approvedPlayers],
   );
   const pendingJoinRequests = useMemo(
@@ -399,17 +406,67 @@ export function CoordinatorDrawer({
     () => collectPendingSquareReplacements([...approvedPlayers, ...pendingPlayers]),
     [approvedPlayers, pendingPlayers],
   );
-  const escalatedDisputes = useMemo(
-    () => disputes.filter((d) => d.status === 'awaiting_captain'),
-    [disputes],
+  const pendingQueries = useMemo(() => {
+    const out: Array<{ player: Player; squareCount: number; firstSquareIdx: number }> = [];
+    for (const p of [...approvedPlayers, ...pendingPlayers]) {
+      const idxs: number[] = [];
+      p.guesses.forEach((g, idx) => {
+        if (g.text.trim().length > 0 && getGuessReviewStatus(g, false) === 'queried') {
+          idxs.push(idx);
+        }
+      });
+      if (idxs.length > 0) {
+        out.push({ player: p, squareCount: idxs.length, firstSquareIdx: idxs[0] });
+      }
+    }
+    return out;
+  }, [approvedPlayers, pendingPlayers]);
+  const pendingQueriesCount = useMemo(
+    () => pendingQueries.reduce((sum, item) => sum + item.squareCount, 0),
+    [pendingQueries],
+  );
+  const pendingRejections = useMemo(() => {
+    const out: Array<{
+      player: Player;
+      wholeBoard: boolean;
+      squareCount: number;
+      firstSquareIdx: number;
+    }> = [];
+    for (const p of [...approvedPlayers, ...pendingPlayers]) {
+      const idxs: number[] = [];
+      p.guesses.forEach((g, idx) => {
+        if (g.text.trim().length > 0 && getGuessReviewStatus(g, false) === 'rejected') {
+          idxs.push(idx);
+        }
+      });
+      const wholeBoard = p.boardStatus === 'rejected';
+      if (wholeBoard || idxs.length > 0) {
+        out.push({
+          player: p,
+          wholeBoard,
+          squareCount: idxs.length,
+          firstSquareIdx: idxs[0] ?? 0,
+        });
+      }
+    }
+    return out;
+  }, [approvedPlayers, pendingPlayers]);
+  const pendingRejectionsCount = useMemo(
+    () =>
+      pendingRejections.reduce(
+        (sum, item) => sum + (item.squareCount > 0 ? item.squareCount : item.wholeBoard ? 1 : 0),
+        0,
+      ),
+    [pendingRejections],
   );
 
   const reviewBoardsBadgeCount =
-    pendingSubmittedBoards.length +
     pendingClaims.length +
     pendingReplacements.length +
-    escalatedDisputes.length;
+    pendingQueriesCount +
+    pendingRejectionsCount;
   const approvalsBadgeCount = pendingJoinRequests.length;
+  void adminTab;
 
   const reminderEligiblePlayers = useMemo(
     () => findUnsubmittedApprovedPlayersWithEmail(approvedPlayers),
@@ -428,16 +485,16 @@ export function CoordinatorDrawer({
     () =>
       selectedBoardId
         ? pendingSubmittedBoards.find((p) => p.id === selectedBoardId) ??
+          rejectedBoardsList.find((p) => p.id === selectedBoardId) ??
           approvedBoardsList.find((p) => p.id === selectedBoardId) ??
+          allKnownPlayers.find((p) => p.id === selectedBoardId) ??
           null
         : null,
-    [selectedBoardId, pendingSubmittedBoards, approvedBoardsList],
+    [selectedBoardId, pendingSubmittedBoards, rejectedBoardsList, approvedBoardsList, allKnownPlayers],
   );
 
-  useEffect(() => {
-    if (!open || !unlocked || reviewBoardsBadgeCount + approvalsBadgeCount === 0) return;
-    void syncCaptainPendingAlertToOutbox(room, allKnownPlayers, disputes);
-  }, [open, unlocked, reviewBoardsBadgeCount, approvalsBadgeCount, room, allKnownPlayers, disputes]);
+  // Automated follow-up and digest emails are disabled.
+  void disputes;
 
   useEffect(() => {
     if (open) {
@@ -445,11 +502,20 @@ export function CoordinatorDrawer({
       setAdminTab(
         initialView === 'dates' || initialView === 'vice-captain' ? 'group-admin' : 'reviews',
       );
-      setShowAllBoardsDetail(initialView === 'review-boards');
+      setShowGroupSettings(initialView === 'dates' || initialView === 'vice-captain');
+      setShowAllBoardsDetail(initialView === 'review-boards' && !initialSelectedBoardId);
+      if (initialSelectedBoardId) {
+        setSelectedBoardId(initialSelectedBoardId);
+        setRejectingSquareIdx(null);
+        setSquareRejectNote('');
+        setQueryingSquareIdx(null);
+        setSquareQueryNote('');
+      }
       return;
     }
     setView('menu');
     setAdminTab('reviews');
+    setShowGroupSettings(false);
     setShowAllBoardsDetail(false);
     setShowDeclinedRequests(false);
     setDateSaveStatus(null);
@@ -486,6 +552,7 @@ export function CoordinatorDrawer({
   }, [
     open,
     initialView,
+    initialSelectedBoardId,
     squareCount,
     normalizedStartAt,
     normalizedDeadlineAt,
@@ -691,7 +758,7 @@ export function CoordinatorDrawer({
     setActionError(null);
     setActionNote(null);
     try {
-      const { autoApprovedBoard } = await updateSquareReviewStatus(
+      const { autoApprovedBoard, clearedBoardRejection } = await updateSquareReviewStatus(
         room.code,
         player,
         squareIdx,
@@ -701,10 +768,21 @@ export function CoordinatorDrawer({
         setRejectingSquareIdx(null);
         setSquareRejectNote('');
       }
+      if (queryingSquareIdx === squareIdx) {
+        setQueryingSquareIdx(null);
+        setSquareQueryNote('');
+      }
       if (autoApprovedBoard) {
-        setSelectedBoardId(null);
         onCelebrate(`All squares approved — ${player.name}'s board is Approved!`);
-        setActionNote(`All squares approved! ${player.name}'s board is now Approved.`);
+        setActionNote(
+          clearedBoardRejection
+            ? `All squares approved! Removed the Rejected stamp and marked ${player.name}'s board as Approved.`
+            : `All squares approved! ${player.name}'s board is now Approved.`,
+        );
+      } else if (clearedBoardRejection) {
+        setActionNote(
+          `Marked square ${String(squareIdx + 1).padStart(2, '0')} as Approved and moved ${player.name}'s board back to Submitted · Awaiting review.`,
+        );
       } else {
         setActionNote(`Marked square ${String(squareIdx + 1).padStart(2, '0')} as Approved.`);
       }
@@ -724,55 +802,28 @@ export function CoordinatorDrawer({
     setActionError(null);
     setActionNote(null);
     try {
-      await updateSquareReviewStatus(room.code, player, squareIdx, 'rejected', note);
+      const { clearedBoardRejection, reopenedApprovedBoard } = await updateSquareReviewStatus(
+        room.code,
+        player,
+        squareIdx,
+        'rejected',
+        note,
+      );
       setRejectingSquareIdx(null);
       setSquareRejectNote('');
-      setActionNote(
-        `Flagged square ${String(squareIdx + 1).padStart(2, '0')} as Rejected. Keep reviewing or tap "Finish Review & Return Flagged Squares" when done.`,
-      );
-    } catch (err) {
-      setActionError(formatFirestoreUserMessage(err));
-    } finally {
-      setSquareReviewBusyIdx(null);
-    }
-  };
-
-  const handleSendReviewSquareToTribunal = async (
-    player: Player,
-    squareIdx: number,
-    guessText: string,
-  ) => {
-    setSquareReviewBusyIdx(squareIdx);
-    setActionError(null);
-    setActionNote(null);
-    try {
-      const actor =
-        allKnownPlayers.find((p) => p.id === currentPlayerId) ??
-        (activeVicePlayer && isActiveViceCaptain(room, currentPlayerId)
-          ? activeVicePlayer
-          : originalCaptainPlayer);
-      const squareId = player.guesses[squareIdx]?.id ?? `sq-${squareIdx + 1}`;
-      await createDispute(room.code, {
-        source: 'captain_referral',
-        kind: 'card_challenge',
-        raisedByPlayerId: actor?.id ?? null,
-        raisedByName: actor?.name || 'Group Admin',
-        raisedByAvatar: actor?.photoUrl ?? null,
-        targetPlayerId: player.id,
-        targetPlayerName: player.name,
-        squareIndex: squareIdx,
-        squareId,
-        predictionText: guessText.trim(),
-        reason: 'Submitted board prediction referred by Group Admin for a Tribunal vote.',
-      });
-      await updateSquareReviewStatus(room.code, player, squareIdx, 'tribunal');
-      if (rejectingSquareIdx === squareIdx) {
-        setRejectingSquareIdx(null);
-        setSquareRejectNote('');
+      if (clearedBoardRejection) {
+        setActionNote(
+          `Updated square ${String(squareIdx + 1).padStart(2, '0')} to Rejected and removed the whole-board Rejected stamp (${player.name} is now in Submitted · Awaiting review).`,
+        );
+      } else if (reopenedApprovedBoard) {
+        setActionNote(
+          `Marked square ${String(squareIdx + 1).padStart(2, '0')} as Rejected and moved ${player.name}'s board back to Submitted · Awaiting review.`,
+        );
+      } else {
+        setActionNote(
+          `Flagged square ${String(squareIdx + 1).padStart(2, '0')} as Rejected. Keep reviewing or tap "Finish Review & Return Flagged Squares" when done.`,
+        );
       }
-      setActionNote(
-        `Sent square ${String(squareIdx + 1).padStart(2, '0')} to the Disputes Tribunal. You can keep reviewing the rest of ${player.name}'s board.`,
-      );
     } catch (err) {
       setActionError(formatFirestoreUserMessage(err));
     } finally {
@@ -794,12 +845,28 @@ export function CoordinatorDrawer({
     setActionError(null);
     setActionNote(null);
     try {
-      await updateSquareReviewStatus(room.code, player, squareIdx, 'queried', cleanNote);
+      const { clearedBoardRejection, reopenedApprovedBoard } = await updateSquareReviewStatus(
+        room.code,
+        player,
+        squareIdx,
+        'queried',
+        cleanNote,
+      );
       setQueryingSquareIdx(null);
       setSquareQueryNote('');
-      setActionNote(
-        `Sent a query to ${player.name} on square ${String(squareIdx + 1).padStart(2, '0')}. It stays marked "Queried · Awaiting reply" until they respond.`,
-      );
+      if (clearedBoardRejection) {
+        setActionNote(
+          `Sent a query on square ${String(squareIdx + 1).padStart(2, '0')} and removed the whole-board Rejected stamp. ${player.name}'s board is now Submitted · Awaiting review.`,
+        );
+      } else if (reopenedApprovedBoard) {
+        setActionNote(
+          `Sent a query to ${player.name} on square ${String(squareIdx + 1).padStart(2, '0')} and moved their board back to Submitted · Awaiting review.`,
+        );
+      } else {
+        setActionNote(
+          `Sent a query to ${player.name} on square ${String(squareIdx + 1).padStart(2, '0')}. It stays marked "Queried · Awaiting reply" until they respond.`,
+        );
+      }
       onCelebrate(`Query sent to ${player.name}!`);
     } catch (err) {
       setActionError(formatFirestoreUserMessage(err));
@@ -878,25 +945,6 @@ export function CoordinatorDrawer({
       });
     } finally {
       setResendingLinkPlayerId(null);
-    }
-  };
-
-  const handleSaveQuorum = async (rawValue: string) => {
-    setSavingQuorum(true);
-    setActionError(null);
-    setActionNote(null);
-    try {
-      const nextVal = rawValue === 'default' ? null : Number(rawValue);
-      await updateRoomTribunalQuorum(room.code, nextVal);
-      setActionNote(
-        nextVal === null
-          ? 'Tribunal quorum reset to default (majority or 3+ votes).'
-          : `Tribunal quorum set to ${nextVal} ${nextVal === 1 ? 'vote' : 'votes'}.`,
-      );
-    } catch (err) {
-      setActionError(formatFirestoreUserMessage(err));
-    } finally {
-      setSavingQuorum(false);
     }
   };
 
@@ -992,80 +1040,6 @@ export function CoordinatorDrawer({
       setActionError(formatFirestoreUserMessage(err));
     } finally {
       setClaimBusyKey(null);
-    }
-  };
-
-  const handleReferToTribunal = async (
-    player: Player,
-    squareIndex: number,
-    guessText: string,
-    kind: 'bingo_claim' | 'card_challenge' = 'bingo_claim',
-    reasonText?: string,
-  ) => {
-    const key = `${player.id}:${squareIndex}`;
-    setClaimBusyKey(key);
-    setActionError(null);
-    setActionNote(null);
-    try {
-      const actor =
-        allKnownPlayers.find((p) => p.id === currentPlayerId) ??
-        (activeVicePlayer && isActiveViceCaptain(room, currentPlayerId)
-          ? activeVicePlayer
-          : originalCaptainPlayer);
-      const squareId = player.guesses[squareIndex]?.id ?? `sq-${squareIndex + 1}`;
-      const disputeId = await createDispute(room.code, {
-        source: 'captain_referral',
-        kind,
-        raisedByPlayerId: actor?.id ?? null,
-        raisedByName: actor?.name || 'Group Admin',
-        raisedByAvatar: actor?.photoUrl ?? null,
-        targetPlayerId: player.id,
-        targetPlayerName: player.name,
-        squareIndex,
-        squareId,
-        predictionText: guessText.trim(),
-        reason:
-          reasonText ??
-          'Referred by Group Admin for a group Tribunal vote.',
-      });
-      setExpandedReviewKey(null);
-      setActionNote(
-        `Sent ${player.name}'s ${kind === 'card_challenge' ? 'prediction' : 'claim'} to the Disputes Tribunal for a group vote.`,
-      );
-      if (onOpenTribunalDispute) {
-        onOpenTribunalDispute(disputeId);
-        onClose();
-      }
-    } catch (err) {
-      setActionError(formatFirestoreUserMessage(err));
-    } finally {
-      setClaimBusyKey(null);
-    }
-  };
-
-  const handleResolveEscalated = async (dispute: Dispute, decision: 'keep' | 'remove') => {
-    setEscalatedBusyId(dispute.id);
-    setActionError(null);
-    setActionNote(null);
-    try {
-      const actor =
-        allKnownPlayers.find((p) => p.id === currentPlayerId) ??
-        (activeVicePlayer && isActiveViceCaptain(room, currentPlayerId)
-          ? activeVicePlayer
-          : originalCaptainPlayer);
-      const outcome = await resolveEscalatedDispute(
-        room.code,
-        dispute,
-        decision,
-        actor?.name || 'Group Admin',
-      );
-      const label = getDisputeOutcomeLabel(outcome);
-      setActionNote(`Escalated dispute resolved: ${label}.`);
-      onCelebrate(`Admin tie-breaker: ${label}.`);
-    } catch (err) {
-      setActionError(formatFirestoreUserMessage(err));
-    } finally {
-      setEscalatedBusyId(null);
     }
   };
 
@@ -1472,7 +1446,8 @@ export function CoordinatorDrawer({
     }
   };
 
-  const reviewsTabBadgeCount = reviewBoardsBadgeCount + approvalsBadgeCount;
+  void reviewBoardsBadgeCount;
+  void approvalsBadgeCount;
 
   const headerTitle = !unlocked
     ? 'Admin Page'
@@ -1543,65 +1518,6 @@ export function CoordinatorDrawer({
               <X className="w-5 h-5" aria-hidden="true" />
             </button>
           </div>
-
-          {/* Two Clear Admin Tabs */}
-          {unlocked && !selectedBoardPlayer && (
-            <div
-              role="tablist"
-              aria-label="Admin sections"
-              className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-canvas border border-line"
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={adminTab === 'reviews'}
-                onClick={() => {
-                  setActionError(null);
-                  setActionNote(null);
-                  setAdminTab('reviews');
-                  setView('menu');
-                }}
-                className={`min-h-[38px] px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap ${
-                  adminTab === 'reviews'
-                    ? 'bg-gold text-gold-ink'
-                    : 'text-ink-muted hover:text-ink'
-                }`}
-              >
-                <span className="truncate">Reviews &amp; Approvals</span>
-                {reviewsTabBadgeCount > 0 && (
-                  <span
-                    className={`inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-bold font-tabular leading-none shrink-0 ${
-                      adminTab === 'reviews'
-                        ? 'bg-gold-ink text-gold'
-                        : 'bg-gold text-gold-ink'
-                    }`}
-                  >
-                    {reviewsTabBadgeCount}
-                  </span>
-                )}
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={adminTab === 'group-admin'}
-                onClick={() => {
-                  setActionError(null);
-                  setActionNote(null);
-                  setReminderError(null);
-                  setReminderSuccess(null);
-                  setAdminTab('group-admin');
-                  setView('menu');
-                }}
-                className={`min-h-[38px] px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap ${
-                  adminTab === 'group-admin'
-                    ? 'bg-gold text-gold-ink'
-                    : 'text-ink-muted hover:text-ink'
-                }`}
-              >
-                <span className="truncate">Group Admin</span>
-              </button>
-            </div>
-          )}
         </div>
 
         {/* Body */}
@@ -1680,56 +1596,111 @@ export function CoordinatorDrawer({
                 </p>
               )}
 
-              {/* TAB 1: REVIEWS & APPROVALS */}
-              {adminTab === 'reviews' && !selectedBoardPlayer && (
+              {/* SINGLE UNIFIED ADMIN PAGE */}
+              {!selectedBoardPlayer && (
                 <>
-                  {adminSummary && onRefreshAdminSummary && onSelectAdminItem && (
-                    <PendingTasksStrip
-                      summary={adminSummary}
-                      loading={adminSummaryLoading}
-                      currentRoomCode={room.code}
-                      onRefresh={onRefreshAdminSummary}
-                      onSelectItem={onSelectAdminItem}
-                    />
-                  )}
-
-                  {activeLeaderMissingEmail && activeLeaderPlayer && (
-                    <form
-                      onSubmit={(e) => void handleSaveCaptainEmail(e)}
-                      className="rounded-2xl bg-amber-bg/80 border border-amber-line p-3.5 space-y-2.5"
-                      noValidate
-                    >
-                      <div className="flex items-start gap-2.5">
-                        <Mail className="w-4 h-4 text-amber-ink shrink-0 mt-0.5" aria-hidden="true" />
-                        <p className="text-xs sm:text-sm text-amber-ink leading-snug">
-                          Add your email to get a summary when players, boards, or claims
-                          need {activeVicePlayer ? 'Co-admin' : 'Admin'} review.
-                        </p>
-                      </div>
-                      <div className="flex flex-col sm:flex-row gap-2">
-                        <input
-                          type="email"
-                          required
-                          maxLength={LIMITS.PLAYER_EMAIL_MAX}
-                          value={captainEmailDraft}
-                          onChange={(e) => setCaptainEmailDraft(e.target.value)}
-                          placeholder="you@example.com"
-                          aria-label="Admin email address for review digests"
-                          className="flex-1 min-h-[38px] px-3 py-1.5 rounded-xl bg-canvas border border-line-strong text-xs sm:text-sm text-ink placeholder:text-ink-subtle focus:outline-none focus:border-gold"
-                        />
-                        <button
-                          type="submit"
-                          disabled={savingCaptainEmail || !captainEmailDraft.trim()}
-                          className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-gold text-gold-ink text-xs font-semibold hover:bg-gold-hover disabled:opacity-55 inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
+                  {/* Compact Pending Queries & Rejections Strip */}
+                  <section
+                    aria-label="Pending queries and rejections"
+                    className="rounded-2xl bg-canvas/75 border border-line p-2.5 space-y-2"
+                  >
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const first = pendingQueries[0];
+                          if (!first) return;
+                          setActionError(null);
+                          setActionNote(null);
+                          setSelectedTribunalSquareIdx(first.firstSquareIdx);
+                          setRejectingSquareIdx(null);
+                          setSquareRejectNote('');
+                          setQueryingSquareIdx(null);
+                          setSquareQueryNote('');
+                          setSelectedBoardId(first.player.id);
+                        }}
+                        disabled={pendingQueriesCount === 0}
+                        className="min-h-[40px] px-2.5 py-1.5 rounded-xl bg-surface/85 border border-line hover:border-amber-line disabled:opacity-65 disabled:cursor-default transition-colors flex items-center justify-between gap-1.5"
+                      >
+                        <span className="flex items-center gap-1 min-w-0">
+                          <MessageSquare className="w-3.5 h-3.5 text-amber-ink shrink-0" aria-hidden="true" />
+                          <span className="text-[11px] font-medium text-ink-muted truncate">Queries</span>
+                        </span>
+                        <span
+                          className={`text-xs font-bold font-tabular shrink-0 ${
+                            pendingQueriesCount > 0 ? 'text-amber-ink' : 'text-ink-subtle'
+                          }`}
                         >
-                          {savingCaptainEmail && (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
-                          )}
-                          <span>Save Email</span>
-                        </button>
+                          {pendingQueriesCount}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const first = pendingRejections[0];
+                          if (!first) return;
+                          setActionError(null);
+                          setActionNote(null);
+                          setSelectedTribunalSquareIdx(first.firstSquareIdx);
+                          setRejectingSquareIdx(null);
+                          setSquareRejectNote('');
+                          setQueryingSquareIdx(null);
+                          setSquareQueryNote('');
+                          setSelectedBoardId(first.player.id);
+                        }}
+                        disabled={pendingRejectionsCount === 0}
+                        className="min-h-[40px] px-2.5 py-1.5 rounded-xl bg-surface/85 border border-line hover:border-rose-line disabled:opacity-65 disabled:cursor-default transition-colors flex items-center justify-between gap-1.5"
+                      >
+                        <span className="flex items-center gap-1 min-w-0">
+                          <Ban className="w-3.5 h-3.5 text-rose-accent shrink-0" aria-hidden="true" />
+                          <span className="text-[11px] font-medium text-ink-muted truncate">Rejections</span>
+                        </span>
+                        <span
+                          className={`text-xs font-bold font-tabular shrink-0 ${
+                            pendingRejectionsCount > 0 ? 'text-rose-accent' : 'text-ink-subtle'
+                          }`}
+                        >
+                          {pendingRejectionsCount}
+                        </span>
+                      </button>
+
+                      <div className="min-h-[40px] px-2.5 py-1.5 rounded-xl bg-surface/85 border border-line flex items-center justify-between gap-1.5">
+                        <span className="flex items-center gap-1 min-w-0">
+                          <UserPlus className="w-3.5 h-3.5 text-pine-ink shrink-0" aria-hidden="true" />
+                          <span className="text-[11px] font-medium text-ink-muted truncate">Joins</span>
+                        </span>
+                        <span
+                          className={`text-xs font-bold font-tabular shrink-0 ${
+                            pendingJoinRequests.length > 0 ? 'text-gold-bright' : 'text-ink-subtle'
+                          }`}
+                        >
+                          {pendingJoinRequests.length}
+                        </span>
                       </div>
-                    </form>
-                  )}
+                    </div>
+                  </section>
+
+                  {adminSummary &&
+                    adminSummary.managedGroupCount > 1 &&
+                    onRefreshAdminSummary &&
+                    onSelectAdminItem && (
+                      <PendingTasksStrip
+                        summary={adminSummary}
+                        loading={adminSummaryLoading}
+                        currentRoomCode={room.code}
+                        onRefresh={onRefreshAdminSummary}
+                        onSelectItem={onSelectAdminItem}
+                      />
+                    )}
+
+                  {/* Primary Admin email is optional — never nag or require email to run a group. */}
+                  {void activeLeaderMissingEmail}
+                  {void handleSaveCaptainEmail}
+                  {void captainEmailDraft}
+                  {void savingCaptainEmail}
+                  {void syncCaptainPendingAlertToOutbox}
+                  {void reminderEligiblePlayers}
 
                   {/* Pending Member Approvals */}
                   <div className="space-y-2.5">
@@ -1874,44 +1845,64 @@ export function CoordinatorDrawer({
                     )}
                   </div>
 
-                  {/* Submitted Boards for Square-by-Square Review */}
+                  {/* Active Queries & Rejections */}
                   <div className="pt-4 border-t border-line space-y-2.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-subtle font-tabular flex items-center gap-1.5">
-                        <ClipboardCheck className="w-3.5 h-3.5 text-gold shrink-0" aria-hidden="true" />
-                        <span>Boards Awaiting Review ({pendingSubmittedBoards.length})</span>
-                      </h3>
-                      <div className="flex items-center gap-2">
-                        {canReviewBoards && pendingSubmittedBoards.length > 0 && (
-                          <button
-                            type="button"
-                            disabled={bulkBusy}
-                            onClick={() =>
-                              setBulkConfirmState({
-                                kind: 'boards',
-                                count: pendingSubmittedBoards.length,
-                              })
-                            }
-                            className="min-h-[30px] px-2.5 py-1 rounded-lg bg-gold text-gold-ink text-[11px] font-semibold hover:bg-gold-hover disabled:opacity-60 inline-flex items-center gap-1 font-tabular"
-                          >
-                            <Check className="w-3 h-3 shrink-0" aria-hidden="true" />
-                            <span>Approve All ({pendingSubmittedBoards.length})</span>
-                          </button>
-                        )}
-                      </div>
-                    </div>
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-subtle font-tabular flex items-center gap-1.5">
+                      <ClipboardCheck className="w-3.5 h-3.5 text-gold shrink-0" aria-hidden="true" />
+                      <span>Active Queries &amp; Rejections ({pendingQueries.length + pendingRejections.length})</span>
+                    </h3>
                     {!canReviewBoards ? (
                       <p className="text-xs text-ink-subtle rounded-xl bg-canvas/55 border border-line px-3.5 py-2.5">
-                        Board reviews are not delegated to you by the Group Admin.
+                        Query &amp; reject powers are not delegated to you by the Group Admin.
                       </p>
                     ) : (
                       <>
-                        {pendingSubmittedBoards.length === 0 ? (
+                        {pendingQueries.length === 0 &&
+                        pendingRejections.length === 0 &&
+                        pendingSubmittedBoards.length === 0 &&
+                        rejectedBoardsList.length === 0 ? (
                           <p className="text-xs text-ink-subtle rounded-xl bg-canvas/45 border border-line/80 px-3.5 py-2.5">
-                            No submitted bingo cards waiting for review right now.
+                            No open queries or rejected cards. Tap any player below to query, reject, or recover their link.
                           </p>
                         ) : (
                           <ul className="space-y-2">
+                            {pendingQueries.map((item) => (
+                              <li key={`query:${item.player.id}`}>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setActionError(null);
+                                    setActionNote(null);
+                                    setSelectedTribunalSquareIdx(item.firstSquareIdx);
+                                    setRejectingSquareIdx(null);
+                                    setSquareRejectNote('');
+                                    setQueryingSquareIdx(null);
+                                    setSquareQueryNote('');
+                                    setSelectedBoardId(item.player.id);
+                                  }}
+                                  className="w-full px-3.5 py-3 rounded-2xl bg-amber-bg/45 border border-amber-line/80 hover:border-gold/70 hover:bg-amber-bg/65 transition-colors flex items-center gap-3 text-left"
+                                >
+                                  <PlayerAvatar name={item.player.name} photoUrl={item.player.photoUrl} size="sm" />
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <p className="text-sm font-semibold text-ink truncate">
+                                        {item.player.name}
+                                      </p>
+                                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-bg border border-amber-line text-[10px] font-semibold text-amber-ink leading-none">
+                                        <MessageSquare className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                                        <span>
+                                          {item.squareCount} {item.squareCount === 1 ? 'query' : 'queries'}
+                                        </span>
+                                      </span>
+                                    </div>
+                                    <p className="text-xs text-ink-subtle font-tabular mt-0.5">
+                                      Tap to view reply, clear flag, or reject
+                                    </p>
+                                  </div>
+                                  <ChevronRight className="w-4 h-4 text-ink-subtle shrink-0" aria-hidden="true" />
+                                </button>
+                              </li>
+                            ))}
                             {pendingSubmittedBoards.map((player) => {
                               const writtenCount = countWritten(player.guesses);
                               const flagCount = player.factCheckFlags?.length ?? 0;
@@ -1965,12 +1956,57 @@ export function CoordinatorDrawer({
                                 </li>
                               );
                             })}
+                            {rejectedBoardsList.map((player) => {
+                              const writtenCount = countWritten(player.guesses);
+                              const boardSummary = summarizeBoardReview(player.guesses, false);
+                              const hasSquareStatuses =
+                                boardSummary.approved > 0 ||
+                                boardSummary.queried > 0 ||
+                                boardSummary.rejected > 0 ||
+                                boardSummary.tribunal > 0;
+                              return (
+                                <li key={player.id}>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setActionError(null);
+                                      setActionNote(null);
+                                      setSelectedTribunalSquareIdx(0);
+                                      setRejectingSquareIdx(null);
+                                      setSquareRejectNote('');
+                                      setQueryingSquareIdx(null);
+                                      setSquareQueryNote('');
+                                      setSelectedBoardId(player.id);
+                                    }}
+                                    className="w-full px-3.5 py-3 rounded-2xl bg-rose-bg/35 border border-rose-line/80 hover:border-gold/70 hover:bg-rose-bg/55 transition-colors flex items-center gap-3 text-left"
+                                  >
+                                    <PlayerAvatar name={player.name} photoUrl={player.photoUrl} size="sm" />
+                                    <div className="min-w-0 flex-1">
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <p className="text-sm font-semibold text-ink truncate">
+                                          {player.name}
+                                        </p>
+                                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-rose-bg border border-rose-line text-[10px] font-semibold text-rose-accent leading-none">
+                                          <Ban className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                                          <span>Rejected · Tap to amend</span>
+                                        </span>
+                                      </div>
+                                      <p className="text-xs text-ink-subtle font-tabular mt-0.5">
+                                        {hasSquareStatuses
+                                          ? boardSummary.progressLabel
+                                          : `${writtenCount}/${squareCount} squares · Tap to inspect & update`}
+                                      </p>
+                                    </div>
+                                    <ChevronRight className="w-4 h-4 text-ink-subtle shrink-0" aria-hidden="true" />
+                                  </button>
+                                </li>
+                              );
+                            })}
                           </ul>
                         )}
 
                         {(pendingClaims.length > 0 ||
                           pendingReplacements.length > 0 ||
-                          escalatedDisputes.length > 0 ||
                           approvedBoardsList.length > 0) && (
                           <button
                             type="button"
@@ -1978,11 +2014,9 @@ export function CoordinatorDrawer({
                             className="w-full min-h-[38px] px-3 py-2 rounded-xl bg-canvas/70 border border-line hover:border-gold/50 text-xs font-medium text-ink-muted hover:text-gold-bright transition-colors flex items-center justify-between gap-2"
                           >
                             <span>
-                              {pendingClaims.length > 0 ||
-                              pendingReplacements.length > 0 ||
-                              escalatedDisputes.length > 0
-                                ? `More review items (${pendingClaims.length + pendingReplacements.length + escalatedDisputes.length} pending · ${approvedBoardsList.length} approved)`
-                                : `View approved & draft boards (${approvedBoardsList.length} approved · ${unsubmittedBoardsList.length} draft)`}
+                              {pendingClaims.length > 0 || pendingReplacements.length > 0
+                                ? `More review items (${pendingClaims.length + pendingReplacements.length} pending · ${approvedBoardsList.length} approved)`
+                                : `View live & draft boards (${approvedBoardsList.length} live · ${unsubmittedBoardsList.length} draft)`}
                             </span>
                             <ChevronDown
                               className={`w-4 h-4 shrink-0 transition-transform ${showAllBoardsDetail ? 'rotate-180 text-gold-bright' : ''}`}
@@ -1994,11 +2028,11 @@ export function CoordinatorDrawer({
                     )}
                   </div>
 
-                  {/* Quick Link Recovery (Approved Players List) */}
+                  {/* Quick Link Recovery & Card Inspection */}
                   <div className="pt-4 border-t border-line">
                     <div className="flex items-center justify-between gap-2 mb-2.5">
                       <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-subtle font-tabular">
-                        Approved Players &amp; Link Recovery ({sortedApproved.length})
+                        Players · Query, Reject &amp; Recover Link ({sortedApproved.length})
                       </h3>
                       {!currentPlayerId && originalCaptainPlayer && (
                         <button
@@ -2030,7 +2064,22 @@ export function CoordinatorDrawer({
                               key={player.id}
                               className="px-3.5 py-2.5 space-y-2"
                             >
-                              <div className="flex items-center justify-between gap-2.5">
+                              <button
+                                type="button"
+                                disabled={!canReviewBoards || (stageInfo.stage !== 'approved' && stageInfo.stage !== 'submitted' && stageInfo.stage !== 'rejected')}
+                                onClick={() => {
+                                  if (!canReviewBoards) return;
+                                  setActionError(null);
+                                  setActionNote(null);
+                                  setSelectedTribunalSquareIdx(0);
+                                  setRejectingSquareIdx(null);
+                                  setSquareRejectNote('');
+                                  setQueryingSquareIdx(null);
+                                  setSquareQueryNote('');
+                                  setSelectedBoardId(player.id);
+                                }}
+                                className="w-full flex items-center justify-between gap-2.5 text-left rounded-xl transition-colors enabled:hover:text-gold-bright disabled:cursor-default"
+                              >
                                 <div className="flex items-center gap-2.5 min-w-0">
                                   <PlayerAvatar
                                     name={player.name}
@@ -2055,7 +2104,7 @@ export function CoordinatorDrawer({
                                   {stageInfo.stage === 'approved' ? (
                                     <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-gold-soft border border-gold/55 text-gold-bright font-semibold whitespace-nowrap">
                                       <Check className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-                                      <span>Approved</span>
+                                      <span>Live</span>
                                     </span>
                                   ) : stageInfo.stage === 'submitted' ? (
                                     <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-bg border border-amber-line text-amber-ink font-semibold whitespace-nowrap">
@@ -2076,7 +2125,7 @@ export function CoordinatorDrawer({
                                     </span>
                                   )}
                                 </div>
-                              </div>
+                              </button>
                               <div className="flex flex-wrap items-center justify-between gap-2 pl-8">
                                 <div className="flex items-center gap-1.5">
                                   <button
@@ -2142,11 +2191,13 @@ export function CoordinatorDrawer({
                 </>
               )}
 
-              {/* REVIEW BOARDS — INDIVIDUAL PLAYER FULL CARD VIEW */}
-              {adminTab === 'reviews' && selectedBoardPlayer && (() => {
+              {/* INDIVIDUAL PLAYER CARD — Query / Reject / Clear Flag */}
+              {selectedBoardPlayer && (() => {
                 const isBusy = busyId === selectedBoardPlayer.id || returningFlaggedBoard;
                 const isSelf = isSelfRow(selectedBoardPlayer);
-                const isBoardAlreadyApproved = isPlayerBoardApproved(selectedBoardPlayer);
+                const isBoardRejected = selectedBoardPlayer.boardStatus === 'rejected';
+                const isBoardAlreadyApproved =
+                  !isBoardRejected && isPlayerBoardApproved(selectedBoardPlayer);
                 const reviewSummary = summarizeBoardReview(
                   selectedBoardPlayer.guesses,
                   isBoardAlreadyApproved,
@@ -2171,7 +2222,12 @@ export function CoordinatorDrawer({
                             {selectedBoardPlayer.name}
                             {isSelf && <span className="font-normal text-gold-bright"> (You)</span>}
                           </p>
-                          {isBoardAlreadyApproved ? (
+                          {isBoardRejected ? (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-rose-bg border border-rose-line text-[10px] font-semibold text-rose-accent whitespace-nowrap">
+                              <Ban className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                              <span>Rejected · Amending squares clears stamp</span>
+                            </span>
+                          ) : isBoardAlreadyApproved ? (
                             <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-gold-soft border border-gold/55 text-[10px] font-semibold text-gold-bright whitespace-nowrap">
                               <Check className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
                               <span>Approved</span>
@@ -2250,8 +2306,7 @@ export function CoordinatorDrawer({
                                       )}
                                       {sqReviewStatus === 'tribunal' && (
                                         <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-bg border border-amber-line text-[10px] font-semibold text-amber-ink whitespace-nowrap">
-                                          <Gavel className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-                                          <span>Sent to Tribunal</span>
+                                          <span>Flagged (legacy)</span>
                                         </span>
                                       )}
                                       {sqReviewStatus === 'pending' && hasText && (
@@ -2295,37 +2350,21 @@ export function CoordinatorDrawer({
                       </ul>
 
                       <p className="text-xs text-ink-subtle">
-                        Tap a square to select it, then choose Approve, Query Player, or Send to Tribunal.
+                        Tap any square to amend its decision anytime — Approve, Query Player, or Reject.
                       </p>
 
-                      {/* Per-Square Action Bar */}
-                      {selectedHasText && !isBoardAlreadyApproved && (
+                      {/* Per-Square Action Bar — Always Editable for Admin / Co-admin */}
+                      {selectedHasText && (
                         <div className="rounded-2xl bg-surface-muted/65 border border-line-strong p-3 space-y-2.5">
                           <div className="flex items-center justify-between gap-2">
                             <p className="text-xs font-semibold text-ink font-tabular">
                               Square {String(selectedTribunalSquareIdx + 1).padStart(2, '0')} selected
                             </p>
-                            {!isSelf && (
-                              <button
-                                type="button"
-                                disabled={isBusy || isSelectedSqBusy}
-                                onClick={() => {
-                                  setQueryingSquareIdx(null);
-                                  setSquareQueryNote('');
-                                  setRejectingSquareIdx(
-                                    rejectingSquareIdx === selectedTribunalSquareIdx
-                                      ? null
-                                      : selectedTribunalSquareIdx,
-                                  );
-                                  setSquareRejectNote(selectedGuess?.reviewNote ?? '');
-                                }}
-                                className="text-[11px] font-medium text-rose-accent/90 hover:text-rose-accent hover:underline underline-offset-2 disabled:opacity-50"
-                              >
-                                Reject square
-                              </button>
-                            )}
+                            <span className="text-[11px] font-medium text-ink-subtle capitalize">
+                              Current: {selectedSquareStatus === 'tribunal' ? 'Flagged' : selectedSquareStatus}
+                            </span>
                           </div>
-                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          <div className="grid grid-cols-3 gap-2">
                             <button
                               type="button"
                               disabled={isBusy || isSelectedSqBusy || selectedSquareStatus === 'approved'}
@@ -2335,14 +2374,18 @@ export function CoordinatorDrawer({
                                   selectedTribunalSquareIdx,
                                 )
                               }
-                              className="min-h-[40px] px-3 py-2 rounded-xl bg-pine-soft/90 border border-pine-line text-pine-ink text-xs font-semibold hover:bg-pine-soft disabled:opacity-50 transition-colors inline-flex items-center justify-center gap-1.5"
+                              className="min-h-[40px] px-2.5 py-2 rounded-xl bg-pine-soft/90 border border-pine-line text-pine-ink text-xs font-semibold hover:bg-pine-soft disabled:opacity-50 transition-colors inline-flex items-center justify-center gap-1.5"
                             >
                               {isSelectedSqBusy ? (
                                 <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
                               ) : (
                                 <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                               )}
-                              <span>Approve</span>
+                              <span>
+                                {selectedSquareStatus === 'queried' || selectedSquareStatus === 'rejected'
+                                  ? 'Clear Flag'
+                                  : 'OK / Clear'}
+                              </span>
                             </button>
                             <button
                               type="button"
@@ -2361,29 +2404,32 @@ export function CoordinatorDrawer({
                                     : '',
                                 );
                               }}
-                              className="min-h-[40px] px-3 py-2 rounded-xl bg-amber-bg border border-amber-line text-amber-ink text-xs font-semibold hover:bg-amber-bg/80 disabled:opacity-50 transition-colors inline-flex items-center justify-center gap-1.5"
+                              className="min-h-[40px] px-2.5 py-2 rounded-xl bg-amber-bg border border-amber-line text-amber-ink text-xs font-semibold hover:bg-amber-bg/80 disabled:opacity-50 transition-colors inline-flex items-center justify-center gap-1.5"
                             >
                               <MessageSquare className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                               <span>Query Player</span>
                             </button>
                             <button
                               type="button"
-                              disabled={
-                                isBusy ||
-                                isSelectedSqBusy ||
-                                selectedSquareStatus === 'tribunal'
-                              }
-                              onClick={() =>
-                                void handleSendReviewSquareToTribunal(
-                                  selectedBoardPlayer,
-                                  selectedTribunalSquareIdx,
-                                  selectedGuess.text,
-                                )
-                              }
-                              className="min-h-[40px] px-3 py-2 rounded-xl bg-canvas border border-line-strong text-ink text-xs font-semibold hover:border-gold/60 hover:text-gold-bright disabled:opacity-50 transition-colors inline-flex items-center justify-center gap-1.5"
+                              disabled={isBusy || isSelectedSqBusy || isSelf}
+                              onClick={() => {
+                                setQueryingSquareIdx(null);
+                                setSquareQueryNote('');
+                                setRejectingSquareIdx(
+                                  rejectingSquareIdx === selectedTribunalSquareIdx
+                                    ? null
+                                    : selectedTribunalSquareIdx,
+                                );
+                                setSquareRejectNote(
+                                  selectedSquareStatus === 'rejected'
+                                    ? selectedGuess?.reviewNote ?? ''
+                                    : '',
+                                );
+                              }}
+                              className="min-h-[40px] px-2.5 py-2 rounded-xl bg-rose-bg border border-rose-line text-rose-accent text-xs font-semibold hover:bg-rose-bg/80 disabled:opacity-50 transition-colors inline-flex items-center justify-center gap-1.5"
                             >
-                              <Gavel className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                              <span>Send to Tribunal</span>
+                              <Ban className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                              <span>Reject</span>
                             </button>
                           </div>
 
@@ -2526,7 +2572,7 @@ export function CoordinatorDrawer({
                         </button>
                       ) : (
                         <>
-                          {reviewSummary.rejected > 0 && (
+                          {reviewSummary.rejected > 0 && !isBoardRejected && (
                             <button
                               type="button"
                               disabled={isBusy}
@@ -2568,7 +2614,7 @@ export function CoordinatorDrawer({
               })()}
 
               {/* EXTRA REVIEW DETAILS (Claims, Replacements, Escalated Ties, Approved & Draft Boards) */}
-              {adminTab === 'reviews' && !selectedBoardPlayer && showAllBoardsDetail && canReviewBoards && (
+              {!selectedBoardPlayer && showAllBoardsDetail && canReviewBoards && (
                 <div className="space-y-6">
                   {/* Pending Submitted Boards */}
                   <div>
@@ -2771,76 +2817,6 @@ export function CoordinatorDrawer({
                     </div>
                   )}
 
-                  {/* Escalated 50/50 Tribunal Disputes */}
-                  {escalatedDisputes.length > 0 && (
-                    <div className="pt-5 border-t border-line space-y-3">
-                      <h3 className="text-sm font-semibold text-ink font-tabular flex items-center gap-2">
-                        <Gavel className="w-4 h-4 text-amber-ink shrink-0" aria-hidden="true" />
-                        <span>Escalated Tribunal Ties ({escalatedDisputes.length})</span>
-                      </h3>
-                      <ul className="space-y-2.5">
-                        {escalatedDisputes.map((dispute) => {
-                          const isBusy = escalatedBusyId === dispute.id;
-                          const { keepCount, removeCount } = tallyDisputeVotes(dispute.votes);
-                          const removeLabel =
-                            dispute.kind === 'granted_bingo_challenge'
-                              ? 'Remove Claim'
-                              : 'Delete & Force Replacement';
-                          return (
-                            <li
-                              key={dispute.id}
-                              className="rounded-2xl bg-amber-bg/70 border border-amber-line p-3.5 space-y-2.5"
-                            >
-                              <div className="flex flex-wrap items-center justify-between gap-2">
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-canvas/80 border border-amber-line/80 text-[10px] font-semibold text-amber-ink uppercase tracking-wide">
-                                  50/50 Split ({keepCount}–{removeCount}) · {getDisputeKindLabel(dispute.kind)}
-                                </span>
-                                {onOpenTribunalDispute && (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      onOpenTribunalDispute(dispute.id);
-                                      onClose();
-                                    }}
-                                    className="text-[11px] font-semibold text-gold-bright hover:underline underline-offset-2"
-                                  >
-                                    View thread
-                                  </button>
-                                )}
-                              </div>
-                              <p className="text-xs text-ink-subtle">
-                                {dispute.targetPlayerName} · Square {String(dispute.squareIndex + 1).padStart(2, '0')}
-                              </p>
-                              <p className="text-sm font-medium text-ink leading-snug break-words">
-                                &ldquo;{dispute.predictionText}&rdquo;
-                              </p>
-                              <div className="flex flex-wrap items-center gap-2 pt-1">
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => void handleResolveEscalated(dispute, 'keep')}
-                                  className="flex-1 min-h-[38px] px-3 py-1.5 rounded-xl bg-gold text-gold-ink text-xs font-semibold hover:bg-gold-hover disabled:opacity-60 inline-flex items-center justify-center gap-1.5"
-                                >
-                                  {isBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />}
-                                  <span>Keep As Is</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => void handleResolveEscalated(dispute, 'remove')}
-                                  className="flex-1 min-h-[38px] px-3 py-1.5 rounded-xl bg-rose-bg border border-rose-line text-rose-accent text-xs font-semibold hover:bg-rose-accent hover:text-canvas disabled:opacity-60 inline-flex items-center justify-center gap-1.5"
-                                >
-                                  {isBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />}
-                                  <span>{removeLabel}</span>
-                                </button>
-                              </div>
-                            </li>
-                          );
-                        })}
-                      </ul>
-                    </div>
-                  )}
-
                   {/* Pending Bingo Claims */}
                   {pendingClaims.length > 0 && (
                     <div className="pt-5 border-t border-line space-y-3">
@@ -3024,22 +3000,6 @@ export function CoordinatorDrawer({
                                         <Ban className="w-3.5 h-3.5" aria-hidden="true" />
                                         <span>Reject</span>
                                       </button>
-                                      <button
-                                        type="button"
-                                        disabled={isBusy}
-                                        onClick={() =>
-                                          void handleReferToTribunal(
-                                            claim.player,
-                                            claim.squareIndex,
-                                            claim.guess.text,
-                                            'bingo_claim',
-                                          )
-                                        }
-                                        className="w-full sm:w-auto min-h-[38px] px-3 py-1.5 rounded-xl bg-canvas/80 border border-line-strong text-ink-muted text-xs font-medium hover:text-gold-bright hover:border-gold/55 disabled:opacity-60 inline-flex items-center justify-center gap-1.5"
-                                      >
-                                        <Gavel className="w-3.5 h-3.5" aria-hidden="true" />
-                                        <span>Send to Tribunal</span>
-                                      </button>
                                     </div>
                                   )}
                                 </div>
@@ -3203,23 +3163,6 @@ export function CoordinatorDrawer({
                                         <Ban className="w-3.5 h-3.5" aria-hidden="true" />
                                         <span>Reject</span>
                                       </button>
-                                      <button
-                                        type="button"
-                                        disabled={isBusy}
-                                        onClick={() =>
-                                          void handleReferToTribunal(
-                                            item.player,
-                                            item.squareIndex,
-                                            item.guess.text,
-                                            'card_challenge',
-                                            'Replacement prediction referred by Group Admin for a Tribunal vote.',
-                                          )
-                                        }
-                                        className="w-full sm:w-auto min-h-[38px] px-3 py-1.5 rounded-xl bg-canvas/80 border border-line-strong text-ink-muted text-xs font-medium hover:text-gold-bright hover:border-gold/55 disabled:opacity-60 inline-flex items-center justify-center gap-1.5"
-                                      >
-                                        <Gavel className="w-3.5 h-3.5" aria-hidden="true" />
-                                        <span>Send to Tribunal</span>
-                                      </button>
                                     </div>
                                   )}
                                 </div>
@@ -3231,36 +3174,32 @@ export function CoordinatorDrawer({
                     </div>
                   )}
 
-                  {/* Quick reminder nudge inside Review Boards if players haven't submitted */}
-                  {reminderEligiblePlayers.length > 0 && (
-                    <div className="pt-4 border-t border-line flex items-center justify-between gap-3">
-                      <p className="text-xs text-ink-subtle leading-snug">
-                        <span className="font-semibold text-ink font-tabular">
-                          {reminderEligiblePlayers.length}
-                        </span>{' '}
-                        approved {reminderEligiblePlayers.length === 1 ? 'player hasn’t' : 'players haven’t'}{' '}
-                        submitted yet.
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setReminderError(null);
-                          setReminderSuccess(null);
-                          setAdminTab('group-admin');
-                          setShowAllBoardsDetail(false);
-                        }}
-                        className="text-xs font-semibold text-gold-bright hover:underline underline-offset-2 whitespace-nowrap shrink-0"
-                      >
-                        Send reminder
-                      </button>
-                    </div>
-                  )}
                 </div>
               )}
 
-              {/* TAB 2: GROUP ADMIN (Editable Anytime) */}
-              {adminTab === 'group-admin' && !selectedBoardPlayer && (
-                <div className="space-y-6">
+              {/* SINGLE-PAGE COLLAPSIBLE: Group Settings & A3 Printout */}
+              {!selectedBoardPlayer && (
+                <div className="pt-4 border-t border-line space-y-4">
+                  <button
+                    type="button"
+                    aria-expanded={showGroupSettings}
+                    onClick={() => setShowGroupSettings((prev) => !prev)}
+                    className="w-full min-h-[42px] px-3.5 py-2.5 rounded-2xl bg-canvas/75 border border-line hover:border-gold/55 transition-colors flex items-center justify-between gap-2 text-left"
+                  >
+                    <span className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-ink-muted">
+                      <Printer className="w-3.5 h-3.5 text-gold shrink-0" aria-hidden="true" />
+                      <span>Group Settings, Dates &amp; A3 Printout</span>
+                    </span>
+                    <ChevronDown
+                      className={`w-4 h-4 text-ink-subtle transition-transform shrink-0 ${
+                        showGroupSettings ? 'rotate-180 text-gold-bright' : ''
+                      }`}
+                      aria-hidden="true"
+                    />
+                  </button>
+
+                  {showGroupSettings && (
+                  <div className="space-y-6">
                   {/* A3 Printout Export */}
                   <div className="rounded-2xl bg-canvas/75 border border-gold/40 p-4 space-y-3">
                     <div className="flex items-start gap-3">
@@ -3512,69 +3451,20 @@ export function CoordinatorDrawer({
                     )}
                   </div>
 
-                  {/* Send Reminder Now */}
-                  <div className="pt-5 border-t border-line space-y-3">
-                    <div className="flex items-start gap-2.5">
-                      <BellRing className="w-4 h-4 text-gold shrink-0 mt-0.5" aria-hidden="true" />
-                      <div className="min-w-0">
-                        <h3 className="text-sm font-semibold text-ink">
-                          Card Submission Reminders
-                        </h3>
-                        <p className="text-xs text-ink-subtle leading-relaxed mt-0.5">
-                          {reminderEligiblePlayers.length === 0
-                            ? 'Everyone approved with a saved email has already submitted their card.'
-                            : `Send a reminder email to ${reminderEligiblePlayers.length} approved ${
-                                reminderEligiblePlayers.length === 1 ? 'player' : 'players'
-                              } with a saved email who ${
-                                reminderEligiblePlayers.length === 1 ? "hasn't" : "haven't"
-                              } locked in their card yet.`}
-                        </p>
-                      </div>
+                  {/* Manual-only email policy note */}
+                  <div className="pt-5 border-t border-line">
+                    <div className="flex items-start gap-2.5 rounded-2xl bg-canvas/60 border border-line px-3.5 py-3">
+                      <Mail className="w-4 h-4 text-gold shrink-0 mt-0.5" aria-hidden="true" />
+                      <p className="text-xs text-ink-subtle leading-relaxed">
+                        Automated reminder and follow-up emails are turned off. Use{' '}
+                        <span className="font-medium text-ink-muted">Copy Link</span> or{' '}
+                        <span className="font-medium text-ink-muted">Resend Link</span> next to
+                        any player above for manual recovery—available to both Admins and Co-admins
+                        even if the primary Admin is locked out.
+                      </p>
                     </div>
-
-                    {reminderError && (
-                      <p
-                        role="alert"
-                        className="text-xs sm:text-sm text-rose-accent bg-rose-bg border border-rose-line rounded-xl px-3.5 py-2.5"
-                      >
-                        {reminderError}
-                      </p>
-                    )}
-
-                    {reminderSuccess && (
-                      <p
-                        role="status"
-                        className="text-xs sm:text-sm text-pine-ink bg-pine-soft border border-pine-line rounded-xl px-3.5 py-2.5 inline-flex items-center gap-2 w-full"
-                      >
-                        <Check className="w-4 h-4 shrink-0" aria-hidden="true" />
-                        <span>{reminderSuccess}</span>
-                      </p>
-                    )}
-
-                    <button
-                      type="button"
-                      disabled={sendingReminders || reminderEligiblePlayers.length === 0}
-                      onClick={() => void handleSendRemindersNow()}
-                      className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-surface-muted border border-gold/55 text-gold-bright text-sm font-semibold hover:bg-gold-soft disabled:opacity-45 disabled:cursor-not-allowed transition-colors inline-flex items-center justify-center gap-2"
-                    >
-                      {sendingReminders ? (
-                        <>
-                          <Loader2 className="w-4 h-4 animate-spin shrink-0" aria-hidden="true" />
-                          <span>Sending Reminders...</span>
-                        </>
-                      ) : (
-                        <>
-                          <Mail className="w-4 h-4 shrink-0" aria-hidden="true" />
-                          <span>
-                            Send Reminder Now
-                            {reminderEligiblePlayers.length > 0
-                              ? ` (${reminderEligiblePlayers.length})`
-                              : ''}
-                          </span>
-                        </>
-                      )}
-                    </button>
                   </div>
+                  {void BellRing}
 
                   {/* Crown Winner */}
                   <div className="pt-5 border-t border-line space-y-2.5">
@@ -3691,33 +3581,6 @@ export function CoordinatorDrawer({
                       </div>
                     )}
 
-                    <div className="space-y-2">
-                      <div className="flex items-baseline justify-between text-xs gap-2">
-                        <label htmlFor="captain-tribunal-quorum" className="font-semibold text-ink">
-                          Tribunal Voting Quorum
-                        </label>
-                        <span className="text-ink-subtle font-tabular">
-                          {room.tribunalQuorum ? `${room.tribunalQuorum} votes` : 'Default'}
-                        </span>
-                      </div>
-                      <select
-                        id="captain-tribunal-quorum"
-                        disabled={savingQuorum}
-                        value={room.tribunalQuorum ? String(room.tribunalQuorum) : 'default'}
-                        onChange={(e) => void handleSaveQuorum(e.target.value)}
-                        className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-canvas border border-line-strong text-xs sm:text-sm text-ink focus:outline-none focus:border-gold disabled:opacity-55"
-                      >
-                        <option value="default">Default (majority or 3+ votes)</option>
-                        <option value="2">2 votes minimum</option>
-                        <option value="3">3 votes minimum</option>
-                        <option value="4">4 votes minimum</option>
-                        <option value="5">5 votes minimum</option>
-                      </select>
-                      <p className="text-[11px] text-ink-subtle leading-snug">
-                        Prevents Tribunal cases from stalling on slow players. Admins can also close and rule at any time.
-                      </p>
-                    </div>
-
                   </div>
 
                   {/* Role Delegation (Admin / Co-admin) */}
@@ -3743,18 +3606,18 @@ export function CoordinatorDrawer({
                         [
                           {
                             key: 'approveMembers' as const,
-                            label: 'Approve new members',
-                            desc: 'Accept or decline pending join requests',
+                            label: 'Approve new members & recover links',
+                            desc: 'Let in pending joiners and copy or resend personal links',
                           },
                           {
                             key: 'reviewBoards' as const,
-                            label: 'Review & approve/reject bingo cards',
-                            desc: 'Approve, reject, or refer squares to the Tribunal',
+                            label: 'Query & reject squares or cards',
+                            desc: 'Send direct clarification queries or reject with a reason',
                           },
                           {
                             key: 'adjustDates' as const,
                             label: 'Adjust group dates & times',
-                            desc: 'Update start dates, deadlines, and send reminders',
+                            desc: 'Update start dates, deadlines, and group settings',
                           },
                         ] as const
                       ).map((item) => (
@@ -3891,6 +3754,8 @@ export function CoordinatorDrawer({
                     </p>
                   )}
                   </div>
+                  </div>
+                  )}
                 </div>
               )}
             </div>
@@ -3970,7 +3835,7 @@ export function CoordinatorDrawer({
               </div>
               <div className="px-5 py-4 text-sm text-ink-muted leading-relaxed">
                 Approve all {bulkConfirmState.count} pending items in one tap? You can still
-                dispute anything later via the Tribunal.
+                amend individual squares anytime in Admin.
               </div>
               <div className="px-5 py-3.5 border-t border-line bg-canvas/70 flex items-center justify-end gap-2.5">
                 <button

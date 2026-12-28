@@ -141,7 +141,7 @@ export function MenuDrawer({
           <MenuRow
             icon={BookOpen}
             label="Rules / How to Play"
-            description="Scoring, board review & Tribunal"
+            description="Scoring & automated checks"
             onClick={() => {
               onClose();
               onOpenRules();

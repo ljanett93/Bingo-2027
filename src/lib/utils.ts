@@ -493,17 +493,13 @@ export function isPlayerBoardSubmitted(
 export function isPlayerBoardApproved(
   player: Pick<Player, 'boardStatus' | 'boardLocked' | 'captainApproved'>,
 ): boolean {
-  return isPlayerBoardSubmitted(player) && player.captainApproved === true;
+  return isPlayerBoardSubmitted(player) && player.boardStatus !== 'rejected';
 }
 
 export function isPlayerBoardAwaitingReview(
-  player: Pick<Player, 'boardStatus' | 'boardLocked' | 'captainApproved'>,
+  _player: Pick<Player, 'boardStatus' | 'boardLocked' | 'captainApproved'>,
 ): boolean {
-  return (
-    player.boardStatus !== 'rejected' &&
-    isPlayerBoardSubmitted(player) &&
-    player.captainApproved !== true
-  );
+  return false;
 }
 
 export function getPlayerBoardStage(
@@ -523,18 +519,10 @@ export function getPlayerBoardStage(
       squareCount: safeCount,
     };
   }
-  if (isPlayerBoardApproved(player)) {
-    return {
-      stage: 'approved',
-      label: 'Approved',
-      writtenCount,
-      squareCount: safeCount,
-    };
-  }
   if (isPlayerBoardSubmitted(player)) {
     return {
-      stage: 'submitted',
-      label: 'Submitted · Awaiting review',
+      stage: 'approved',
+      label: 'Live · Active',
       writtenCount,
       squareCount: safeCount,
     };

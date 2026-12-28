@@ -1,14 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
-  AlertTriangle,
-  Check,
-  ChevronDown,
-  Clock,
   Flag,
-  Gavel,
   Loader2,
   MessageSquare,
   Paperclip,
+  Reply,
   Send,
   Trash2,
   X,
@@ -18,30 +14,21 @@ import {
   type BanterDraftQuote,
   type BanterMessage,
   type Dispute,
-  type DisputeVoteChoice,
   type Player,
   type Room,
 } from '../types/bingo';
 import {
-  castDisputeVote,
   deleteBanterMessage,
   postBanterMessage,
 } from '../lib/bingoService';
 import { formatFirestoreUserMessage } from '../lib/firebase';
 import {
   buildQuoteSnippet,
-  computeTribunalQuorum,
-  formatDeadlineRemaining,
   formatRelativeTime,
-  getDisputeKindLabel,
-  getDisputeOutcomeLabel,
-  getDisputeVoteLabels,
   getGuessStatus,
   getRoomWallRevealState,
-  tallyDisputeVotes,
 } from '../lib/utils';
 import { PlayerAvatar } from './PlayerAvatar';
-import { DisputeDetailView } from './TribunalView';
 
 interface BanterViewProps {
   room: Room;
@@ -63,8 +50,9 @@ interface BanterViewProps {
 }
 
 const DISPUTE_STARTERS = [
-  'Already happened!',
-  'Not legit!',
+  'Questioning this claim — proof?',
+  'Already happened?',
+  'Not quite yet!',
   'Bold call!',
 ] as const;
 
@@ -75,16 +63,16 @@ export function BanterView({
   messages,
   loading,
   error,
-  disputes,
-  disputesLoading,
-  disputesError,
-  selectedDisputeId,
-  onSelectDispute,
+  disputes: _disputes,
+  disputesLoading: _disputesLoading,
+  disputesError: _disputesError,
+  selectedDisputeId: _selectedDisputeId,
+  onSelectDispute: _onSelectDispute,
   coordinatorUnlocked,
   draftQuote,
   onSetDraftQuote,
   onClearDraftQuote,
-  onCelebrate,
+  onCelebrate: _onCelebrate,
 }: BanterViewProps) {
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
@@ -92,11 +80,9 @@ export function BanterView({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const [showResolvedCases, setShowResolvedCases] = useState(false);
-  const [inlineVotingId, setInlineVotingId] = useState<string | null>(null);
-  const [inlineVoteError, setInlineVoteError] = useState<string | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerPlayerId, setPickerPlayerId] = useState<string>('all');
+  const [replyTarget, setReplyTarget] = useState<BanterMessage | null>(null);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -108,14 +94,14 @@ export function BanterView({
     return () => window.clearInterval(id);
   }, []);
 
-  // Focus composer when arriving from a Group Wall dispute quote
+  // Focus composer when arriving from a Group Wall claim question or clicking Reply
   useEffect(() => {
-    if (draftQuote) {
+    if (draftQuote || replyTarget) {
       window.setTimeout(() => {
         inputRef.current?.focus();
       }, 60);
     }
-  }, [draftQuote]);
+  }, [draftQuote, replyTarget]);
 
   // Smoothly scroll to latest message when new messages arrive
   useEffect(() => {
@@ -142,16 +128,21 @@ export function BanterView({
     setSendError(null);
     try {
       await postBanterMessage(room.code, {
-        type: draftQuote ? 'dispute' : 'chat',
+        type: draftQuote && !replyTarget ? 'dispute' : 'chat',
         authorName: currentPlayer.name,
         authorAvatar: currentPlayer.photoUrl,
         playerId: currentPlayer.id,
         text: cleaned,
         quoteText: draftQuote ? draftQuote.quoteText : null,
+        replyToId: replyTarget ? replyTarget.id : null,
+        replyToAuthor: replyTarget ? replyTarget.authorName : null,
       });
       setText('');
       if (draftQuote) {
         onClearDraftQuote();
+      }
+      if (replyTarget) {
+        setReplyTarget(null);
       }
       window.setTimeout(() => {
         bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -181,51 +172,6 @@ export function BanterView({
     }
   };
 
-  const selectedDispute = useMemo(
-    () => (selectedDisputeId ? disputes.find((d) => d.id === selectedDisputeId) ?? null : null),
-    [disputes, selectedDisputeId],
-  );
-
-  useEffect(() => {
-    if (selectedDisputeId && !disputesLoading && !selectedDispute) {
-      onSelectDispute(null);
-    }
-  }, [selectedDisputeId, disputesLoading, selectedDispute, onSelectDispute]);
-
-  const activeDisputes = useMemo(
-    () =>
-      disputes
-        .filter((d) => d.status !== 'resolved')
-        .sort((a, b) => {
-          if (a.status !== b.status) {
-            return a.status === 'awaiting_captain' ? -1 : 1;
-          }
-          const aMs = a.createdAt ? a.createdAt.toMillis() : Number.MAX_SAFE_INTEGER;
-          const bMs = b.createdAt ? b.createdAt.toMillis() : Number.MAX_SAFE_INTEGER;
-          return bMs - aMs;
-        }),
-    [disputes],
-  );
-
-  const resolvedDisputes = useMemo(
-    () =>
-      disputes
-        .filter((d) => d.status === 'resolved')
-        .sort((a, b) => {
-          const aMs = a.resolvedAt
-            ? a.resolvedAt.toMillis()
-            : a.createdAt
-              ? a.createdAt.toMillis()
-              : 0;
-          const bMs = b.resolvedAt
-            ? b.resolvedAt.toMillis()
-            : b.createdAt
-              ? b.createdAt.toMillis()
-              : 0;
-          return bMs - aMs;
-        }),
-    [disputes],
-  );
 
   const { wallRevealed } = useMemo(
     () => getRoomWallRevealState(room, approvedPlayers),
@@ -272,47 +218,29 @@ export function BanterView({
     return items;
   }, [attachablePlayers, pickerPlayerId]);
 
-  const handleInlineVote = async (dispute: Dispute, choice: DisputeVoteChoice) => {
-    if (currentPlayer.status !== 'approved' || dispute.status !== 'open') return;
-    if (inlineVotingId || dispute.votes[currentPlayer.id] === choice) return;
-    setInlineVotingId(dispute.id);
-    setInlineVoteError(null);
-    try {
-      await castDisputeVote(room.code, dispute.id, currentPlayer.id, choice);
-      const labels = getDisputeVoteLabels(dispute.kind);
-      onCelebrate(`Voted ${labels[choice]} on ${dispute.targetPlayerName}'s square!`);
-    } catch (err) {
-      setInlineVoteError(
-        err instanceof Error && !err.message.startsWith('{')
-          ? err.message
-          : formatFirestoreUserMessage(err),
-      );
-    } finally {
-      setInlineVotingId(null);
+  const { topLevelMessages, repliesByParentId } = useMemo(() => {
+    const idSet = new Set(messages.map((m) => m.id));
+    const repliesMap = new Map<string, BanterMessage[]>();
+    const roots: BanterMessage[] = [];
+    for (const msg of messages) {
+      const parentId = msg.replyToId;
+      if (parentId && idSet.has(parentId) && msg.type !== 'system') {
+        const list = repliesMap.get(parentId) ?? [];
+        list.push(msg);
+        repliesMap.set(parentId, list);
+      } else {
+        roots.push(msg);
+      }
     }
-  };
-
-  if (selectedDispute) {
-    return (
-      <DisputeDetailView
-        room={room}
-        dispute={selectedDispute}
-        currentPlayer={currentPlayer}
-        approvedPlayers={approvedPlayers}
-        coordinatorUnlocked={coordinatorUnlocked}
-        backLabel="Back to Banter"
-        onBack={() => onSelectDispute(null)}
-        onCelebrate={onCelebrate}
-      />
-    );
-  }
+    return { topLevelMessages: roots, repliesByParentId: repliesMap };
+  }, [messages]);
 
   const remainingChars = LIMITS.MESSAGE_TEXT_MAX - text.length;
   const showCharCounter = text.length >= 210;
 
   return (
     <section
-      aria-label="Banter and Tribunal"
+      aria-label="Banter"
       className="flex flex-col min-h-[calc(100vh-12rem)]"
     >
       {/* Header */}
@@ -324,217 +252,11 @@ export function BanterView({
           <h1 className="text-2xl sm:text-3xl font-bold text-ink headline-balance">
             Banter
           </h1>
-          <p className="text-xs sm:text-sm text-ink-muted mt-1 font-tabular">
-            Group chat, live activity &amp; Tribunal rulings
-            {!disputesLoading && activeDisputes.length > 0 && (
-              <>
-                {' '}
-                · <span className="text-gold-bright font-semibold">{activeDisputes.length} open</span>
-              </>
-            )}
+          <p className="text-xs sm:text-sm text-ink-muted mt-1">
+            Open chat &amp; claim discussion — never freezes scoring
           </p>
         </div>
       </div>
-
-      {/* Pinned Active Tribunals Strip */}
-      {(disputesError || activeDisputes.length > 0 || resolvedDisputes.length > 0) && (
-        <div className="mb-5 rounded-2xl bg-surface/90 border border-line-strong p-3.5 sm:p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-xs sm:text-sm font-bold text-ink flex items-center gap-2 font-tabular">
-              <Gavel className="w-4 h-4 text-gold shrink-0" aria-hidden="true" />
-              <span>
-                Active Tribunals ({activeDisputes.length})
-              </span>
-            </h2>
-            {resolvedDisputes.length > 0 && (
-              <button
-                type="button"
-                aria-expanded={showResolvedCases}
-                onClick={() => setShowResolvedCases((prev) => !prev)}
-                className="inline-flex items-center gap-1 text-[11px] font-medium text-ink-muted hover:text-gold-bright transition-colors whitespace-nowrap"
-              >
-                <span>Resolved ({resolvedDisputes.length})</span>
-                <ChevronDown
-                  className={`w-3.5 h-3.5 transition-transform ${
-                    showResolvedCases ? 'rotate-180' : ''
-                  }`}
-                  aria-hidden="true"
-                />
-              </button>
-            )}
-          </div>
-
-          {disputesError && (
-            <p
-              role="alert"
-              className="text-xs text-rose-accent bg-rose-bg border border-rose-line rounded-xl px-3 py-2"
-            >
-              {disputesError}
-            </p>
-          )}
-          {inlineVoteError && (
-            <p
-              role="alert"
-              className="text-xs text-rose-accent bg-rose-bg border border-rose-line rounded-xl px-3 py-2"
-            >
-              {inlineVoteError}
-            </p>
-          )}
-
-          {activeDisputes.length === 0 ? (
-            <p className="text-xs text-ink-subtle">
-              No open Tribunal cases right now.
-            </p>
-          ) : (
-            <ul className="space-y-2.5">
-              {activeDisputes.map((dispute) => {
-                const { keepCount, removeCount, totalVotes } = tallyDisputeVotes(dispute.votes);
-                const quorum = computeTribunalQuorum(
-                  approvedPlayers.length,
-                  dispute.quorumVotes ?? room.tribunalQuorum,
-                );
-                const quorumMet = totalVotes >= quorum;
-                const deadline = formatDeadlineRemaining(dispute.deadlineAt, nowMs);
-                const voteLabels = getDisputeVoteLabels(dispute.kind);
-                const myVote = dispute.votes[currentPlayer.id] ?? null;
-                const isEscalated = dispute.status === 'awaiting_captain';
-                const canVoteInline =
-                  dispute.status === 'open' && currentPlayer.status === 'approved';
-                const isVotingThis = inlineVotingId === dispute.id;
-
-                return (
-                  <li
-                    key={dispute.id}
-                    className={`rounded-xl border p-3 space-y-2.5 ${
-                      isEscalated
-                        ? 'bg-amber-bg/45 border-amber-line'
-                        : 'bg-canvas/75 border-line'
-                    }`}
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-1.5">
-                      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                        {isEscalated ? (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-bg border border-amber-line text-[10px] font-semibold text-amber-ink leading-none whitespace-nowrap">
-                            <AlertTriangle className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-                            <span>50/50 · Admin call</span>
-                          </span>
-                        ) : (
-                          <span className="px-2 py-0.5 rounded-md bg-gold-soft/75 border border-gold/55 text-[10px] font-semibold text-gold-bright leading-none whitespace-nowrap">
-                            {getDisputeKindLabel(dispute.kind)}
-                          </span>
-                        )}
-                        {deadline && (
-                          <span
-                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[10px] font-medium leading-none whitespace-nowrap font-tabular ${
-                              deadline.expired
-                                ? 'bg-rose-bg border-rose-line text-rose-accent'
-                                : 'bg-surface border-line text-ink-muted'
-                            }`}
-                          >
-                            <Clock className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-                            <span>{deadline.label}</span>
-                          </span>
-                        )}
-                      </div>
-                      <span
-                        className={`text-[10px] font-semibold font-tabular whitespace-nowrap ${
-                          quorumMet ? 'text-pine-ink' : 'text-ink-subtle'
-                        }`}
-                      >
-                        {quorumMet
-                          ? `Quorum met (${totalVotes}/${quorum})`
-                          : `${totalVotes}/${quorum} votes`}
-                      </span>
-                    </div>
-
-                    <div className="min-w-0">
-                      <p className="text-xs text-ink-subtle truncate">
-                        <span className="font-semibold text-ink">{dispute.targetPlayerName}</span>
-                        {' · Square '}
-                        {String(dispute.squareIndex + 1).padStart(2, '0')}
-                      </p>
-                      <p className="text-xs sm:text-sm font-semibold text-ink leading-snug line-clamp-2 break-words mt-0.5">
-                        &ldquo;{dispute.predictionText}&rdquo;
-                      </p>
-                    </div>
-
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                      {canVoteInline ? (
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            disabled={isVotingThis}
-                            onClick={() => void handleInlineVote(dispute, 'keep')}
-                            className={`min-h-[32px] px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition-colors inline-flex items-center gap-1 whitespace-nowrap disabled:opacity-55 ${
-                              myVote === 'keep'
-                                ? 'bg-gold text-gold-ink border-gold'
-                                : 'bg-surface border-line-strong text-ink hover:border-gold/70 hover:text-gold-bright'
-                            }`}
-                          >
-                            {myVote === 'keep' && <Check className="w-3 h-3 shrink-0" aria-hidden="true" />}
-                            <span>{voteLabels.keep}</span>
-                            <span className="font-tabular opacity-80">({keepCount})</span>
-                          </button>
-                          <button
-                            type="button"
-                            disabled={isVotingThis}
-                            onClick={() => void handleInlineVote(dispute, 'remove')}
-                            className={`min-h-[32px] px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition-colors inline-flex items-center gap-1 whitespace-nowrap disabled:opacity-55 ${
-                              myVote === 'remove'
-                                ? 'bg-rose-accent text-canvas border-rose-accent'
-                                : 'bg-surface border-line-strong text-ink hover:border-rose-line hover:text-rose-accent'
-                            }`}
-                          >
-                            {myVote === 'remove' && <Check className="w-3 h-3 shrink-0" aria-hidden="true" />}
-                            <span>{voteLabels.remove}</span>
-                            <span className="font-tabular opacity-80">({removeCount})</span>
-                          </button>
-                        </div>
-                      ) : (
-                        <span className="text-[11px] text-ink-muted font-tabular">
-                          {keepCount} {voteLabels.keep} · {removeCount} {voteLabels.remove}
-                        </span>
-                      )}
-
-                      <button
-                        type="button"
-                        onClick={() => onSelectDispute(dispute.id)}
-                        className="text-[11px] font-semibold text-gold-bright hover:underline underline-offset-2 whitespace-nowrap ml-auto"
-                      >
-                        Details &amp; discuss →
-                      </button>
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-
-          {showResolvedCases && resolvedDisputes.length > 0 && (
-            <ul className="pt-2.5 border-t border-line space-y-1.5">
-              {resolvedDisputes.map((dispute) => (
-                <li key={dispute.id}>
-                  <button
-                    type="button"
-                    onClick={() => onSelectDispute(dispute.id)}
-                    className="w-full px-3 py-2 rounded-lg bg-canvas/55 border border-line hover:border-line-strong flex items-center justify-between gap-2 text-left transition-colors"
-                  >
-                    <div className="min-w-0">
-                      <p className="text-xs font-medium text-ink truncate">
-                        {dispute.targetPlayerName} · &ldquo;{dispute.predictionText}&rdquo;
-                      </p>
-                    </div>
-                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-surface-muted border border-line text-[10px] font-semibold text-ink-muted whitespace-nowrap shrink-0">
-                      <Check className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-                      <span>{getDisputeOutcomeLabel(dispute.outcome)}</span>
-                    </span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      )}
 
       {/* Feed */}
       <div className="flex-1 flex flex-col gap-3 pb-6">
@@ -567,7 +289,7 @@ export function BanterView({
           </div>
         ) : (
           <ul className="flex flex-col gap-3" aria-live="polite">
-            {messages.map((msg) => {
+            {topLevelMessages.map((msg) => {
               const createdMs = msg.createdAt ? msg.createdAt.toMillis() : null;
               const relTime = formatRelativeTime(createdMs, nowMs);
               const isMine =
@@ -580,6 +302,7 @@ export function BanterView({
                   : null) ?? msg.authorAvatar;
               const isConfirmingDelete = confirmDeleteId === msg.id;
               const isDeletingThis = deletingId === msg.id;
+              const threadReplies = repliesByParentId.get(msg.id) ?? [];
 
               if (msg.type === 'system') {
                 const isBingoHit = msg.text.startsWith('🎉');
@@ -637,104 +360,208 @@ export function BanterView({
               const isDispute = msg.type === 'dispute';
 
               return (
-                <li
-                  key={msg.id}
-                  className={`flex items-end gap-2.5 ${isMine ? 'justify-end' : 'justify-start'}`}
-                >
-                  {!isMine && (
-                    <div className="shrink-0 mb-0.5">
-                      <PlayerAvatar
-                        name={msg.authorName}
-                        photoUrl={resolvedAvatar}
-                        size="sm"
-                      />
-                    </div>
-                  )}
-
+                <li key={msg.id} className="flex flex-col gap-1.5">
                   <div
-                    className={`max-w-[82%] sm:max-w-[70%] rounded-2xl border px-3.5 py-2.5 ${
-                      isMine
-                        ? 'bg-gold-soft/85 border-gold/55 rounded-br-md'
-                        : isDispute
-                          ? 'bg-surface/95 border-amber-line/70 rounded-bl-md'
-                          : 'bg-surface/95 border-line rounded-bl-md'
-                    }`}
+                    className={`flex items-end gap-2.5 ${isMine ? 'justify-end' : 'justify-start'}`}
                   >
-                    <div className="flex items-center justify-between gap-2.5 mb-1">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span
-                          className={`text-xs font-semibold truncate ${
-                            isMine ? 'text-gold-bright' : 'text-ink'
-                          }`}
-                        >
-                          {isMine ? 'You' : msg.authorName}
-                        </span>
-                        {isDispute && (
-                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-bg border border-amber-line/70 text-[10px] font-semibold text-amber-ink leading-none whitespace-nowrap shrink-0">
-                            <Flag className="w-2.5 h-2.5" aria-hidden="true" />
-                            <span>Call</span>
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <span className="font-mono text-[10px] text-ink-subtle whitespace-nowrap">
-                          {relTime}
-                        </span>
-                        {coordinatorUnlocked && (
-                          isConfirmingDelete ? (
-                            <span className="inline-flex items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={() => void handleDelete(msg.id)}
-                                disabled={isDeletingThis}
-                                className="px-1.5 py-0.5 rounded bg-rose-bg border border-rose-line text-[10px] font-semibold text-rose-accent hover:bg-rose-accent hover:text-canvas transition-colors"
-                              >
-                                {isDeletingThis ? '...' : 'Delete'}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteId(null)}
-                                aria-label="Cancel delete"
-                                className="p-0.5 rounded text-ink-subtle hover:text-ink"
-                              >
-                                <X className="w-3 h-3" aria-hidden="true" />
-                              </button>
-                            </span>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteId(msg.id)}
-                              aria-label="Delete message"
-                              title="Delete message"
-                              className="p-0.5 rounded text-ink-subtle/70 hover:text-rose-accent transition-colors"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                            </button>
-                          )
-                        )}
-                      </div>
-                    </div>
-
-                    {msg.quoteText && (
-                      <div className="mb-1.5 pl-2.5 pr-2 py-1.5 rounded-r-lg border-l-2 border-gold/80 bg-canvas/55 text-[11px] sm:text-xs text-ink-muted leading-snug break-words">
-                        &ldquo;{msg.quoteText}&rdquo;
+                    {!isMine && (
+                      <div className="shrink-0 mb-0.5">
+                        <PlayerAvatar
+                          name={msg.authorName}
+                          photoUrl={resolvedAvatar}
+                          size="sm"
+                        />
                       </div>
                     )}
 
-                    <p className="text-sm text-ink leading-snug break-words whitespace-pre-wrap">
-                      {msg.text}
-                    </p>
+                    <div
+                      className={`max-w-[84%] sm:max-w-[72%] rounded-2xl border px-3.5 py-2.5 ${
+                        isMine
+                          ? 'bg-gold-soft/85 border-gold/55 rounded-br-md'
+                          : isDispute
+                            ? 'bg-surface/95 border-amber-line/75 rounded-bl-md'
+                            : 'bg-surface/95 border-line rounded-bl-md'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2.5 mb-1">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span
+                            className={`text-xs font-semibold truncate ${
+                              isMine ? 'text-gold-bright' : 'text-ink'
+                            }`}
+                          >
+                            {isMine ? 'You' : msg.authorName}
+                          </span>
+                          {isDispute && (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-bg border border-amber-line/70 text-[10px] font-semibold text-amber-ink leading-none whitespace-nowrap shrink-0">
+                              <Flag className="w-2.5 h-2.5" aria-hidden="true" />
+                              <span>Questioned</span>
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span className="font-mono text-[10px] text-ink-subtle whitespace-nowrap">
+                            {relTime}
+                          </span>
+                          {coordinatorUnlocked && (
+                            isConfirmingDelete ? (
+                              <span className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDelete(msg.id)}
+                                  disabled={isDeletingThis}
+                                  className="px-1.5 py-0.5 rounded bg-rose-bg border border-rose-line text-[10px] font-semibold text-rose-accent hover:bg-rose-accent hover:text-canvas transition-colors"
+                                >
+                                  {isDeletingThis ? '...' : 'Delete'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteId(null)}
+                                  aria-label="Cancel delete"
+                                  className="p-0.5 rounded text-ink-subtle hover:text-ink"
+                                >
+                                  <X className="w-3 h-3" aria-hidden="true" />
+                                </button>
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(msg.id)}
+                                aria-label="Delete message"
+                                title="Delete message"
+                                className="p-0.5 rounded text-ink-subtle/70 hover:text-rose-accent transition-colors"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                              </button>
+                            )
+                          )}
+                        </div>
+                      </div>
+
+                      {msg.quoteText && (
+                        <div className="mb-1.5 pl-2.5 pr-2 py-1.5 rounded-r-lg border-l-2 border-gold/80 bg-canvas/55 text-[11px] sm:text-xs text-ink-muted leading-snug break-words">
+                          &ldquo;{msg.quoteText}&rdquo;
+                        </div>
+                      )}
+
+                      <p className="text-sm text-ink leading-snug break-words whitespace-pre-wrap">
+                        {msg.text}
+                      </p>
+
+                      <div className="mt-1.5 flex items-center gap-3 text-[11px] text-ink-subtle">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onClearDraftQuote();
+                            setReplyTarget(msg);
+                          }}
+                          className="inline-flex items-center gap-1 font-medium hover:text-gold-bright transition-colors"
+                        >
+                          <Reply className="w-3 h-3 shrink-0" aria-hidden="true" />
+                          <span>
+                            {threadReplies.length > 0
+                              ? `Reply (${threadReplies.length})`
+                              : 'Reply'}
+                          </span>
+                        </button>
+                        {isDispute && (
+                          <span className="text-[10px] text-ink-subtle/80">
+                            Open discussion · Scoring stays live
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {isMine && (
+                      <div className="shrink-0 mb-0.5">
+                        <PlayerAvatar
+                          name={currentPlayer.name}
+                          photoUrl={currentPlayer.photoUrl}
+                          size="sm"
+                        />
+                      </div>
+                    )}
                   </div>
 
-                  {isMine && (
-                    <div className="shrink-0 mb-0.5">
-                      <PlayerAvatar
-                        name={currentPlayer.name}
-                        photoUrl={currentPlayer.photoUrl}
-                        size="sm"
-                      />
-                    </div>
+                  {/* Nested reply thread */}
+                  {threadReplies.length > 0 && (
+                    <ul
+                      aria-label={`Replies to ${msg.authorName}`}
+                      className={`flex flex-col gap-1.5 ${
+                        isMine
+                          ? 'mr-9 pr-3 border-r-2 border-gold/35 items-end'
+                          : 'ml-9 pl-3 border-l-2 border-line-strong items-start'
+                      }`}
+                    >
+                      {threadReplies.map((reply) => {
+                        const rCreatedMs = reply.createdAt ? reply.createdAt.toMillis() : null;
+                        const rRelTime = formatRelativeTime(rCreatedMs, nowMs);
+                        const rIsMine =
+                          Boolean(reply.playerId) && reply.playerId === currentPlayer.id;
+                        const rAvatar =
+                          (reply.playerId && avatarByPlayerId.has(reply.playerId)
+                            ? avatarByPlayerId.get(reply.playerId)
+                            : null) ?? reply.authorAvatar;
+                        const rConfirmDelete = confirmDeleteId === reply.id;
+                        const rDeleting = deletingId === reply.id;
+
+                        return (
+                          <li
+                            key={reply.id}
+                            className={`max-w-[92%] sm:max-w-[78%] rounded-xl border px-3 py-2 flex items-start gap-2 ${
+                              rIsMine
+                                ? 'bg-gold-soft/55 border-gold/40'
+                                : 'bg-surface/80 border-line'
+                            }`}
+                          >
+                            <div className="shrink-0 mt-0.5">
+                              <PlayerAvatar
+                                name={reply.authorName}
+                                photoUrl={rAvatar}
+                                size="xs"
+                              />
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className={`text-[11px] font-semibold truncate ${rIsMine ? 'text-gold-bright' : 'text-ink'}`}>
+                                  {rIsMine ? 'You' : reply.authorName}
+                                </span>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <span className="font-mono text-[10px] text-ink-subtle whitespace-nowrap">
+                                    {rRelTime}
+                                  </span>
+                                  {coordinatorUnlocked && (
+                                    rConfirmDelete ? (
+                                      <button
+                                        type="button"
+                                        disabled={rDeleting}
+                                        onClick={() => void handleDelete(reply.id)}
+                                        className="px-1 py-0.5 rounded bg-rose-bg border border-rose-line text-[9px] font-semibold text-rose-accent"
+                                      >
+                                        {rDeleting ? '...' : 'Delete'}
+                                      </button>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() => setConfirmDeleteId(reply.id)}
+                                        aria-label="Delete reply"
+                                        className="p-0.5 text-ink-subtle/70 hover:text-rose-accent"
+                                      >
+                                        <Trash2 className="w-3 h-3" aria-hidden="true" />
+                                      </button>
+                                    )
+                                  )}
+                                </div>
+                              </div>
+                              <p className="text-xs sm:text-sm text-ink leading-snug break-words whitespace-pre-wrap mt-0.5">
+                                {reply.text}
+                              </p>
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
                   )}
                 </li>
               );
@@ -747,18 +574,46 @@ export function BanterView({
       {/* Sticky bottom composer */}
       <div className="sticky bottom-0 z-20 -mx-4 sm:-mx-6 lg:-mx-8 px-4 sm:px-6 lg:px-8 pt-3 pb-4 bg-canvas/92 backdrop-blur-md border-t border-line/80">
         <div className="max-w-5xl mx-auto">
-          {draftQuote && (
+          {replyTarget && (
+            <div className="mb-2.5 rounded-xl bg-surface-muted/85 border border-line-strong px-3 py-2 flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <p className="inline-flex items-center gap-1 text-[11px] font-semibold text-gold-bright">
+                  <Reply className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  <span>Replying to {replyTarget.authorName}</span>
+                </p>
+                <p className="text-xs text-ink-muted truncate mt-0.5">
+                  {replyTarget.quoteText ? `“${replyTarget.quoteText}” — ` : ''}
+                  {replyTarget.text}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReplyTarget(null)}
+                aria-label="Cancel reply"
+                className="p-1 -m-1 rounded-lg text-ink-subtle hover:text-ink transition-colors shrink-0"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+          )}
+
+          {draftQuote && !replyTarget && (
             <div className="mb-2.5 rounded-xl bg-amber-bg/85 border border-amber-line/80 px-3 py-2.5">
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
                   <p className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-ink mb-0.5">
                     <Flag className="w-3 h-3 shrink-0" aria-hidden="true" />
                     <span>
-                      {draftQuote.isConfirmed ? 'Disputing Bingo' : 'Bantering prediction'}
+                      {draftQuote.isConfirmed
+                        ? 'Questioning Bingo claim'
+                        : 'Questioning prediction'}
                     </span>
                   </p>
                   <p className="text-xs text-ink-muted leading-snug break-words">
                     &ldquo;{draftQuote.quoteText}&rdquo;
+                  </p>
+                  <p className="text-[10px] text-amber-ink/80 mt-0.5">
+                    Open group discussion only — scoring never freezes.
                   </p>
                 </div>
                 <button
@@ -909,9 +764,11 @@ export function BanterView({
               value={text}
               onChange={(e) => setText(e.target.value)}
               placeholder={
-                draftQuote
-                  ? 'Call it out or drop your hot take...'
-                  : 'Drop some banter or a hot take...'
+                replyTarget
+                  ? `Reply to ${replyTarget.authorName}...`
+                  : draftQuote
+                    ? 'Question this claim or share your take...'
+                    : 'Drop some banter or question a claim...'
               }
               className="flex-1 min-w-0 min-h-[46px] px-4 py-2.5 rounded-xl bg-surface border border-line-strong text-sm text-ink placeholder:text-ink-subtle focus:outline-none focus:border-gold"
             />

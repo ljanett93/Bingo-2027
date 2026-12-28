@@ -27,8 +27,8 @@ export function Header({
   onOpenAdmin,
   onOpenMenu,
   unreadBanterCount = 0,
-  hasUnseenDispute = false,
-  openTribunalCount = 0,
+  hasUnseenDispute: _hasUnseenDispute = false,
+  openTribunalCount: _openTribunalCount = 0,
   seasonYear,
 }: HeaderProps) {
   const displayYear = normalizeSeasonYear(seasonYear ?? LIMITS.DEFAULT_SEASON_YEAR);
@@ -94,23 +94,14 @@ export function Header({
               >
                 <span className="relative inline-flex items-center gap-1.5 pr-0.5">
                   <span>Banter</span>
-                  {openTribunalCount > 0 ? (
-                    <span
-                      aria-label={`${openTribunalCount} open tribunal ${openTribunalCount === 1 ? 'case' : 'cases'}`}
-                      className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-gold text-gold-ink text-[10px] font-bold font-tabular leading-none"
-                    >
-                      {openTribunalCount}
-                    </span>
-                  ) : (
-                    (unreadBanterCount > 0 || hasUnseenDispute) &&
+                  {unreadBanterCount > 0 &&
                     activeTab !== 'banter' &&
                     activeTab !== 'tribunal' && (
                       <span
-                        aria-label="Unread banter or dispute activity"
+                        aria-label="Unread banter activity"
                         className="absolute -top-0.5 -right-2 w-2 h-2 rounded-full bg-red-500 ring-2 ring-canvas pointer-events-none"
                       />
-                    )
-                  )}
+                    )}
                 </span>
                 {(activeTab === 'banter' || activeTab === 'tribunal') && (
                   <span className="absolute inset-x-0 bottom-0 h-0.5 bg-gold" />

@@ -447,9 +447,22 @@
         },
         "quoteText": {
           "type": "string",
-          "description": "Optional quoted prediction snippet when disputing or reacting to a square from the Group Wall (or null).",
+          "description": "Optional quoted prediction snippet when questioning or reacting to a square from the Group Wall (or null).",
           "minLength": 1,
           "maxLength": 220
+        },
+        "replyToId": {
+          "type": "string",
+          "description": "Optional parent message ID when replying inside a Banter thread (or null).",
+          "minLength": 8,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "replyToAuthor": {
+          "type": "string",
+          "description": "Optional author display name of the parent message being replied to (or null).",
+          "minLength": 1,
+          "maxLength": 80
         },
         "createdAt": {
           "type": "string",

@@ -104,17 +104,44 @@ function hasTokenOverlapMatch(prediction: string, peers: string[]): boolean {
   return false;
 }
 
+const PLACEHOLDER_ENTRIES = new Set([
+  'test', 'testing', 'asdf', 'asdfg', 'qwerty', 'lorem', 'lorem ipsum', 'tbd', 'tba',
+  'na', 'n a', 'none', 'idk', 'dunno', 'maybe', 'yes', 'no', 'stuff', 'something',
+  'anything', 'nothing', 'blah', 'blah blah', 'random', 'placeholder', 'bingo', 'abc',
+  'xyz', 'foo', 'bar', 'hello', 'hi', 'hey',
+]);
+
+function detectBasicSanityWarning(text: string): string | null {
+  const trimmed = text.trim();
+  if (!trimmed) return 'Prediction cannot be blank.';
+  const normalized = normalizeForComparison(trimmed);
+  if (normalized.length < 3 || !/[a-z]/.test(normalized)) {
+    return 'Too short or missing words — write a clear prediction people can check.';
+  }
+  if (/https?:\/\/|www\./i.test(trimmed)) {
+    return 'Remove links or URLs from your prediction.';
+  }
+  if (/(.)\1{4,}/i.test(trimmed.replace(/\s+/g, ''))) {
+    return 'Looks like repeated spam characters — write a real prediction.';
+  }
+  if (PLACEHOLDER_ENTRIES.has(normalized)) {
+    return 'Looks like a placeholder — write a specific, checkable prediction.';
+  }
+  return null;
+}
+
 function buildFailOpenResults(
   predictions: string[],
   peerPredictions: string[] = [],
 ): FactCheckResultItem[] {
   return predictions.map((text) => {
     const isSimilar = hasTokenOverlapMatch(text, peerPredictions);
+    const sanityWarning = text ? detectBasicSanityWarning(text) : null;
     return {
       text,
-      possiblyAlreadyHappened: false,
-      alreadyHappened: false,
-      reason: null,
+      possiblyAlreadyHappened: Boolean(sanityWarning),
+      alreadyHappened: Boolean(sanityWarning),
+      reason: sanityWarning,
       similarToTeammate: isSimilar,
       duplicateReason: isSimilar ? DUPLICATE_MESSAGE : null,
     };
@@ -222,12 +249,11 @@ function buildCombinedPrompt(
   const parts = [
     `Today's date is ${todayIso}.`,
     'You are checking predictions written for a "2027 Bingo" game before the year starts.',
-    'Use Google Search to check whether any of the predictions below have ALREADY happened before or by today, or clearly refer to a past event that has already concluded (for example, the 2026 Men\'s World Cup, a past election, award show, release, death, or already-completed sporting event).',
+    'Use Google Search to check whether any of the predictions below have ALREADY happened before or by today, OR are obvious spam, gibberish, impossible, or completely non-verifiable placeholder entries (for example: "something cool happens", "the sun vanishes", "asdf", or an already-completed 2026 event).',
     '',
-    'Past-event rules:',
-    '- Be strict but humble. Only set "possiblyAlreadyHappened": true when search gives clear evidence the event already occurred or already passed.',
-    '- Do NOT flag vague future predictions, personal/inside-joke predictions, open-ended speculation, or things that could easily happen again in 2027.',
-    '- If a prediction mentions a specific event from 2026 or earlier that already happened, flag it and state briefly what happened and when.',
+    'Automated sanity-check rules:',
+    '- Be fair and fun: do NOT flag normal future predictions, celebrity/sports/news guesses, personal/inside-joke predictions, or plausible things that could happen again in 2027.',
+    '- Set "possiblyAlreadyHappened": true when a prediction (a) clearly already occurred or passed before today, OR (b) is obvious spam, gibberish, physically impossible, or impossible to ever verify.',
     '- Keep "reason" concise (1 short sentence, under 160 characters, plain text, no URLs or markdown). Set "reason" to null when "possiblyAlreadyHappened" is false.',
   ];
 

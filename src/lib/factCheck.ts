@@ -441,3 +441,146 @@ export async function checkPredictionsForPastEvents(
 
   return flags;
 }
+
+const OBVIOUS_PLACEHOLDERS = new Set([
+  'test',
+  'testing',
+  'asdf',
+  'asdfg',
+  'asdfgh',
+  'qwerty',
+  'lorem ipsum',
+  'lorem',
+  'tbd',
+  'tba',
+  'na',
+  'n a',
+  'none',
+  'idk',
+  'dunno',
+  'maybe',
+  'yes',
+  'no',
+  'stuff',
+  'something',
+  'something happens',
+  'anything',
+  'nothing',
+  'blah',
+  'blah blah',
+  'random',
+  'placeholder',
+  'bingo',
+  'abc',
+  'xyz',
+  'foo',
+  'bar',
+  'hello',
+  'hi',
+  'hey',
+]);
+
+function normalizeSanityKey(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[’']/g, '')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export interface AutomatedSubmissionCheckResult {
+  passed: boolean;
+  hardErrors: FactCheckFlag[];
+  flags: FactCheckFlag[];
+}
+
+/**
+ * Fast, deterministic rules check run before AI verification:
+ * catches blank squares, duplicate squares on the same card, obvious spam/gibberish,
+ * URLs, and too-short/non-verifiable placeholders.
+ */
+export function findAutomatedBoardSanityIssues(predictions: string[]): FactCheckFlag[] {
+  const issues: FactCheckFlag[] = [];
+  const seen = new Map<string, number>();
+
+  for (let i = 0; i < Math.min(predictions.length, LIMITS.SQUARE_COUNT_MAX); i += 1) {
+    const squareId = SQUARE_IDS[i];
+    const raw = (predictions[i] ?? '').trim();
+    if (!raw) {
+      issues.push({
+        squareId,
+        text: '(Blank square)',
+        reason: `Square ${String(i + 1).padStart(2, '0')} is blank — add a prediction first.`,
+      });
+      continue;
+    }
+
+    const norm = normalizeSanityKey(raw);
+    if (norm.length < 3 || !/[a-z]/.test(norm)) {
+      issues.push({
+        squareId,
+        text: raw,
+        reason: 'Too short or missing words — write a clear prediction people can check.',
+      });
+      continue;
+    }
+    if (/https?:\/\/|www\./i.test(raw)) {
+      issues.push({
+        squareId,
+        text: raw,
+        reason: 'Please remove links or URLs from your bingo square.',
+      });
+      continue;
+    }
+    if (/(.)\1{4,}/i.test(raw.replace(/\s+/g, ''))) {
+      issues.push({
+        squareId,
+        text: raw,
+        reason: 'Looks like repeated spam characters — write a real prediction.',
+      });
+      continue;
+    }
+    if (OBVIOUS_PLACEHOLDERS.has(norm)) {
+      issues.push({
+        squareId,
+        text: raw,
+        reason: 'Looks like a placeholder — make it a specific, checkable prediction.',
+      });
+      continue;
+    }
+
+    const prevIdx = seen.get(norm);
+    if (prevIdx !== undefined) {
+      issues.push({
+        squareId,
+        text: raw,
+        reason: `Duplicate of Square ${String(prevIdx + 1).padStart(2, '0')} — make each square unique.`,
+      });
+    } else {
+      seen.set(norm, i);
+    }
+  }
+
+  return issues;
+}
+
+/**
+ * Full automated submission check: deterministic rules first, then AI past-event / sanity check.
+ * Fails open on AI network errors so players are never blocked behind a wait.
+ */
+export async function runAutomatedSubmissionCheck(
+  predictions: string[],
+): Promise<AutomatedSubmissionCheckResult> {
+  const hardErrors = findAutomatedBoardSanityIssues(predictions);
+  if (hardErrors.length > 0) {
+    return { passed: false, hardErrors, flags: [] };
+  }
+  const flags = await checkPredictionsForPastEvents(predictions);
+  return {
+    passed: flags.length === 0,
+    hardErrors: [],
+    flags,
+  };
+}
+

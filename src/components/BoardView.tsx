@@ -37,7 +37,7 @@ import {
   updatePlayerGuesses,
   withdrawSquareClaim,
 } from '../lib/bingoService';
-import { checkPredictionsForPastEvents, checkSinglePredictionLive } from '../lib/factCheck';
+import { checkSinglePredictionLive, runAutomatedSubmissionCheck } from '../lib/factCheck';
 import { formatFirestoreUserMessage } from '../lib/firebase';
 import {
   buildInviteUrl,
@@ -1111,9 +1111,14 @@ export function BoardView({
     setSubmitError(null);
     setCheckingFacts(true);
     try {
-      const flags = await checkPredictionsForPastEvents(nextGuesses.map((g) => g.text));
-      setFactCheckFlags(flags);
-      if (flags.length > 0) {
+      const checkResult = await runAutomatedSubmissionCheck(nextGuesses.map((g) => g.text));
+      if (checkResult.hardErrors.length > 0) {
+        flashSquares(checkResult.hardErrors.map((f) => f.squareId));
+        setError(checkResult.hardErrors[0].reason);
+        return;
+      }
+      setFactCheckFlags(checkResult.flags);
+      if (checkResult.flags.length > 0) {
         setFactWarningOpen(true);
       } else {
         setConfirmSubmitOpen(true);
@@ -1147,7 +1152,10 @@ export function BoardView({
         flagsToSave,
         squareCount,
         player.name,
-        { autoApprove: isAdminBoardAutoApproved },
+        {
+          autoApprove: true,
+          promoteStatusApproved: isAdminBoardAutoApproved,
+        },
       );
       clearLocalDraft(room.code, player.id);
       const synced = nextGuesses.map((g) => g.text);
@@ -1158,9 +1166,7 @@ export function BoardView({
       setConfirmSubmitOpen(false);
       setFactWarningOpen(false);
       setFactCheckFlags([]);
-      flashSaved(
-        isAdminBoardAutoApproved ? 'Board locked in & approved!' : 'Board locked in',
-      );
+      flashSaved('Board checked & live!');
     } catch (err) {
       const message =
         err instanceof Error && !err.message.startsWith('{')
@@ -1908,20 +1914,18 @@ export function BoardView({
 
       <p className={`${isBoardFrozen ? 'mt-6' : 'mt-4'} text-xs sm:text-sm text-ink-subtle`}>
         {player.boardLocked
-          ? player.captainApproved === true
-            ? canDirectConfirm
-              ? `Your ${squareCount} predictions are approved for ${seasonYear}. Tap "It Happened!" on any open square to confirm a bingo.`
-              : `Your ${squareCount} predictions are approved for ${seasonYear}. Tap "It Happened!" on any open square to claim a bingo for your Group Admin to review.`
-            : `Your ${squareCount} predictions are submitted and awaiting Group Admin review. Once approved, you're locked in for ${seasonYear}!`
+          ? canDirectConfirm
+            ? `Your ${squareCount} predictions are live for ${seasonYear}. Tap "It Happened!" on any open square to confirm a bingo.`
+            : `Your ${squareCount} predictions passed the automated check and are live for ${seasonYear}. Tap "It Happened!" on any open square as events happen!`
           : room.locked
             ? canDirectConfirm
               ? 'Predictions are locked by the Group Admin. Tap "It Happened!" on any open square to confirm a bingo.'
-              : 'Predictions are locked by the Group Admin. Tap "It Happened!" on any open square to claim a bingo for review.'
+              : 'Predictions are locked by the Group Admin. Tap "It Happened!" on any open square to claim a bingo.'
             : isBoardRejected
               ? selectiveReject
-                ? 'Update only the flagged square(s) — approved squares stay locked in — then tap Submit Board again to send for review.'
-                : 'Update the prediction your Group Admin flagged, then tap Submit Board again to send it for review.'
-              : `Tap any square to write or edit a prediction. Your draft auto-saves as you type — tap Submit Board once all ${squareCount} are ready.`}
+                ? 'Update only the flagged square(s), then tap Submit Board to run the quick check and go live.'
+                : 'Update the flagged prediction, then tap Submit Board to run the quick check and go live.'
+              : `Tap any square to write or edit a prediction. Your draft auto-saves — tap Submit Board when all ${squareCount} are ready to pass the quick automated check and go live immediately.`}
       </p>
 
       <SquareClaimModal
@@ -2026,8 +2030,8 @@ export function BoardView({
 
               <div className="flex-1 overflow-y-auto px-5 sm:px-6 py-5 space-y-4">
                 <p className="text-sm sm:text-base text-ink leading-relaxed font-medium">
-                  Are you sure you want to submit? Once submitted, your {squareCount} predictions
-                  are locked in and cannot be changed during {seasonYear}!
+                  Your {squareCount} predictions passed the automated sanity check! Lock them in now
+                  and your board goes live immediately for {seasonYear}.
                 </p>
 
                 <ol className="rounded-2xl bg-canvas/85 border border-line divide-y divide-line overflow-hidden">
@@ -2042,9 +2046,7 @@ export function BoardView({
                 </ol>
 
                 <p className="text-xs text-ink-subtle leading-relaxed">
-                  {isAdminBoardAutoApproved
-                    ? `As Group Admin, your board is automatically approved right away — no self-review needed. You'll still be able to tap squares to mark Bingos all year long.`
-                    : `You'll still be able to tap squares to mark Bingos all year long.`}
+                  No waiting for Admin approval — you&apos;ll be able to tap squares to mark Bingos right away throughout {seasonYear}.
                 </p>
 
                 {submitError && (

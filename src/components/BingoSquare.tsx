@@ -376,11 +376,11 @@ export function BingoSquare({
 
           {showReviewTribunalBadge && (
             <span
-              aria-label="Sent to Tribunal"
+              aria-label="Flagged for edit"
               className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-bg border border-amber-line text-[10px] sm:text-[11px] font-semibold text-amber-ink leading-none whitespace-nowrap select-none"
             >
               <Flag className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-              <span>Tribunal</span>
+              <span>Flagged</span>
             </span>
           )}
 
@@ -433,8 +433,12 @@ export function BingoSquare({
             <button
               type="button"
               onClick={onBanter}
-              aria-label={`Banter about prediction ${index + 1}`}
-              title="Banter in chat"
+              aria-label={
+                isConfirmed
+                  ? `Question claim ${index + 1} in Banter`
+                  : `Question prediction ${index + 1} in Banter`
+              }
+              title={isConfirmed ? 'Question this claim' : 'Question in Banter'}
               className="text-ink-subtle/75 hover:text-gold-bright transition-colors p-1 -m-1 rounded focus-visible:outline-2 focus-visible:outline-gold"
             >
               <MessageSquareWarning className="w-3.5 h-3.5" aria-hidden="true" />

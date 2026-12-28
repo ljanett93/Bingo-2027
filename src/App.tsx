@@ -150,6 +150,7 @@ function BingoApp() {
 
   const [coordinatorOpen, setCoordinatorOpen] = useState(false);
   const [coordinatorInitialView, setCoordinatorInitialView] = useState<CaptainView>('menu');
+  const [coordinatorInitialBoardId, setCoordinatorInitialBoardId] = useState<string | null>(null);
   const [adminHubOpen, setAdminHubOpen] = useState(false);
   const [adminHubLoading, setAdminHubLoading] = useState(false);
   const [adminHubSummary, setAdminHubSummary] = useState<AdminHubSummary>(EMPTY_ADMIN_HUB_SUMMARY);
@@ -1058,15 +1059,14 @@ function BingoApp() {
   );
   const captainAttentionCount =
     pendingJoinOnlyCount +
-    boardsAwaitingReviewCount +
     pendingBingoClaimsCount +
-    pendingReplacementsCount +
-    escalatedDisputesCount;
+    pendingReplacementsCount;
 
-  const openTribunalCount = useMemo(
-    () => disputes.filter((d) => d.status !== 'resolved').length,
-    [disputes],
-  );
+  // Keep escalatedDisputesCount/boardsAwaitingReviewCount referenced safely? Remove unused locals below.
+  void escalatedDisputesCount;
+  void boardsAwaitingReviewCount;
+
+  const openTribunalCount = 0;
 
   const unreadBanterCount = useMemo(() => {
     void seenBanterVersion;
@@ -1495,27 +1495,12 @@ function BingoApp() {
                     }`}
                   >
                     <MessageSquare className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                    <span className="inline-flex items-center gap-1">
-                      <span>Banter</span>
-                      {openTribunalCount > 0 && (
-                        <span
-                          aria-label={`${openTribunalCount} open tribunal ${openTribunalCount === 1 ? 'case' : 'cases'}`}
-                          className={`inline-flex items-center justify-center min-w-[16px] h-[16px] px-1 rounded-full text-[9px] font-bold font-tabular leading-none ${
-                            activeTab === 'banter' || activeTab === 'tribunal'
-                              ? 'bg-gold-ink text-gold'
-                              : 'bg-gold text-gold-ink'
-                          }`}
-                        >
-                          {openTribunalCount}
-                        </span>
-                      )}
-                    </span>
-                    {openTribunalCount === 0 &&
-                      (unreadBanterCount > 0 || hasUnseenDispute) &&
+                    <span>Banter</span>
+                    {unreadBanterCount > 0 &&
                       activeTab !== 'banter' &&
                       activeTab !== 'tribunal' && (
                         <span
-                          aria-label="Unread banter or dispute activity"
+                          aria-label="Unread banter activity"
                           className="absolute top-1.5 right-3 w-2 h-2 rounded-full bg-red-500 ring-2 ring-surface pointer-events-none"
                         />
                       )}
@@ -1560,10 +1545,10 @@ function BingoApp() {
                   coordinatorUnlocked={coordinatorUnlocked}
                   onCelebrate={showCelebrateToast}
                   onDisputeSquare={handleDisputeSquareFromWall}
-                  onFlagDispute={(target) => {
-                    const { wallRevealed } = getRoomWallRevealState(activeRoom, approvedPlayers);
-                    if (!wallRevealed) return;
-                    setDisputeTarget(target);
+                  onReviewPlayerBoard={(targetPlayerId) => {
+                    setCoordinatorInitialView('review-boards');
+                    setCoordinatorInitialBoardId(targetPlayerId);
+                    setCoordinatorOpen(true);
                   }}
                 />
               ) : (
@@ -1656,6 +1641,7 @@ function BingoApp() {
           <CoordinatorDrawer
             open={coordinatorOpen}
             initialView={coordinatorInitialView}
+            initialSelectedBoardId={coordinatorInitialBoardId}
             room={activeRoom}
             unlocked={coordinatorUnlocked}
             pendingPlayers={pendingPlayers}
@@ -1684,6 +1670,7 @@ function BingoApp() {
             onClose={() => {
               setCoordinatorOpen(false);
               setCoordinatorInitialView('menu');
+              setCoordinatorInitialBoardId(null);
               void refreshAdminHub();
             }}
             onUnlock={handleUnlockCoordinator}
@@ -1691,21 +1678,6 @@ function BingoApp() {
           />
         )}
 
-        {activeRoom && activePlayer && (
-          <CreateDisputeModal
-            open={disputeTarget !== null}
-            room={activeRoom}
-            currentPlayer={activePlayer}
-            target={disputeTarget}
-            onClose={() => setDisputeTarget(null)}
-            onCreated={(disputeId) => {
-              setDisputeTarget(null);
-              setSelectedDisputeId(disputeId);
-              setActiveTab('banter');
-              showCelebrateToast('Dispute opened in Banter & Tribunal!');
-            }}
-          />
-        )}
       </div>
 
       {toastMessage && (

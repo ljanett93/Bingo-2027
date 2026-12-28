@@ -661,8 +661,10 @@ export function ProfileSettingsModal({
                     )}
                     <span>
                       {linksEmailState === 'sending'
-                        ? 'Sending links...'
-                        : 'Email My Personal Links'}
+                        ? 'Sending...'
+                        : groups.length === 1
+                          ? 'Email me my link'
+                          : 'Email me my links'}
                     </span>
                   </button>
 
@@ -692,101 +694,19 @@ export function ProfileSettingsModal({
                 <h3 className="text-sm font-semibold text-ink">Notifications</h3>
               </div>
 
-              <div className="space-y-2">
-                <p className="text-xs font-medium text-ink-muted">
-                  As Admin / Co-admin
+              <div className="rounded-xl border border-line bg-canvas/70 px-3.5 py-3 space-y-1.5">
+                <p className="text-xs font-semibold text-ink">
+                  Manual / Opt-In Emails Only
                 </p>
-                <div role="radiogroup" aria-label="Admin digest email frequency" className="space-y-1.5">
-                  {CAPTAIN_DIGEST_OPTIONS.map((option) => {
-                    const selected = notifications.captainDigestFrequency === option.value;
-                    return (
-                      <button
-                        key={option.value}
-                        type="button"
-                        role="radio"
-                        aria-checked={selected}
-                        onClick={() => {
-                          setNotifications((prev) => ({
-                            ...prev,
-                            captainDigestFrequency: option.value,
-                          }));
-                          setSavedMessage(null);
-                        }}
-                        className={`w-full text-left px-3.5 py-2.5 rounded-xl border transition-colors flex items-start gap-2.5 ${
-                          selected
-                            ? 'bg-gold-soft/60 border-gold/80 text-ink'
-                            : 'bg-canvas/70 border-line hover:border-line-strong text-ink-muted hover:text-ink'
-                        }`}
-                      >
-                        <span
-                          aria-hidden="true"
-                          className={`mt-0.5 w-4 h-4 rounded-full border shrink-0 flex items-center justify-center ${
-                            selected ? 'border-gold bg-gold' : 'border-line-strong'
-                          }`}
-                        >
-                          {selected && <span className="w-1.5 h-1.5 rounded-full bg-gold-ink" />}
-                        </span>
-                        <span className="min-w-0">
-                          <span className="block text-xs sm:text-sm font-semibold leading-snug">
-                            {option.label}
-                          </span>
-                          <span className="block text-[11px] text-ink-subtle leading-snug mt-0.5">
-                            {option.description}
-                          </span>
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="space-y-2 pt-1">
-                <p className="text-xs font-medium text-ink-muted">As a Player</p>
-                <div className="rounded-xl border border-line bg-canvas/70 divide-y divide-line">
-                  <NotificationToggleRow
-                    label="Card submission reminders"
-                    description="Reminders before your group's card deadline."
-                    checked={notifications.playerSubmissionReminders}
-                    onChange={(checked) => {
-                      setNotifications((prev) => ({
-                        ...prev,
-                        playerSubmissionReminders: checked,
-                      }));
-                      setSavedMessage(null);
-                    }}
-                  />
-                  <NotificationToggleRow
-                    label="Rejection / Tribunal alerts"
-                    description="When a card needs a tweak or a dispute involves you."
-                    checked={notifications.playerDisputeAlerts}
-                    onChange={(checked) => {
-                      setNotifications((prev) => ({
-                        ...prev,
-                        playerDisputeAlerts: checked,
-                      }));
-                      setSavedMessage(null);
-                    }}
-                  />
-                  <NotificationToggleRow
-                    label="Weekly room summary"
-                    description="A once-a-week roundup of bingos and banter."
-                    checked={notifications.playerWeeklySummary}
-                    onChange={(checked) => {
-                      setNotifications((prev) => ({
-                        ...prev,
-                        playerWeeklySummary: checked,
-                      }));
-                      setSavedMessage(null);
-                    }}
-                  />
-                </div>
-              </div>
-
-              {!email.trim() && (
-                <p className="text-[11px] text-ink-subtle leading-snug">
-                  Add an email above to apply these email preferences across your groups.
+                <p className="text-xs text-ink-subtle leading-relaxed">
+                  Automated reminder and follow-up digests are disabled. Emails are only sent when
+                  you click <span className="font-medium text-ink-muted">Email me my link</span>{' '}
+                  above, or when an Admin/Co-admin manually resends your link.
                 </p>
-              )}
+              </div>
+              {void CAPTAIN_DIGEST_OPTIONS}
+              {void NotificationToggleRow}
+              {void setNotifications}
             </div>
 
             {error && (

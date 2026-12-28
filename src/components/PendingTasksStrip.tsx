@@ -4,14 +4,13 @@ import {
   ChevronDown,
   ChevronRight,
   ClipboardCheck,
-  Gavel,
   Loader2,
   RefreshCw,
   UserPlus,
 } from 'lucide-react';
 import type { AdminHubItem, AdminHubSummary } from '../types/bingo';
 
-type FilterKind = 'all' | 'approvals' | 'boards' | 'disputes';
+type FilterKind = 'all' | 'approvals' | 'boards';
 
 interface PendingTasksStripProps {
   summary: AdminHubSummary;
@@ -41,9 +40,6 @@ export function PendingTasksStrip({
       }
       for (const item of group.submittedBoards) {
         out.push({ ...item, category: 'boards' });
-      }
-      for (const item of group.openDisputes) {
-        out.push({ ...item, category: 'disputes' });
       }
     }
     if (filter === 'all') return out;
@@ -109,8 +105,8 @@ export function PendingTasksStrip({
         </button>
       </div>
 
-      {/* Compact 3-pill summary row */}
-      <div className="grid grid-cols-3 gap-1.5 p-2.5">
+      {/* Compact 2-pill summary row */}
+      <div className="grid grid-cols-2 gap-1.5 p-2.5">
         <SummaryChip
           icon={UserPlus}
           label="Approvals"
@@ -124,13 +120,6 @@ export function PendingTasksStrip({
           count={summary.totalBoards}
           active={expanded && filter === 'boards'}
           onClick={() => handleToggleFilter('boards')}
-        />
-        <SummaryChip
-          icon={Gavel}
-          label="Tribunal"
-          count={summary.totalDisputes}
-          active={expanded && filter === 'disputes'}
-          onClick={() => handleToggleFilter('disputes')}
         />
       </div>
 
@@ -162,11 +151,7 @@ export function PendingTasksStrip({
             <ul className="divide-y divide-line/60 max-h-64 overflow-y-auto">
               {pooledItems.map((item) => {
                 const Icon =
-                  item.category === 'approvals'
-                    ? UserPlus
-                    : item.category === 'boards'
-                      ? ClipboardCheck
-                      : Gavel;
+                  item.category === 'approvals' ? UserPlus : ClipboardCheck;
                 const isOtherRoom =
                   Boolean(currentRoomCode) && item.roomCode !== currentRoomCode;
                 return (

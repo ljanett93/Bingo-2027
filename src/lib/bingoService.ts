@@ -408,8 +408,8 @@ export async function createRoom(
   if (!cleanCreatorName) {
     throw new Error('Please enter your name.');
   }
-  if (!isBasicValidEmail(cleanCreatorEmail)) {
-    throw new Error('Enter a valid email address for the Group Admin.');
+  if (cleanCreatorEmail && !isBasicValidEmail(cleanCreatorEmail)) {
+    throw new Error('Enter a valid email address, or leave it blank.');
   }
 
   for (let attempt = 0; attempt < 6; attempt += 1) {
@@ -1418,12 +1418,13 @@ export async function submitPlayerBoard(
   factCheckFlags: FactCheckFlag[] = [],
   expectedSquareCount?: number,
   playerName?: string,
-  options?: { autoApprove?: boolean },
+  options?: { autoApprove?: boolean; promoteStatusApproved?: boolean },
 ): Promise<void> {
   const database = requireDb();
   const path = `rooms/${roomCode}/players/${playerId}`;
   const targetCount = normalizeSquareCount(expectedSquareCount ?? guesses.length);
-  const autoApprove = options?.autoApprove === true;
+  const autoApprove = options?.autoApprove ?? true;
+  const promoteStatusApproved = options?.promoteStatusApproved === true;
   const cleanGuesses = sanitizeGuesses(
     guesses.map((g) => {
       if (autoApprove) {
@@ -1450,7 +1451,7 @@ export async function submitPlayerBoard(
       rejectedAt: null,
       factCheckFlags: cleanFlags,
     };
-    if (autoApprove) {
+    if (promoteStatusApproved) {
       payload.status = 'approved';
     }
     await updateDoc(doc(database, 'rooms', roomCode, 'players', playerId), payload);
@@ -1459,8 +1460,8 @@ export async function submitPlayerBoard(
       void postSystemBanterMessage(
         roomCode,
         autoApprove
-          ? `✅ ${cleanName} locked in and approved their board.`
-          : `📨 ${cleanName} submitted their board for Admin review`,
+          ? `✅ ${cleanName} passed the automated check — their board is now live!`
+          : `📨 ${cleanName} submitted their board.`,
         playerId,
       );
     }
@@ -1476,9 +1477,16 @@ export async function updateSquareReviewStatus(
   squareIndex: number,
   reviewStatus: SquareReviewStatus,
   reviewNote?: string | null,
-): Promise<{ guesses: Guess[]; autoApprovedBoard: boolean }> {
+): Promise<{
+  guesses: Guess[];
+  autoApprovedBoard: boolean;
+  clearedBoardRejection: boolean;
+  reopenedApprovedBoard: boolean;
+}> {
   const database = requireDb();
   const path = `rooms/${roomCode}/players/${player.id}`;
+  const wasRejectedBoard = player.boardStatus === 'rejected';
+  const wasApprovedBoard = player.captainApproved === true;
   const cleanNote =
     reviewStatus === 'rejected' || reviewStatus === 'queried'
       ? sanitizeOptionalNote(reviewNote, LIMITS.CAPTAIN_NOTE_MAX)
@@ -1495,7 +1503,7 @@ export async function updateSquareReviewStatus(
           }
         : {
             ...g,
-            reviewStatus: getGuessReviewStatus(g, player.captainApproved === true),
+            reviewStatus: getGuessReviewStatus(g, wasApprovedBoard),
             reviewNote:
               g.reviewStatus === 'rejected' || g.reviewStatus === 'queried'
                 ? g.reviewNote ?? null
@@ -1505,20 +1513,64 @@ export async function updateSquareReviewStatus(
     ),
   );
   const summary = summarizeBoardReview(nextGuesses, false);
-  const shouldAutoApprove = summary.allApproved && player.boardLocked;
+  const allFilled = nextGuesses.length > 0 && nextGuesses.every((g) => g.text.trim().length > 0);
+  const shouldAutoApprove =
+    summary.allApproved && allFilled && (player.boardLocked || wasRejectedBoard);
+  const shouldClearWholeBoardRejection = wasRejectedBoard && !shouldAutoApprove;
+  const shouldReopenApprovedBoard = wasApprovedBoard && !summary.allApproved;
 
   try {
     if (shouldAutoApprove) {
       await updateDoc(doc(database, 'rooms', roomCode, 'players', player.id), {
         guesses: nextGuesses,
         status: 'approved',
+        boardLocked: true,
+        boardStatus: 'locked',
         captainApproved: true,
         captainApprovedAt: serverTimestamp(),
+        rejectionReason: null,
+        rejectedAt: null,
+        factCheckFlags: [],
       });
       if (player.name.trim()) {
         void postSystemBanterMessage(
           roomCode,
           `✅ ${player.name.trim()}'s board was approved by the Group Admin.`,
+          player.id,
+        );
+      }
+      void refreshCaptainPendingAlertByCode(roomCode);
+    } else if (shouldClearWholeBoardRejection) {
+      await updateDoc(doc(database, 'rooms', roomCode, 'players', player.id), {
+        guesses: nextGuesses,
+        boardLocked: true,
+        boardStatus: 'locked',
+        captainApproved: false,
+        captainApprovedAt: null,
+        rejectionReason: null,
+        rejectedAt: null,
+        factCheckFlags: [],
+      });
+      if (reviewStatus === 'queried' && player.name.trim()) {
+        const num = String(squareIndex + 1).padStart(2, '0');
+        void postSystemBanterMessage(
+          roomCode,
+          `❓ Group Admin queried ${player.name.trim()}'s square #${num} for clarification.`,
+          player.id,
+        );
+      }
+      void refreshCaptainPendingAlertByCode(roomCode);
+    } else if (shouldReopenApprovedBoard) {
+      await updateDoc(doc(database, 'rooms', roomCode, 'players', player.id), {
+        guesses: nextGuesses,
+        captainApproved: false,
+        captainApprovedAt: null,
+      });
+      if (reviewStatus === 'queried' && player.name.trim()) {
+        const num = String(squareIndex + 1).padStart(2, '0');
+        void postSystemBanterMessage(
+          roomCode,
+          `❓ Group Admin queried ${player.name.trim()}'s square #${num} for clarification.`,
           player.id,
         );
       }
@@ -1536,7 +1588,12 @@ export async function updateSquareReviewStatus(
         );
       }
     }
-    return { guesses: nextGuesses, autoApprovedBoard: shouldAutoApprove };
+    return {
+      guesses: nextGuesses,
+      autoApprovedBoard: shouldAutoApprove,
+      clearedBoardRejection: wasRejectedBoard,
+      reopenedApprovedBoard: shouldReopenApprovedBoard,
+    };
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -1706,8 +1763,13 @@ export async function approvePlayerBoard(
   try {
     const payload: Record<string, unknown> = {
       status: 'approved',
+      boardLocked: true,
+      boardStatus: 'locked',
       captainApproved: true,
       captainApprovedAt: serverTimestamp(),
+      rejectionReason: null,
+      rejectedAt: null,
+      factCheckFlags: [],
     };
     if (guesses && guesses.length > 0) {
       payload.guesses = sanitizeGuesses(
@@ -2028,6 +2090,10 @@ function mapBanterMessage(id: string, data: DocumentData): BanterMessage {
   const rawPlayerId = typeof data.playerId === 'string' ? data.playerId.trim() : null;
   const playerId = rawPlayerId && LIMITS.PLAYER_ID_PATTERN.test(rawPlayerId) ? rawPlayerId : null;
   const rawQuote = typeof data.quoteText === 'string' ? data.quoteText.trim() : '';
+  const rawReplyToId = typeof data.replyToId === 'string' ? data.replyToId.trim() : null;
+  const replyToId =
+    rawReplyToId && LIMITS.PLAYER_ID_PATTERN.test(rawReplyToId) ? rawReplyToId : null;
+  const rawReplyToAuthor = typeof data.replyToAuthor === 'string' ? data.replyToAuthor.trim() : '';
   return {
     id,
     type,
@@ -2041,6 +2107,8 @@ function mapBanterMessage(id: string, data: DocumentData): BanterMessage {
     playerId,
     text: typeof data.text === 'string' ? data.text.trim().slice(0, LIMITS.MESSAGE_TEXT_MAX) : '',
     quoteText: rawQuote ? rawQuote.slice(0, LIMITS.QUOTE_TEXT_MAX) : null,
+    replyToId,
+    replyToAuthor: rawReplyToAuthor ? rawReplyToAuthor.slice(0, LIMITS.PLAYER_NAME_MAX) : null,
     createdAt: data.createdAt ?? null,
   };
 }
@@ -2086,6 +2154,8 @@ export interface PostBanterMessageInput {
   playerId: string | null;
   text: string;
   quoteText?: string | null;
+  replyToId?: string | null;
+  replyToAuthor?: string | null;
 }
 
 export async function postBanterMessage(
@@ -2106,6 +2176,12 @@ export async function postBanterMessage(
     rawPlayerId && LIMITS.PLAYER_ID_PATTERN.test(rawPlayerId) ? rawPlayerId : null;
   const rawQuote = typeof input.quoteText === 'string' ? input.quoteText.trim() : '';
   const cleanQuote = rawQuote ? rawQuote.slice(0, LIMITS.QUOTE_TEXT_MAX) : null;
+  const rawReplyToId = typeof input.replyToId === 'string' ? input.replyToId.trim() : null;
+  const cleanReplyToId =
+    rawReplyToId && LIMITS.PLAYER_ID_PATTERN.test(rawReplyToId) ? rawReplyToId : null;
+  const rawReplyToAuthor = typeof input.replyToAuthor === 'string' ? input.replyToAuthor.trim() : '';
+  const cleanReplyToAuthor =
+    cleanReplyToId && rawReplyToAuthor ? rawReplyToAuthor.slice(0, LIMITS.PLAYER_NAME_MAX) : null;
   const messageId = generatePlayerId();
   const path = `rooms/${roomCode}/messages/${messageId}`;
 
@@ -2117,6 +2193,8 @@ export async function postBanterMessage(
       playerId: cleanPlayerId,
       text: cleanText,
       quoteText: cleanQuote,
+      replyToId: cleanReplyToId,
+      replyToAuthor: cleanReplyToAuthor,
       createdAt: serverTimestamp(),
     });
     return messageId;
@@ -2811,110 +2889,16 @@ export async function deleteDisputeMessage(
 }
 
 export async function syncCaptainPendingAlertToOutbox(
-  room: Room,
-  players: Player[],
-  disputes: Dispute[],
+  _room: Room,
+  _players: Player[],
+  _disputes: Dispute[],
 ): Promise<boolean> {
-  if (!db || !LIMITS.ROOM_CODE_PATTERN.test(room.code)) return false;
-  const counts = computePendingCaptainCounts(players, disputes);
-  if (counts.total === 0) return false;
-
-  const { player: leader } = resolveActiveLeaderForEmail(room, players);
-  if (!leader || !isBasicValidEmail(leader.email)) return false;
-
-  const todayIso = getTodayUtcIsoDate();
-  const outboxId = buildCaptainOutboxDocId(room.code, todayIso);
-  const outboxRef = doc(db, 'emailOutbox', outboxId);
-  const origin =
-    typeof window !== 'undefined' && window.location?.origin
-      ? window.location.origin
-      : 'https://ais-pre-nnlmq3o4afdi25u5diacld-462595165378.europe-west2.run.app';
-  const actionUrl = `${origin}/?room=${encodeURIComponent(room.code)}`.slice(
-    0,
-    LIMITS.EMAIL_OUTBOX_URL_MAX,
-  );
-  const summary = formatPendingActionsSummary(counts, room.name).slice(
-    0,
-    LIMITS.EMAIL_OUTBOX_SUMMARY_MAX,
-  );
-  const subject = `Bells Bingo: ${counts.total} pending ${
-    counts.total === 1 ? 'review' : 'reviews'
-  } in ${room.name}`.slice(0, LIMITS.EMAIL_OUTBOX_SUBJECT_MAX);
-  const pendingCounts = {
-    playersWaiting: counts.playersWaiting,
-    boardsWaiting: counts.boardsWaiting,
-    claimsWaiting: counts.claimsWaiting,
-    tiedDisputes: counts.tiedDisputes,
-    replacementsWaiting: counts.replacementsWaiting,
-    total: counts.total,
-  };
-
-  try {
-    const existing = await getDoc(outboxRef);
-    if (!existing.exists()) {
-      await setDoc(outboxRef, {
-        recipientEmail: leader.email.trim().toLowerCase(),
-        recipientName: leader.name.trim().slice(0, LIMITS.PLAYER_NAME_MAX) || 'Admin',
-        type: 'captain_pending_actions',
-        roomCode: room.code,
-        roomName: room.name.trim().slice(0, LIMITS.ROOM_NAME_MAX) || room.code,
-        subject,
-        summary,
-        actionUrl,
-        status: 'pending',
-        digestDate: todayIso,
-        pendingCounts,
-        createdAt: serverTimestamp(),
-        sentAt: null,
-      });
-      return true;
-    }
-    if (existing.data().status === 'pending') {
-      await updateDoc(outboxRef, {
-        recipientEmail: leader.email.trim().toLowerCase(),
-        recipientName: leader.name.trim().slice(0, LIMITS.PLAYER_NAME_MAX) || 'Admin',
-        roomName: room.name.trim().slice(0, LIMITS.ROOM_NAME_MAX) || room.code,
-        subject,
-        summary,
-        actionUrl,
-        pendingCounts,
-      });
-      return true;
-    }
-    return false;
-  } catch (err) {
-    console.error('Failed to sync captain pending alert to emailOutbox:', err);
-    return false;
-  }
+  // Automated follow-up and digest emails are disabled; email sending is strictly opt-in / manual recovery.
+  return false;
 }
 
-export async function refreshCaptainPendingAlertByCode(roomCode: string): Promise<void> {
-  if (!db || !LIMITS.ROOM_CODE_PATTERN.test(roomCode)) return;
-  try {
-    const room = await fetchRoom(roomCode);
-    if (!room) return;
-    const [playersSnap, disputesSnap] = await Promise.all([
-      getDocs(
-        query(
-          collection(db, 'rooms', roomCode, 'players'),
-          where('status', 'in', ['pending', 'approved']),
-          limit(LIMITS.MAX_PLAYERS_QUERY),
-        ),
-      ),
-      getDocs(
-        query(
-          collection(db, 'rooms', roomCode, 'disputes'),
-          where('status', 'in', ['open', 'awaiting_captain', 'resolved']),
-          limit(LIMITS.MAX_DISPUTES_QUERY),
-        ),
-      ),
-    ]);
-    const players = playersSnap.docs.map((d) => mapPlayer(d.id, d.data()));
-    const disputes = disputesSnap.docs.map((d) => mapDispute(d.id, d.data()));
-    await syncCaptainPendingAlertToOutbox(room, players, disputes);
-  } catch {
-    // Non-blocking background sync — never interrupt player/captain flows.
-  }
+export async function refreshCaptainPendingAlertByCode(_roomCode: string): Promise<void> {
+  // Automated follow-up and digest emails are disabled.
 }
 
 export interface ViceCaptainNotifyResult {
@@ -3374,25 +3358,6 @@ export async function fetchAdminHubSummary(params: {
       }
 
       const openDisputes: AdminHubItem[] = [];
-      const seenDisputeIds = new Set<string>();
-      for (const d of disputes) {
-        if (seenDisputeIds.has(d.id)) continue;
-        seenDisputeIds.add(d.id);
-        const isEscalated = d.status === 'awaiting_captain';
-        openDisputes.push({
-          id: `dispute:${code}:${d.id}`,
-          roomCode: code,
-          roomName: room.name,
-          kind: 'tribunal_dispute',
-          title: `${d.targetPlayerName} · ${getDisputeKindLabel(d.kind)}`,
-          subtitle: isEscalated ? 'Tie-break awaiting Admin decision' : d.predictionText,
-          target: 'tribunal',
-          disputeId: d.id,
-          isEscalated,
-        });
-      }
-
-      openDisputes.sort((a, b) => Number(Boolean(b.isEscalated)) - Number(Boolean(a.isEscalated)));
 
       summaries.push({
         roomCode: code,
@@ -3400,7 +3365,7 @@ export async function fetchAdminHubSummary(params: {
         pendingApprovals,
         submittedBoards,
         openDisputes,
-        totalPending: pendingApprovals.length + submittedBoards.length + openDisputes.length,
+        totalPending: pendingApprovals.length + submittedBoards.length,
       });
     }),
   );

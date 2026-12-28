@@ -232,6 +232,8 @@ service cloud.firestore {
           'playerId',
           'text',
           'quoteText',
+          'replyToId',
+          'replyToAuthor',
           'createdAt'
         ])
         && data.type in ['chat', 'system', 'dispute']
@@ -250,6 +252,20 @@ service cloud.firestore {
             data.quoteText is string
             && data.quoteText.size() >= 1
             && data.quoteText.size() <= 220
+          )
+        )
+        && (
+          !('replyToId' in data)
+          || data.replyToId == null
+          || isValidPlayerId(data.replyToId)
+        )
+        && (
+          !('replyToAuthor' in data)
+          || data.replyToAuthor == null
+          || (
+            data.replyToAuthor is string
+            && data.replyToAuthor.size() >= 1
+            && data.replyToAuthor.size() <= 80
           )
         )
         && data.createdAt is timestamp;
@@ -1126,14 +1142,22 @@ service cloud.firestore {
               && incoming().userId == request.auth.uid
               && incoming().diff(existing()).affectedKeys().hasOnly(['userId'])
             )
-            // Action 8: Player submits and locks in their board once all room predictions are filled.
+            // Action 8: Player submits and activates their board once all room predictions are filled (no mandatory Admin sign-off bottleneck).
             || (
               existing().status in ['pending', 'approved']
               && !isBoardLocked(existing())
               && incoming().boardLocked == true
               && (!('boardStatus' in incoming()) || incoming().boardStatus == 'locked')
-              && (!('captainApproved' in incoming()) || incoming().captainApproved == false)
-              && (!('captainApprovedAt' in incoming()) || incoming().captainApprovedAt == null)
+              && (
+                (
+                  (!('captainApproved' in incoming()) || incoming().captainApproved == false)
+                  && (!('captainApprovedAt' in incoming()) || incoming().captainApprovedAt == null)
+                )
+                || (
+                  incoming().captainApproved == true
+                  && incoming().captainApprovedAt == request.time
+                )
+              )
               && (!('rejectionReason' in incoming()) || incoming().rejectionReason == null)
               && (!('rejectedAt' in incoming()) || incoming().rejectedAt == null)
               && incoming().diff(existing()).affectedKeys().hasOnly([
@@ -1240,16 +1264,45 @@ service cloud.firestore {
               )
               && hasNoFactCheckFlags(incoming())
             )
-            // Action 12: Group Admin or Co-admin explicitly approves a submitted board (and optionally stamps per-square review statuses).
+            // Action 12: Group Admin or Co-admin explicitly approves a submitted or rejected board (and optionally stamps per-square review statuses).
             || (
               existing().status in ['pending', 'approved']
-              && isBoardLocked(existing())
+              && (isBoardLocked(existing()) || ('boardStatus' in existing() && existing().boardStatus == 'rejected'))
               && incoming().status == 'approved'
+              && incoming().boardLocked == true
+              && (!('boardStatus' in incoming()) || incoming().boardStatus == 'locked')
               && incoming().captainApproved == true
               && incoming().captainApprovedAt == request.time
+              && (!('rejectionReason' in incoming()) || incoming().rejectionReason == null)
+              && (!('rejectedAt' in incoming()) || incoming().rejectedAt == null)
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'guesses',
                 'status',
+                'boardLocked',
+                'boardStatus',
+                'captainApproved',
+                'captainApprovedAt',
+                'rejectionReason',
+                'rejectedAt',
+                'factCheckFlags'
+              ])
+              && (
+                !('guesses' in incoming().diff(existing()).affectedKeys())
+                || (
+                  guessTextsUnchanged(incoming().guesses, existing().guesses)
+                  && allGuessesFilled(incoming().guesses)
+                )
+              )
+              && hasNoFactCheckFlags(incoming())
+            )
+            // Action 13: Group Admin or Co-admin unconfirms an approved board (or amends a square on an approved board) back to Submitted / Awaiting review.
+            || (
+              existing().status in ['pending', 'approved']
+              && isBoardLocked(existing())
+              && incoming().captainApproved == false
+              && incoming().captainApprovedAt == null
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'guesses',
                 'captainApproved',
                 'captainApprovedAt'
               ])
@@ -1258,16 +1311,31 @@ service cloud.firestore {
                 || guessTextsUnchanged(incoming().guesses, existing().guesses)
               )
             )
-            // Action 13: Group Admin or Co-admin unconfirms an approved board back to Submitted / Awaiting review.
+            // Action 14: Group Admin or Co-admin amends per-square review statuses on a whole-board rejected card, clearing the whole-board rejection stamp back to Submitted / Awaiting review.
             || (
               existing().status in ['pending', 'approved']
-              && isBoardLocked(existing())
+              && ('boardStatus' in existing() && existing().boardStatus == 'rejected')
+              && incoming().boardLocked == true
+              && incoming().boardStatus == 'locked'
               && incoming().captainApproved == false
               && incoming().captainApprovedAt == null
+              && (!('rejectionReason' in incoming()) || incoming().rejectionReason == null)
+              && (!('rejectedAt' in incoming()) || incoming().rejectedAt == null)
               && incoming().diff(existing()).affectedKeys().hasOnly([
+                'guesses',
+                'boardLocked',
+                'boardStatus',
                 'captainApproved',
-                'captainApprovedAt'
+                'captainApprovedAt',
+                'rejectionReason',
+                'rejectedAt',
+                'factCheckFlags'
               ])
+              && (
+                !('guesses' in incoming().diff(existing()).affectedKeys())
+                || guessTextsUnchanged(incoming().guesses, existing().guesses)
+              )
+              && hasNoFactCheckFlags(incoming())
             )
           );
 

@@ -190,6 +190,8 @@ export interface BanterMessage {
   playerId: string | null;
   text: string;
   quoteText: string | null;
+  replyToId?: string | null;
+  replyToAuthor?: string | null;
   createdAt: Timestamp | null;
 }
 

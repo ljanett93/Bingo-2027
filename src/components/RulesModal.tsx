@@ -3,7 +3,6 @@ import {
   BookOpen,
   CalendarClock,
   CheckCircle2,
-  Gavel,
   ShieldCheck,
   Sparkles,
   Trophy,
@@ -12,7 +11,7 @@ import {
 import type { Room } from '../types/bingo';
 import { formatFinishAt, normalizeSeasonYear } from '../lib/utils';
 
-type RulesTabId = 'golden' | 'captain' | 'tribunal' | 'winning';
+type RulesTabId = 'golden' | 'captain' | 'winning';
 
 interface RulesModalProps {
   open: boolean;
@@ -23,7 +22,6 @@ interface RulesModalProps {
 const TABS: { id: RulesTabId; label: string; shortLabel: string }[] = [
   { id: 'golden', label: 'Golden Rules', shortLabel: 'Golden Rules' },
   { id: 'captain', label: 'Admin & Co-admin', shortLabel: 'Admin & Co-admin' },
-  { id: 'tribunal', label: 'Disputes Tribunal', shortLabel: 'Tribunal' },
   { id: 'winning', label: 'Winning & Finish', shortLabel: 'Winning' },
 ];
 
@@ -51,7 +49,7 @@ function getGoldenRules(seasonYear: number) {
     },
     {
       title: 'Sealed Until Ready',
-      body: 'Other boards stay hidden until everyone is submitted and approved.',
+      body: 'Submitted boards run an automated check and go live immediately—other boards unlock once everyone submits.',
     },
   ];
 }
@@ -129,11 +127,11 @@ export function RulesModal({ open, room, onClose }: RulesModalProps) {
             </button>
           </div>
 
-          {/* 4 Sub-Tab Buttons */}
+          {/* 3 Sub-Tab Buttons */}
           <div
             role="tablist"
             aria-label="Rules sections"
-            className="mt-4 grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1 rounded-xl bg-canvas border border-line"
+            className="mt-4 grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-canvas border border-line"
           >
             {TABS.map((tab) => {
               const selected = activeTab === tab.id;
@@ -204,8 +202,9 @@ export function RulesModal({ open, room, onClose }: RulesModalProps) {
                 <div className="px-4 py-3.5 flex items-start gap-3">
                   <CheckCircle2 className="w-4 h-4 text-gold shrink-0 mt-0.5" aria-hidden="true" />
                   <p className="text-sm text-ink-muted leading-relaxed">
-                    If unsure or expecting debate, the Admin can refer a square or claim to the{' '}
-                    <span className="font-semibold text-ink">Disputes Tribunal</span>.
+                    Every submitted card passes an{' '}
+                    <span className="font-semibold text-ink">automated sanity check</span> and goes
+                    live straight away—no waiting for Admin approval.
                   </p>
                 </div>
                 <div className="px-4 py-3.5 flex items-start gap-3">
@@ -224,42 +223,6 @@ export function RulesModal({ open, room, onClose }: RulesModalProps) {
                 Wall and gets whichever permissions (approvals, reviewing boards, or adjusting
                 dates) the Group Admin has granted.
               </p>
-            </div>
-          )}
-
-          {activeTab === 'tribunal' && (
-            <div role="tabpanel" aria-label="Disputes Tribunal" className="space-y-4">
-              <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-gold-bright">
-                <Gavel className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>Disputes Tribunal</span>
-              </div>
-
-              <p className="text-sm text-ink-muted leading-relaxed">
-                Dedicated board of active and resolved disputes, each with its own{' '}
-                <span className="font-semibold text-ink">vote system</span> (Grant / Reject or
-                Uphold / Overturn) and <span className="font-semibold text-ink">mini chat</span>.
-              </p>
-
-              <div className="space-y-3">
-                <div className="rounded-2xl bg-pine-soft/45 border border-pine-line/80 px-4 py-3.5">
-                  <p className="text-sm font-semibold text-ink">Admin-referred claims</p>
-                  <p className="text-xs sm:text-sm text-ink-muted leading-relaxed mt-1">
-                    If votes are split <span className="font-semibold text-pine-ink">50/50</span>,
-                    the <span className="font-semibold text-ink">Bingo is granted</span>.
-                  </p>
-                </div>
-
-                <div className="rounded-2xl bg-amber-bg/75 border border-amber-line/80 px-4 py-3.5">
-                  <p className="text-sm font-semibold text-ink">Player-raised disputes</p>
-                  <p className="text-xs sm:text-sm text-ink-muted leading-relaxed mt-1">
-                    Against another player&apos;s card or granted bingo: if votes are split{' '}
-                    <span className="font-semibold text-amber-ink">50/50</span>, it escalates back
-                    to the <span className="font-semibold text-ink">Group Admin</span>, who
-                    decides whether to delete the square (forcing a replacement) or remove the
-                    bingo claim.
-                  </p>
-                </div>
-              </div>
             </div>
           )}
 

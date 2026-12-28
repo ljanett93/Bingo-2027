@@ -90,11 +90,9 @@ export function HomeView({
 
   useEffect(() => {
     if (mode === 'create') {
-      setEditingProfileInline(
-        userProfile.name.trim().length === 0 || !isValidEmail(userProfile.email.trim()),
-      );
+      setEditingProfileInline(userProfile.name.trim().length === 0);
     }
-  }, [mode, userProfile.name, userProfile.email]);
+  }, [mode, userProfile.name]);
 
   const switchMode = (next: HomeMode) => {
     setError(null);
@@ -123,14 +121,9 @@ export function HomeView({
       setError('Enter your name so we can set up your board.');
       return;
     }
-    if (!effectiveEmail) {
+    if (effectiveEmail && !isValidEmail(effectiveEmail)) {
       setEditingProfileInline(true);
-      setError('Enter a valid email address for the Group Admin.');
-      return;
-    }
-    if (!isValidEmail(effectiveEmail)) {
-      setEditingProfileInline(true);
-      setError('Enter a valid email address for the Group Admin.');
+      setError('Enter a valid email address, or leave it blank.');
       return;
     }
 
@@ -602,12 +595,11 @@ export function HomeView({
                       htmlFor="creator-email"
                       className="block text-sm font-medium text-ink mb-1.5"
                     >
-                      Email address <span className="text-rose-accent">*</span>
+                      Email address <span className="text-ink-subtle font-normal">(optional)</span>
                     </label>
                     <input
                       id="creator-email"
                       type="email"
-                      required
                       autoComplete="email"
                       maxLength={LIMITS.PLAYER_EMAIL_MAX}
                       value={creatorEmail}
@@ -616,8 +608,8 @@ export function HomeView({
                       className="w-full min-h-[48px] px-4 py-3 rounded-xl bg-canvas border border-line-strong text-sm text-ink placeholder:text-ink-subtle focus:outline-none focus:border-gold"
                     />
                     <p className="text-xs text-ink-subtle mt-1.5 leading-snug">
-                      Required for Admins — we&apos;ll send a summary when 5+ items are waiting
-                      or weekly. Change frequency anytime in Profile &amp; Settings.
+                      Optional — no automated emails. Only used when you click &ldquo;Email me my
+                      link&rdquo; or an Admin manually resends your link.
                     </p>
                   </div>
                 </div>
