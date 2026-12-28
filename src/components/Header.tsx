@@ -36,11 +36,12 @@ export function Header({
   return (
     <header className="sticky top-0 z-50 h-14 bg-canvas/90 backdrop-blur-md border-b border-line/80">
       <div className="max-w-5xl mx-auto h-full px-3.5 sm:px-6 lg:px-8 flex items-center justify-between gap-2 sm:gap-6">
-        {/* Top Left: Compact Bells Bingo 2027 wordmark */}
+        {/* Top Left: Clickable Bells Bingo 2027 Home button */}
         <button
           type="button"
           onClick={onGoHome}
-          className="group inline-flex items-center gap-1.5 sm:gap-2 font-display text-base sm:text-xl font-bold tracking-tight text-ink hover:text-gold-bright transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-gold rounded"
+          aria-label="Go to Home"
+          className="group inline-flex items-center gap-1.5 sm:gap-2 px-1.5 py-1 -ml-1.5 rounded-lg font-display text-base sm:text-xl font-bold tracking-tight text-ink hover:text-gold-bright hover:bg-surface/65 active:scale-[0.98] transition whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
         >
           <span>Bells Bingo</span>
           <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-gold-soft border border-gold/65 font-mono text-[10px] sm:text-[11px] font-bold tracking-wider text-gold-bright font-tabular leading-none group-hover:border-gold-bright transition-colors">

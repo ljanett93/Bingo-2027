@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
-import { ArrowLeft, LayoutGrid, MessageSquare, Sparkles, Users } from 'lucide-react';
+import { LayoutGrid, MessageSquare, Sparkles, Users } from 'lucide-react';
 import {
   LIMITS,
   type ActiveTab,
@@ -1390,6 +1390,7 @@ function BingoApp() {
               unseenBingosByRoom={unseenBingosByRoom}
               showAdminHub={adminHubSummary.managedGroupCount > 0}
               adminHubPendingCount={adminHubSummary.totalPending}
+              adminRoomCodes={adminHubSummary.groups.map((g) => g.roomCode)}
               onOpenAdminHub={() => {
                 setCoordinatorOpen(false);
                 setProfileModalOpen(false);
@@ -1450,19 +1451,7 @@ function BingoApp() {
               }}
             />
           ) : (
-            <main className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 pt-3 pb-16 sm:pt-5 sm:pb-24">
-              {/* Clear Home / Back control for switching groups */}
-              <div className="mb-2">
-                <button
-                  type="button"
-                  onClick={goHome}
-                  className="min-h-[38px] -ml-1.5 px-1.5 inline-flex items-center gap-1.5 text-sm font-medium text-ink-muted hover:text-gold-bright transition-colors whitespace-nowrap rounded-lg focus-visible:outline-2 focus-visible:outline-gold"
-                >
-                  <ArrowLeft className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  <span>Home</span>
-                </button>
-              </div>
-
+            <main className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 pt-4 pb-16 sm:pt-6 sm:pb-24">
               {/* Mobile segmented tab switcher (non-sticky to stay under 15% sticky cap) */}
               {showPlayerTabs && (
                 <div

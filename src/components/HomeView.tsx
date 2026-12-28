@@ -38,6 +38,7 @@ interface HomeViewProps {
   unseenBingosByRoom?: Record<string, UnseenBingoSummary>;
   showAdminHub?: boolean;
   adminHubPendingCount?: number;
+  adminRoomCodes?: string[];
   onOpenAdminHub?: () => void;
 }
 
@@ -56,6 +57,7 @@ export function HomeView({
   unseenBingosByRoom = {},
   showAdminHub = false,
   adminHubPendingCount = 0,
+  adminRoomCodes = [],
   onOpenAdminHub,
 }: HomeViewProps) {
   const hasSavedProfile = userProfile.name.trim().length > 0;
@@ -281,14 +283,20 @@ export function HomeView({
             )}
           </div>
 
-          {recentGroups.length > 0 && (
-            <div className="w-full max-w-sm mt-8 pt-7 border-t border-line/80 text-left">
-              <p className="text-xs font-medium text-ink-subtle mb-3 px-1">Recent groups</p>
+          {recentGroups.length > 0 && (() => {
+            const adminCodeSet = new Set(adminRoomCodes.map((c) => c.trim().toUpperCase()));
+            const adminGroups = recentGroups.filter(
+              (g) => g.isCoordinator || adminCodeSet.has(g.roomCode.trim().toUpperCase()),
+            );
+            const memberGroups = recentGroups.filter(
+              (g) => !g.isCoordinator && !adminCodeSet.has(g.roomCode.trim().toUpperCase()),
+            );
+            const renderGroupList = (groups: RecentGroup[], isAdminSection: boolean) => (
               <ul className="rounded-2xl bg-surface/85 backdrop-blur-sm border border-line divide-y divide-line overflow-hidden">
-                {recentGroups.map((group) => {
+                {groups.map((group) => {
                   const metaParts = [
                     group.playerName,
-                    group.isCoordinator ? 'Group Admin' : null,
+                    isAdminSection ? 'Admin' : null,
                     group.roomCode,
                   ].filter(Boolean);
                   return (
@@ -322,7 +330,7 @@ export function HomeView({
                       <button
                         type="button"
                         onClick={() => onRemoveRecentGroup(group.roomCode)}
-                        aria-label={`Remove ${group.roomName} from recent groups`}
+                        aria-label={`Remove ${group.roomName} from your groups`}
                         title="Remove shortcut"
                         className="min-h-[44px] min-w-[40px] mr-1 flex items-center justify-center rounded-lg text-ink-subtle hover:text-rose-accent hover:bg-rose-bg/70 transition-colors shrink-0"
                       >
@@ -332,8 +340,30 @@ export function HomeView({
                   );
                 })}
               </ul>
-            </div>
-          )}
+            );
+
+            return (
+              <div className="w-full max-w-sm mt-8 pt-7 border-t border-line/80 text-left space-y-5">
+                {adminGroups.length > 0 && (
+                  <section aria-label="Your Groups — Admin">
+                    <p className="text-xs font-medium text-ink-subtle mb-2.5 px-1 flex items-center gap-1.5">
+                      <ShieldCheck className="w-3.5 h-3.5 text-gold shrink-0" aria-hidden="true" />
+                      <span>Your Groups — Admin</span>
+                    </p>
+                    {renderGroupList(adminGroups, true)}
+                  </section>
+                )}
+                {memberGroups.length > 0 && (
+                  <section aria-label="Your Groups — Member">
+                    <p className="text-xs font-medium text-ink-subtle mb-2.5 px-1">
+                      Your Groups — Member
+                    </p>
+                    {renderGroupList(memberGroups, false)}
+                  </section>
+                )}
+              </div>
+            );
+          })()}
         </section>
       </main>
     );
