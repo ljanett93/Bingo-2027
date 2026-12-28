@@ -19,6 +19,7 @@ import {
   MessageSquare,
   Printer,
   RotateCcw,
+  Settings,
   ShieldCheck,
   Sparkles,
   Trophy,
@@ -1453,9 +1454,11 @@ export function CoordinatorDrawer({
     ? 'Admin Page'
     : selectedBoardPlayer
       ? selectedBoardPlayer.name
-      : isCurrentCoAdmin
-        ? 'Co-admin Page'
-        : 'Admin Page';
+      : showGroupSettings
+        ? 'Group Admin'
+        : isCurrentCoAdmin
+          ? 'Co-admin Page'
+          : 'Admin Page';
 
   return (
     <div
@@ -1480,13 +1483,17 @@ export function CoordinatorDrawer({
           />
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
-              {unlocked && selectedBoardPlayer ? (
+              {unlocked && (selectedBoardPlayer || showGroupSettings) ? (
                 <button
                   type="button"
                   onClick={() => {
                     setActionError(null);
                     setActionNote(null);
-                    setSelectedBoardId(null);
+                    if (selectedBoardPlayer) {
+                      setSelectedBoardId(null);
+                    } else {
+                      setShowGroupSettings(false);
+                    }
                   }}
                   className="-ml-1 mb-1 px-1 py-0.5 inline-flex items-center gap-1 text-xs font-medium text-gold-bright hover:underline underline-offset-2 rounded-md"
                 >
@@ -1501,12 +1508,29 @@ export function CoordinatorDrawer({
                   id="coordinator-title"
                   className="text-xl sm:text-2xl font-bold text-ink flex items-center gap-2 truncate"
                 >
-                  {unlocked && !selectedBoardPlayer && (
+                  {unlocked && !selectedBoardPlayer && !showGroupSettings && (
                     <ShieldCheck className="w-5 h-5 text-gold shrink-0" aria-hidden="true" />
+                  )}
+                  {unlocked && !selectedBoardPlayer && showGroupSettings && (
+                    <Settings className="w-5 h-5 text-gold shrink-0" aria-hidden="true" />
                   )}
                   <span className="truncate">{headerTitle}</span>
                 </h2>
                 {!selectedBoardPlayer && <RoomCodeBadge roomCode={room.code} size="sm" />}
+                {unlocked && !selectedBoardPlayer && !showGroupSettings && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActionError(null);
+                      setActionNote(null);
+                      setShowGroupSettings(true);
+                    }}
+                    className="min-h-[30px] px-2.5 py-1 rounded-lg bg-surface-muted border border-line-strong hover:border-gold/60 text-xs font-semibold text-ink hover:text-gold-bright transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  >
+                    <Settings className="w-3.5 h-3.5 text-gold shrink-0" aria-hidden="true" />
+                    <span>Group Admin</span>
+                  </button>
+                )}
               </div>
             </div>
             <button
@@ -1597,7 +1621,7 @@ export function CoordinatorDrawer({
               )}
 
               {/* SINGLE UNIFIED ADMIN PAGE */}
-              {!selectedBoardPlayer && (
+              {!selectedBoardPlayer && !showGroupSettings && (
                 <>
                   {/* Compact strip — ONLY shown when there are active queries, rejections, or flagged claims */}
                   {(pendingQueriesCount > 0 || pendingRejectionsCount > 0 || pendingClaims.length > 0) && (
@@ -3027,29 +3051,9 @@ export function CoordinatorDrawer({
                 </div>
               )}
 
-              {/* SINGLE-PAGE COLLAPSIBLE: Group Settings & A3 Printout */}
-              {!selectedBoardPlayer && (
-                <div className="pt-4 border-t border-line space-y-4">
-                  <button
-                    type="button"
-                    aria-expanded={showGroupSettings}
-                    onClick={() => setShowGroupSettings((prev) => !prev)}
-                    className="w-full min-h-[42px] px-3.5 py-2.5 rounded-2xl bg-canvas/75 border border-line hover:border-gold/55 transition-colors flex items-center justify-between gap-2 text-left"
-                  >
-                    <span className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-ink-muted">
-                      <Printer className="w-3.5 h-3.5 text-gold shrink-0" aria-hidden="true" />
-                      <span>Group Settings, Dates &amp; A3 Printout</span>
-                    </span>
-                    <ChevronDown
-                      className={`w-4 h-4 text-ink-subtle transition-transform shrink-0 ${
-                        showGroupSettings ? 'rotate-180 text-gold-bright' : ''
-                      }`}
-                      aria-hidden="true"
-                    />
-                  </button>
-
-                  {showGroupSettings && (
-                  <div className="space-y-6">
+              {/* GROUP ADMIN VIEW (opened from the top header Group Admin button) */}
+              {!selectedBoardPlayer && showGroupSettings && (
+                <div className="space-y-6">
                   {/* A3 Printout Export */}
                   <div className="rounded-2xl bg-canvas/75 border border-gold/40 p-4 space-y-3">
                     <div className="flex items-start gap-3">
@@ -3604,8 +3608,6 @@ export function CoordinatorDrawer({
                     </p>
                   )}
                   </div>
-                  </div>
-                  )}
                 </div>
               )}
             </div>
