@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { ArrowLeft, ChevronRight, Eye, EyeOff, Loader2, Pencil, ShieldCheck, User, X } from 'lucide-react';
+import { ArrowLeft, ChevronRight, Eye, EyeOff, Layers, Loader2, Pencil, ShieldCheck, User, X } from 'lucide-react';
 import {
   LIMITS,
   type Player,
@@ -40,6 +40,7 @@ interface HomeViewProps {
   adminHubPendingCount?: number;
   adminRoomCodes?: string[];
   onOpenAdminHub?: () => void;
+  onOpenReviewAll?: () => void;
 }
 
 export function HomeView({
@@ -59,6 +60,7 @@ export function HomeView({
   adminHubPendingCount = 0,
   adminRoomCodes = [],
   onOpenAdminHub,
+  onOpenReviewAll,
 }: HomeViewProps) {
   const hasSavedProfile = userProfile.name.trim().length > 0;
 
@@ -221,7 +223,7 @@ export function HomeView({
             </span>
           </div>
           <p className="mt-4 mb-9 text-sm sm:text-base text-ink-muted tracking-wide">
-            Make your calls before the bells.
+            Make your bets before the bells.
           </p>
 
           <div className="w-full max-w-sm flex flex-col gap-3.5">
@@ -241,11 +243,16 @@ export function HomeView({
             </button>
           </div>
 
-          <div className="mt-5 flex flex-wrap items-center justify-center gap-1.5">
+          <div className="mt-5 w-full max-w-sm flex flex-col items-center gap-3">
             <button
               type="button"
               onClick={onOpenProfile}
-              className="min-h-[42px] max-w-full px-3.5 py-2 rounded-xl text-xs sm:text-sm text-ink-muted hover:text-ink hover:bg-surface/75 transition-colors inline-flex items-center justify-center gap-2 focus-visible:outline-2 focus-visible:outline-gold"
+              aria-label={
+                hasSavedProfile
+                  ? `${userProfile.name} — Open profile and settings`
+                  : 'Open profile and account settings'
+              }
+              className="min-h-[40px] max-w-full px-3.5 py-1.5 rounded-xl text-xs sm:text-sm text-ink-muted hover:text-gold-bright hover:bg-surface/75 transition-colors inline-flex items-center justify-center gap-2 focus-visible:outline-2 focus-visible:outline-gold"
             >
               {hasSavedProfile ? (
                 <>
@@ -254,10 +261,9 @@ export function HomeView({
                     photoUrl={userProfile.photoUrl}
                     size="xs"
                   />
-                  <span className="truncate max-w-[180px] text-ink font-medium">
+                  <span className="truncate max-w-[220px] text-ink font-medium">
                     {userProfile.name}
                   </span>
-                  <span className="text-gold-bright whitespace-nowrap">· Edit Profile</span>
                 </>
               ) : (
                 <>
@@ -266,20 +272,45 @@ export function HomeView({
                 </>
               )}
             </button>
-            {showAdminHub && onOpenAdminHub && (
-              <button
-                type="button"
-                onClick={onOpenAdminHub}
-                className="min-h-[42px] px-3.5 py-2 rounded-xl border border-gold/35 bg-surface/80 text-xs sm:text-sm font-medium text-gold-bright hover:border-gold/70 hover:bg-surface transition-colors inline-flex items-center justify-center gap-2 focus-visible:outline-2 focus-visible:outline-gold"
+
+            {((recentGroups.length > 0 && onOpenReviewAll) ||
+              (showAdminHub && onOpenAdminHub)) && (
+              <div
+                className={`w-full grid gap-2.5 ${
+                  recentGroups.length > 0 &&
+                  onOpenReviewAll &&
+                  showAdminHub &&
+                  onOpenAdminHub
+                    ? 'grid-cols-2'
+                    : 'grid-cols-1'
+                }`}
               >
-                <ShieldCheck className="w-4 h-4 shrink-0 text-gold" aria-hidden="true" />
-                <span className="whitespace-nowrap">Admin</span>
-                {adminHubPendingCount > 0 && (
-                  <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-gold text-gold-ink text-[11px] font-bold font-tabular inline-flex items-center justify-center">
-                    {adminHubPendingCount}
-                  </span>
+                {recentGroups.length > 0 && onOpenReviewAll && (
+                  <button
+                    type="button"
+                    onClick={onOpenReviewAll}
+                    className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-line-strong bg-surface/85 text-xs sm:text-sm font-medium text-ink hover:border-gold/60 hover:text-gold-bright transition-colors inline-flex items-center justify-center gap-2 focus-visible:outline-2 focus-visible:outline-gold"
+                  >
+                    <Layers className="w-4 h-4 shrink-0 text-gold" aria-hidden="true" />
+                    <span className="whitespace-nowrap">Review All</span>
+                  </button>
                 )}
-              </button>
+                {showAdminHub && onOpenAdminHub && (
+                  <button
+                    type="button"
+                    onClick={onOpenAdminHub}
+                    className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-gold/35 bg-surface/80 text-xs sm:text-sm font-medium text-gold-bright hover:border-gold/70 hover:bg-surface transition-colors inline-flex items-center justify-center gap-2 focus-visible:outline-2 focus-visible:outline-gold"
+                  >
+                    <ShieldCheck className="w-4 h-4 shrink-0 text-gold" aria-hidden="true" />
+                    <span className="whitespace-nowrap">Admin</span>
+                    {adminHubPendingCount > 0 && (
+                      <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-gold text-gold-ink text-[11px] font-bold font-tabular inline-flex items-center justify-center">
+                        {adminHubPendingCount}
+                      </span>
+                    )}
+                  </button>
+                )}
+              </div>
             )}
           </div>
 

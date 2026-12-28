@@ -7,6 +7,7 @@ import {
   LayoutGrid,
   Loader2,
   RefreshCw,
+  RotateCcw,
   Sparkles,
   X,
 } from 'lucide-react';
@@ -14,6 +15,7 @@ import { LIMITS, type Guess, type RecentGroup } from '../types/bingo';
 import {
   confirmBingoSquare,
   fetchAllUserCards,
+  returnSquareToOpen,
   type UserCardEntry,
 } from '../lib/bingoService';
 import { formatFirestoreUserMessage } from '../lib/firebase';
@@ -72,6 +74,8 @@ export function MyCardsModal({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [statusNote, setStatusNote] = useState<string | null>(null);
+  const [undoEntries, setUndoEntries] = useState<PredictionOccurrence[]>([]);
+  const [undoBusy, setUndoBusy] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [bulkTarget, setBulkTarget] = useState<BulkConfirmTarget | null>(null);
   const [selectedRoomCodes, setSelectedRoomCodes] = useState<Record<string, boolean>>({});
@@ -103,6 +107,7 @@ export function MyCardsModal({
       setBulkTarget(null);
       setBulkNote('');
       setStatusNote(null);
+      setUndoEntries([]);
       setError(null);
       return;
     }
@@ -209,7 +214,8 @@ export function MyCardsModal({
         occ.squareIndex,
       );
       updateLocalGuesses(occ.roomCode, nextGuesses);
-      const msg = `Marked Bingo in ${occ.roomName} (${occ.roomCode})!`;
+      setUndoEntries([{ ...occ, card: { ...occ.card, player: { ...occ.card.player, guesses: nextGuesses } } }]);
+      const msg = `Bingo marked in ${occ.roomName} (${occ.roomCode})`;
       setStatusNote(msg);
       onCelebrate?.(msg);
     } catch (err) {
@@ -246,7 +252,7 @@ export function MyCardsModal({
     setError(null);
     setStatusNote(null);
     const cleanNote = bulkNote.trim().slice(0, LIMITS.PROOF_NOTE_MAX);
-    let succeeded = 0;
+    const updatedEntries: PredictionOccurrence[] = [];
     let failed = 0;
 
     const results = await Promise.allSettled(
@@ -258,28 +264,64 @@ export function MyCardsModal({
           cleanNote ? cleanNote : undefined,
         );
         updateLocalGuesses(occ.roomCode, nextGuesses);
+        updatedEntries.push({
+          ...occ,
+          card: { ...occ.card, player: { ...occ.card.player, guesses: nextGuesses } },
+        });
       }),
     );
 
     for (const r of results) {
-      if (r.status === 'fulfilled') succeeded += 1;
-      else failed += 1;
+      if (r.status === 'rejected') failed += 1;
     }
 
     setBulkSubmitting(false);
     setBulkTarget(null);
     setBulkNote('');
 
-    if (succeeded > 0) {
+    if (updatedEntries.length > 0) {
+      const codesList = updatedEntries.map((e) => e.roomCode).join(', ');
       const msg =
         failed > 0
-          ? `Marked Bingo in ${succeeded} ${succeeded === 1 ? 'group' : 'groups'} (${failed} failed).`
-          : `Marked Bingo across ${succeeded} ${succeeded === 1 ? 'group' : 'groups'}!`;
+          ? `Bingo marked in ${codesList} (${failed} failed)`
+          : `Bingo marked in ${codesList}`;
+      setUndoEntries(updatedEntries);
       setStatusNote(msg);
       onCelebrate?.(msg);
     }
-    if (failed > 0 && succeeded === 0) {
+    if (failed > 0 && updatedEntries.length === 0) {
       setError('Could not update the selected groups. Please try again.');
+    }
+  };
+
+  const handleUndoLast = async () => {
+    if (undoEntries.length === 0 || undoBusy) return;
+    setUndoBusy(true);
+    setError(null);
+    const toUndo = [...undoEntries];
+    let undone = 0;
+    const results = await Promise.allSettled(
+      toUndo.map(async (occ) => {
+        const nextGuesses = await returnSquareToOpen(
+          occ.roomCode,
+          occ.card.player,
+          occ.squareIndex,
+          undefined,
+          { skipBanter: true },
+        );
+        updateLocalGuesses(occ.roomCode, nextGuesses);
+        undone += 1;
+      }),
+    );
+    const anyFailed = results.some((r) => r.status === 'rejected');
+    setUndoBusy(false);
+    setUndoEntries([]);
+    if (undone > 0) {
+      const codesList = toUndo.map((e) => e.roomCode).join(', ');
+      setStatusNote(`Undid Bingo in ${codesList}`);
+    }
+    if (anyFailed && undone === 0) {
+      setError('Could not undo right now. Open the room to revert manually.');
     }
   };
 
@@ -330,7 +372,7 @@ export function MyCardsModal({
                   id="my-cards-modal-title"
                   className="text-xl sm:text-2xl font-bold text-ink truncate"
                 >
-                  My Cards (All Groups)
+                  Review All
                 </h2>
               </div>
               <p className="text-xs sm:text-sm text-ink-subtle mt-1 font-tabular">
@@ -420,20 +462,40 @@ export function MyCardsModal({
           )}
 
           {statusNote && (
-            <p
+            <div
               role="status"
-              className="text-xs sm:text-sm text-pine-ink bg-pine-soft border border-pine-line rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2"
+              className="text-xs sm:text-sm text-pine-ink bg-pine-soft border border-pine-line rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2.5"
             >
-              <span>{statusNote}</span>
-              <button
-                type="button"
-                onClick={() => setStatusNote(null)}
-                aria-label="Dismiss"
-                className="text-pine-ink/80 hover:text-pine-ink shrink-0"
-              >
-                <X className="w-3.5 h-3.5" aria-hidden="true" />
-              </button>
-            </p>
+              <span className="leading-snug min-w-0">{statusNote}</span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {undoEntries.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={undoBusy}
+                    onClick={() => void handleUndoLast()}
+                    className="min-h-[28px] px-2.5 py-1 rounded-lg bg-surface/90 border border-pine-line text-ink hover:text-gold-bright hover:border-gold/60 text-[11px] font-semibold inline-flex items-center gap-1 disabled:opacity-55 transition-colors"
+                  >
+                    {undoBusy ? (
+                      <Loader2 className="w-3 h-3 animate-spin shrink-0" aria-hidden="true" />
+                    ) : (
+                      <RotateCcw className="w-3 h-3 shrink-0" aria-hidden="true" />
+                    )}
+                    <span>Undo</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStatusNote(null);
+                    setUndoEntries([]);
+                  }}
+                  aria-label="Dismiss"
+                  className="text-pine-ink/80 hover:text-pine-ink shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
           )}
 
           {loading && cards.length === 0 ? (
@@ -482,9 +544,10 @@ export function MyCardsModal({
                         <button
                           type="button"
                           onClick={() => openBulkConfirm(group)}
-                          className="min-h-[30px] px-2.5 py-1 rounded-lg bg-gold text-gold-ink text-[11px] font-semibold hover:bg-gold-hover transition-colors whitespace-nowrap shrink-0"
+                          className="min-h-[30px] px-2.5 py-1 rounded-lg bg-gold text-gold-ink text-[11px] font-semibold hover:bg-gold-hover transition-colors inline-flex items-center gap-1 whitespace-nowrap shrink-0"
                         >
-                          Mark All ({group.openOccurrences.length})
+                          <Sparkles className="w-3 h-3 shrink-0" aria-hidden="true" />
+                          <span>Bingo · All ({group.openOccurrences.length})</span>
                         </button>
                       )}
                     </div>

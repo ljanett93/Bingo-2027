@@ -1391,6 +1391,7 @@ function BingoApp() {
               showAdminHub={adminHubSummary.managedGroupCount > 0}
               adminHubPendingCount={adminHubSummary.totalPending}
               adminRoomCodes={adminHubSummary.groups.map((g) => g.roomCode)}
+              onOpenReviewAll={() => setMyCardsOpen(true)}
               onOpenAdminHub={() => {
                 setCoordinatorOpen(false);
                 setProfileModalOpen(false);
@@ -1451,7 +1452,7 @@ function BingoApp() {
               }}
             />
           ) : (
-            <main className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 pt-4 pb-16 sm:pt-6 sm:pb-24">
+            <main className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 pt-10 pb-16 sm:pt-12 sm:pb-24">
               {/* Mobile segmented tab switcher (non-sticky to stay under 15% sticky cap) */}
               {showPlayerTabs && (
                 <div

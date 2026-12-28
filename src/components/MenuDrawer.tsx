@@ -125,8 +125,8 @@ export function MenuDrawer({
           />
           <MenuRow
             icon={Layers}
-            label="My Cards (All Groups)"
-            description="Review locked boards & mark hits"
+            label="Review All"
+            description="Compare all cards & claim bingos"
             onClick={() => {
               onClose();
               onOpenMyCards();
