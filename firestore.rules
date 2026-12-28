@@ -1056,10 +1056,10 @@ service cloud.firestore {
             || (isSignedIn() && incoming().userId == request.auth.uid)
           )
           && (
-            // Regular join into an existing room: always starts pending, never coordinator.
+            // Regular join into an existing room: trust-first approved (pending kept for legacy compatibility), never coordinator.
             (
               roomExists(roomCode)
-              && incoming().status == 'pending'
+              && incoming().status in ['approved', 'pending']
               && incoming().guesses.size() == getRoomSquareCount(roomCode)
               && !isRoomCoordinatorRecord(incoming())
               && (!('role' in incoming()) || incoming().role == 'member')

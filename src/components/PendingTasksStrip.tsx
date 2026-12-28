@@ -1,16 +1,11 @@
 import { useMemo, useState } from 'react';
 import {
-  CheckCircle2,
+  AlertTriangle,
   ChevronDown,
   ChevronRight,
-  ClipboardCheck,
-  Loader2,
   RefreshCw,
-  UserPlus,
 } from 'lucide-react';
 import type { AdminHubItem, AdminHubSummary } from '../types/bingo';
-
-type FilterKind = 'all' | 'approvals' | 'boards';
 
 interface PendingTasksStripProps {
   summary: AdminHubSummary;
@@ -21,6 +16,10 @@ interface PendingTasksStripProps {
   onSelectItem: (item: AdminHubItem) => void;
 }
 
+/**
+ * Lightweight strip that ONLY appears when there are active queries,
+ * rejections, or flagged claims across managed groups.
+ */
 export function PendingTasksStrip({
   summary,
   loading,
@@ -30,60 +29,39 @@ export function PendingTasksStrip({
   onSelectItem,
 }: PendingTasksStripProps) {
   const [expanded, setExpanded] = useState(defaultExpanded);
-  const [filter, setFilter] = useState<FilterKind>('all');
 
-  const pooledItems = useMemo(() => {
-    const out: Array<AdminHubItem & { category: FilterKind }> = [];
+  const flaggedItems = useMemo(() => {
+    const out: AdminHubItem[] = [];
     for (const group of summary.groups) {
-      for (const item of group.pendingApprovals) {
-        out.push({ ...item, category: 'approvals' });
-      }
-      for (const item of group.submittedBoards) {
-        out.push({ ...item, category: 'boards' });
-      }
+      out.push(...group.submittedBoards);
+      out.push(...group.openDisputes);
     }
-    if (filter === 'all') return out;
-    return out.filter((item) => item.category === filter);
-  }, [summary.groups, filter]);
+    return out;
+  }, [summary.groups]);
 
-  const handleToggleFilter = (next: FilterKind) => {
-    if (!expanded) {
-      setFilter(next);
-      setExpanded(true);
-      return;
-    }
-    if (filter === next) {
-      setExpanded(false);
-    } else {
-      setFilter(next);
-    }
-  };
-
-  const hasGroups = summary.managedGroupCount > 0;
-  if (!hasGroups && !loading) return null;
+  if (flaggedItems.length === 0) return null;
 
   return (
     <section
-      aria-label="Pending tasks and responses"
-      className="rounded-2xl bg-canvas/70 border border-line overflow-hidden"
+      aria-label="Active queries and flagged claims"
+      className="rounded-2xl bg-amber-bg/35 border border-amber-line/70 overflow-hidden"
     >
-      <div className="px-3.5 py-2.5 flex items-center justify-between gap-2 border-b border-line/80">
+      <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
         <button
           type="button"
           onClick={() => setExpanded((prev) => !prev)}
           aria-expanded={expanded}
           className="min-w-0 flex items-center gap-2 text-left group"
         >
-          <span className="text-xs font-semibold uppercase tracking-wider text-ink-muted group-hover:text-ink transition-colors truncate">
-            Pending Tasks / Responses
+          <AlertTriangle className="w-3.5 h-3.5 text-amber-ink shrink-0" aria-hidden="true" />
+          <span className="text-xs font-semibold uppercase tracking-wider text-amber-ink truncate">
+            Queries &amp; Flagged Claims
           </span>
-          {summary.totalPending > 0 && (
-            <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-gold text-gold-ink text-[11px] font-bold font-tabular shrink-0">
-              {summary.totalPending}
-            </span>
-          )}
+          <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-gold text-gold-ink text-[11px] font-bold font-tabular shrink-0">
+            {flaggedItems.length}
+          </span>
           <ChevronDown
-            className={`w-3.5 h-3.5 text-ink-subtle transition-transform shrink-0 ${
+            className={`w-3.5 h-3.5 text-amber-ink/80 transition-transform shrink-0 ${
               expanded ? 'rotate-180' : ''
             }`}
             aria-hidden="true"
@@ -94,9 +72,9 @@ export function PendingTasksStrip({
           type="button"
           onClick={onRefresh}
           disabled={loading}
-          aria-label="Refresh pending tasks"
+          aria-label="Refresh flagged items"
           title="Refresh"
-          className="min-h-[32px] min-w-[32px] flex items-center justify-center rounded-lg text-ink-muted hover:text-gold-bright hover:bg-surface-muted disabled:opacity-50 transition-colors shrink-0"
+          className="min-h-[30px] min-w-[30px] flex items-center justify-center rounded-lg text-ink-muted hover:text-gold-bright hover:bg-surface-muted disabled:opacity-50 transition-colors shrink-0"
         >
           <RefreshCw
             className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`}
@@ -105,133 +83,37 @@ export function PendingTasksStrip({
         </button>
       </div>
 
-      {/* Compact 2-pill summary row */}
-      <div className="grid grid-cols-2 gap-1.5 p-2.5">
-        <SummaryChip
-          icon={UserPlus}
-          label="Approvals"
-          count={summary.totalApprovals}
-          active={expanded && filter === 'approvals'}
-          onClick={() => handleToggleFilter('approvals')}
-        />
-        <SummaryChip
-          icon={ClipboardCheck}
-          label="Boards"
-          count={summary.totalBoards}
-          active={expanded && filter === 'boards'}
-          onClick={() => handleToggleFilter('boards')}
-        />
-      </div>
-
-      {/* Expandable pooled jump list */}
       {expanded && (
-        <div className="border-t border-line/80">
-          {loading && summary.groups.length === 0 ? (
-            <div className="py-6 flex items-center justify-center gap-2 text-xs text-ink-muted">
-              <Loader2 className="w-4 h-4 text-gold animate-spin" aria-hidden="true" />
-              <span>Checking your groups...</span>
-            </div>
-          ) : summary.totalPending === 0 ? (
-            <div className="px-4 py-4 flex items-center gap-2.5 text-xs text-ink-muted">
-              <CheckCircle2 className="w-4 h-4 text-pine-ink shrink-0" aria-hidden="true" />
-              <span>All caught up across all groups you manage.</span>
-            </div>
-          ) : pooledItems.length === 0 ? (
-            <div className="px-4 py-4 flex items-center justify-between gap-2 text-xs text-ink-subtle">
-              <span>No pending items in this category.</span>
-              <button
-                type="button"
-                onClick={() => setFilter('all')}
-                className="text-gold-bright font-medium hover:underline underline-offset-2"
-              >
-                Show all ({summary.totalPending})
-              </button>
-            </div>
-          ) : (
-            <ul className="divide-y divide-line/60 max-h-64 overflow-y-auto">
-              {pooledItems.map((item) => {
-                const Icon =
-                  item.category === 'approvals' ? UserPlus : ClipboardCheck;
-                const isOtherRoom =
-                  Boolean(currentRoomCode) && item.roomCode !== currentRoomCode;
-                return (
-                  <li key={item.id}>
-                    <button
-                      type="button"
-                      onClick={() => onSelectItem(item)}
-                      className="w-full px-3.5 py-2.5 text-left flex items-center justify-between gap-2.5 hover:bg-surface-muted/60 transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-gold"
-                    >
-                      <div className="flex items-start gap-2.5 min-w-0">
-                        <Icon
-                          className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${
-                            item.isEscalated ? 'text-amber-ink' : 'text-gold-bright'
-                          }`}
-                          aria-hidden="true"
-                        />
-                        <div className="min-w-0">
-                          <p className="text-xs sm:text-sm font-semibold text-ink truncate">
-                            {item.title}
-                          </p>
-                          <p
-                            className={`text-[11px] truncate mt-0.5 ${
-                              item.isEscalated ? 'text-amber-ink font-medium' : 'text-ink-subtle'
-                            }`}
-                          >
-                            {item.roomName}
-                            {isOtherRoom ? ` (${item.roomCode})` : ''} · {item.subtitle}
-                          </p>
-                        </div>
-                      </div>
-                      <ChevronRight
-                        className="w-3.5 h-3.5 text-ink-subtle shrink-0"
-                        aria-hidden="true"
-                      />
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </div>
+        <ul className="border-t border-amber-line/50 divide-y divide-line/60 max-h-60 overflow-y-auto bg-canvas/55">
+          {flaggedItems.map((item) => {
+            const isOtherRoom =
+              Boolean(currentRoomCode) && item.roomCode !== currentRoomCode;
+            return (
+              <li key={item.id}>
+                <button
+                  type="button"
+                  onClick={() => onSelectItem(item)}
+                  className="w-full px-3.5 py-2.5 text-left flex items-center justify-between gap-2.5 hover:bg-surface-muted/60 transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-gold"
+                >
+                  <div className="min-w-0">
+                    <p className="text-xs sm:text-sm font-semibold text-ink truncate">
+                      {item.title}
+                    </p>
+                    <p className="text-[11px] text-ink-subtle truncate mt-0.5">
+                      {item.roomName}
+                      {isOtherRoom ? ` (${item.roomCode})` : ''} · {item.subtitle}
+                    </p>
+                  </div>
+                  <ChevronRight
+                    className="w-3.5 h-3.5 text-ink-subtle shrink-0"
+                    aria-hidden="true"
+                  />
+                </button>
+              </li>
+            );
+          })}
+        </ul>
       )}
     </section>
-  );
-}
-
-function SummaryChip({
-  icon: Icon,
-  label,
-  count,
-  active,
-  onClick,
-}: {
-  icon: typeof UserPlus;
-  label: string;
-  count: number;
-  active: boolean;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={`min-h-[38px] px-2.5 py-1.5 rounded-xl border transition-colors flex items-center justify-between gap-1.5 ${
-        active
-          ? 'bg-gold-soft/70 border-gold/80 text-ink'
-          : 'bg-surface/80 border-line hover:border-gold/50 text-ink-muted hover:text-ink'
-      }`}
-    >
-      <span className="flex items-center gap-1 min-w-0">
-        <Icon className="w-3.5 h-3.5 text-gold-bright shrink-0" aria-hidden="true" />
-        <span className="text-[11px] font-medium truncate">{label}</span>
-      </span>
-      <span
-        className={`text-xs font-bold font-tabular shrink-0 ${
-          count > 0 ? 'text-gold-bright' : 'text-ink-subtle'
-        }`}
-      >
-        {count}
-      </span>
-    </button>
   );
 }

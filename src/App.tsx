@@ -1057,12 +1057,25 @@ function BingoApp() {
         : 0,
     [coordinatorUnlocked, pendingPlayers],
   );
+  const activeQueriesRejectionsCount = useMemo(
+    () =>
+      coordinatorUnlocked
+        ? [...approvedPlayers, ...pendingPlayers].reduce((sum, p) => {
+            const flagged = p.guesses.filter(
+              (g) =>
+                g.text.trim().length > 0 &&
+                (g.reviewStatus === 'queried' || g.reviewStatus === 'rejected'),
+            ).length;
+            const wholeBoardRejected = p.boardStatus === 'rejected' && flagged === 0 ? 1 : 0;
+            return sum + flagged + wholeBoardRejected + (p.factCheckFlags?.length ?? 0);
+          }, 0)
+        : 0,
+    [coordinatorUnlocked, approvedPlayers, pendingPlayers],
+  );
   const captainAttentionCount =
-    pendingJoinOnlyCount +
-    pendingBingoClaimsCount +
-    pendingReplacementsCount;
+    activeQueriesRejectionsCount + pendingBingoClaimsCount + pendingReplacementsCount;
 
-  // Keep escalatedDisputesCount/boardsAwaitingReviewCount referenced safely? Remove unused locals below.
+  void pendingJoinOnlyCount;
   void escalatedDisputesCount;
   void boardsAwaitingReviewCount;
 

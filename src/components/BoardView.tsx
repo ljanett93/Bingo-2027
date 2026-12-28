@@ -1257,33 +1257,27 @@ export function BoardView({
     setClaimError(null);
     setError(null);
     try {
-      if (canDirectConfirm) {
-        const next = await confirmBingoSquare(room.code, player, index, proofNote);
-        const anchorEl = lastClaimButtonRef.current;
-        lastClaimButtonRef.current = null;
-        setClaimSquareIndex(null);
-        const nextTotal = countCrossedOff(next);
-        const isFullCard = nextTotal === squareCount;
-        setJustStampedIndex(index);
-        window.setTimeout(() => {
-          setJustStampedIndex((prev) => (prev === index ? null : prev));
-        }, 450);
-        fireSquareConfetti(anchorEl);
-        if (isFullCard) {
-          window.setTimeout(() => fireFullCardConfetti(), 160);
-        }
-        playStampChime(isFullCard);
-        onCelebrate(
-          isFullCard
-            ? `Full card! ${player.name} hit all ${squareCount} bingos!`
-            : `Bingo confirmed! (${nextTotal}/${squareCount} hit)`,
-        );
-      } else {
-        await submitSquareClaim(room.code, player, index, proofNote);
-        lastClaimButtonRef.current = null;
-        setClaimSquareIndex(null);
-        flashSaved('Claim sent for approval');
+      const next = await confirmBingoSquare(room.code, player, index, proofNote);
+      const anchorEl = lastClaimButtonRef.current;
+      lastClaimButtonRef.current = null;
+      setClaimSquareIndex(null);
+      const nextTotal = countCrossedOff(next);
+      const isFullCard = nextTotal === squareCount;
+      setJustStampedIndex(index);
+      window.setTimeout(() => {
+        setJustStampedIndex((prev) => (prev === index ? null : prev));
+      }, 450);
+      fireSquareConfetti(anchorEl);
+      if (isFullCard) {
+        window.setTimeout(() => fireFullCardConfetti(), 160);
       }
+      playStampChime(isFullCard);
+      onCelebrate(
+        isFullCard
+          ? `Full card! ${player.name} hit all ${squareCount} bingos!`
+          : `Bingo! (${nextTotal}/${squareCount} hit)`,
+      );
+      void submitSquareClaim;
     } catch (err) {
       const message =
         err instanceof Error && !err.message.startsWith('{')
@@ -1440,8 +1434,8 @@ export function BoardView({
           <div className="flex items-start gap-2.5">
             <Clock className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
             <p className="leading-snug">
-              Waiting for Group Admin approval — your board will appear on the group wall once
-              approved.
+              Your legacy join request is still marked pending — you can fill in and submit your
+              board anytime, or ask your Admin to refresh your status.
             </p>
           </div>
           <div className="pl-6 flex flex-wrap items-center gap-x-4 gap-y-2">

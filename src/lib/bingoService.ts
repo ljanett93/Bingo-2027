@@ -916,7 +916,7 @@ export async function joinRoom(
     await setDoc(doc(database, 'rooms', roomCode, 'players', playerId), {
       name: cleanName,
       email: cleanEmail,
-      status: 'pending',
+      status: 'approved',
       role: 'member',
       isCoordinator: false,
       userId: cleanUserId,
@@ -929,15 +929,13 @@ export async function joinRoom(
       rejectedAt: null,
     });
 
-    void refreshCaptainPendingAlertByCode(roomCode);
-
     return {
       alreadyExisted: false,
       player: {
         id: playerId,
         name: cleanName,
         email: cleanEmail,
-        status: 'pending',
+        status: 'approved',
         role: 'member',
         isCoordinator: false,
         userId: cleanUserId,
@@ -3313,51 +3311,84 @@ export async function fetchAdminHubSummary(params: {
       if (!isOriginalAdmin && !isCoAdmin) return;
 
       const coAdminPowers = getCoAdminPowersForRoom(room);
-      const canApproveMembers = isOriginalAdmin || coAdminPowers.approveMembers;
       const canReviewBoards = isOriginalAdmin || coAdminPowers.reviewBoards;
 
-      const squareCount = normalizeSquareCount(room.squareCount);
       const pendingApprovals: AdminHubItem[] = [];
       const submittedBoards: AdminHubItem[] = [];
+      const openDisputes: AdminHubItem[] = [];
       const seenPlayerIds = new Set<string>();
 
-      for (const p of players) {
-        if (seenPlayerIds.has(p.id)) continue;
-        seenPlayerIds.add(p.id);
+      // Unused legacy disputes read kept safe for compatibility with older rooms
+      void disputes;
 
-        if (canApproveMembers && p.status === 'pending' && !isPlayerBoardSubmitted(p)) {
-          pendingApprovals.push({
-            id: `join:${code}:${p.id}`,
-            roomCode: code,
-            roomName: room.name,
-            kind: 'member_approval',
-            title: p.name || 'New player',
-            subtitle: 'Join request awaiting approval',
-            target: 'approvals',
-          });
-        }
-        if (
-          canReviewBoards &&
-          (p.status === 'pending' || p.status === 'approved') &&
-          isPlayerBoardAwaitingReview(p)
-        ) {
-          const summary = summarizeBoardReview(p.guesses, false);
-          submittedBoards.push({
-            id: `board:${code}:${p.id}`,
-            roomCode: code,
-            roomName: room.name,
-            kind: 'board_review',
-            title: `${p.name || 'Player'}'s board`,
-            subtitle:
-              summary.approved > 0 || summary.rejected > 0 || summary.tribunal > 0
-                ? summary.progressLabel
-                : `${squareCount}/${squareCount} written · Awaiting review`,
-            target: 'review-boards',
-          });
+      if (canReviewBoards) {
+        for (const p of players) {
+          if (seenPlayerIds.has(p.id)) continue;
+          seenPlayerIds.add(p.id);
+
+          const queriedSquares = p.guesses.filter(
+            (g) => g.text.trim().length > 0 && getGuessReviewStatus(g, false) === 'queried',
+          );
+          const rejectedSquares = p.guesses.filter(
+            (g) => g.text.trim().length > 0 && getGuessReviewStatus(g, false) === 'rejected',
+          );
+          const wholeBoardRejected = p.boardStatus === 'rejected';
+          const legacyPendingClaims = p.guesses.filter(
+            (g) =>
+              g.text.trim().length > 0 &&
+              (getGuessStatus(g) === 'pending' || getGuessStatus(g) === 'replacement_pending'),
+          );
+          const factCheckCount = p.factCheckFlags?.length ?? 0;
+
+          if (queriedSquares.length > 0) {
+            submittedBoards.push({
+              id: `query:${code}:${p.id}`,
+              roomCode: code,
+              roomName: room.name,
+              kind: 'board_review',
+              title: `${p.name || 'Player'} · ${queriedSquares.length} ${
+                queriedSquares.length === 1 ? 'query' : 'queries'
+              }`,
+              subtitle: 'Open clarification query',
+              target: 'review-boards',
+            });
+          } else if (wholeBoardRejected || rejectedSquares.length > 0) {
+            const count = rejectedSquares.length > 0 ? rejectedSquares.length : 1;
+            submittedBoards.push({
+              id: `reject:${code}:${p.id}`,
+              roomCode: code,
+              roomName: room.name,
+              kind: 'board_review',
+              title: `${p.name || 'Player'} · Rejected`,
+              subtitle:
+                rejectedSquares.length > 0
+                  ? `${count} rejected ${count === 1 ? 'square' : 'squares'} awaiting tweak`
+                  : 'Card returned for tweaks',
+              target: 'review-boards',
+            });
+          } else if (legacyPendingClaims.length > 0 || factCheckCount > 0) {
+            const totalFlags = legacyPendingClaims.length + factCheckCount;
+            submittedBoards.push({
+              id: `flag:${code}:${p.id}`,
+              roomCode: code,
+              roomName: room.name,
+              kind: 'board_review',
+              title: `${p.name || 'Player'} · ${totalFlags} ${
+                totalFlags === 1 ? 'flag' : 'flags'
+              }`,
+              subtitle:
+                legacyPendingClaims.length > 0
+                  ? `${legacyPendingClaims.length} claimed ${
+                      legacyPendingClaims.length === 1 ? 'square' : 'squares'
+                    } to check`
+                  : `${factCheckCount} automated check ${
+                      factCheckCount === 1 ? 'note' : 'notes'
+                    }`,
+              target: 'review-boards',
+            });
+          }
         }
       }
-
-      const openDisputes: AdminHubItem[] = [];
 
       summaries.push({
         roomCode: code,
@@ -3365,7 +3396,7 @@ export async function fetchAdminHubSummary(params: {
         pendingApprovals,
         submittedBoards,
         openDisputes,
-        totalPending: pendingApprovals.length + submittedBoards.length,
+        totalPending: pendingApprovals.length + submittedBoards.length + openDisputes.length,
       });
     }),
   );

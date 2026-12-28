@@ -133,9 +133,9 @@ export function SquareClaimModal({
               <div className="rounded-2xl bg-canvas/85 border border-line p-4 space-y-1.5">
                 <p className="text-xs font-mono text-gold-bright">Prediction {squareNumber}</p>
                 <p className="text-sm sm:text-base font-medium text-ink leading-snug break-words">
-                  Claim a Bingo for{' '}
+                  Mark a Bingo for{' '}
                   <span className="font-semibold text-gold-bright">&ldquo;{guess.text}&rdquo;</span>?
-                  Your Group Admin can review it.
+                  It counts right away — friends can chat about or question it in Banter anytime.
                 </p>
               </div>
 
@@ -173,8 +173,8 @@ export function SquareClaimModal({
                 />
                 <p className="mt-1.5 text-xs text-ink-subtle leading-snug">
                   {isDirectConfirm
-                    ? 'As Group Admin, confirming will mark this Bingo on your board right away.'
-                    : 'Your Group Admin will review and confirm this claim before it counts toward your score.'}
+                    ? 'Confirming marks this Bingo on your board right away and shares it to Banter.'
+                    : 'This Bingo counts immediately on trust — friends can question it openly in Banter.'}
                 </p>
               </div>
 
@@ -205,12 +205,12 @@ export function SquareClaimModal({
                 {submitting ? (
                   <>
                     <Loader2 className="w-4 h-4 animate-spin shrink-0" aria-hidden="true" />
-                    <span>{isDirectConfirm ? 'Confirming...' : 'Submitting...'}</span>
+                    <span>{isDirectConfirm ? 'Confirming...' : 'Saving Bingo...'}</span>
                   </>
                 ) : (
                   <>
                     <Check className="w-4 h-4 shrink-0" aria-hidden="true" />
-                    <span>{isDirectConfirm ? 'Confirm Bingo' : 'Submit Claim'}</span>
+                    <span>{isDirectConfirm ? 'Confirm Bingo' : 'Claim Bingo'}</span>
                   </>
                 )}
               </button>
@@ -315,7 +315,8 @@ export function SquareClaimModal({
               )}
 
               <p className="text-xs text-ink-subtle leading-relaxed">
-                This bingo has been confirmed by your Group Admin and counts toward your score.
+                This bingo counts toward your score. Friends can discuss or question it openly in
+                Banter anytime.
               </p>
             </div>
 

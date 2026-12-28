@@ -6,17 +6,13 @@ import {
   Clock,
   Copy,
   Crown,
-  Loader2,
   Lock,
   Medal,
-  RotateCcw,
   Trophy,
   UserCheck,
   Users,
 } from 'lucide-react';
 import type { Player, Room } from '../types/bingo';
-import { approvePlayerBoard, unconfirmPlayerBoardApproval } from '../lib/bingoService';
-import { formatFirestoreUserMessage } from '../lib/firebase';
 import {
   buildInviteUrl,
   copyToClipboard,
@@ -101,7 +97,6 @@ export function GroupWallView({
   currentPlayerId,
   currentPlayerPending,
   coordinatorUnlocked = false,
-  onCelebrate,
   onDisputeSquare,
   onFlagDispute,
   onReviewPlayerBoard,
@@ -110,8 +105,6 @@ export function GroupWallView({
   const seasonYear = normalizeSeasonYear(room.seasonYear);
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const [copiedInvite, setCopiedInvite] = useState(false);
-  const [boardActionBusyId, setBoardActionBusyId] = useState<string | null>(null);
-  const [boardActionError, setBoardActionError] = useState<string | null>(null);
 
   const rows = useMemo(() => {
     const prepared = approvedPlayers
@@ -164,7 +157,7 @@ export function GroupWallView({
     () => getRoomWallRevealState(room, approvedPlayers),
     [room, approvedPlayers],
   );
-  const { totalApprovedPlayers, approvedCount, submittedCount, wallRevealed } = wallReveal;
+  const { wallRevealed } = wallReveal;
 
   const isAdminInspectableBoard = (player: Player): boolean => {
     const stage = getPlayerBoardStage(player, squareCount).stage;
@@ -172,11 +165,11 @@ export function GroupWallView({
   };
 
   const canInspectRow = (player: Player): boolean => {
-    if (wallRevealed) return true;
+    const stage = getPlayerBoardStage(player, squareCount).stage;
     if (player.id === currentPlayerId) return true;
-    if (isCaptainOrActiveVice && isAdminInspectableBoard(player)) {
-      return true;
-    }
+    if (stage === 'approved' || stage === 'submitted') return true;
+    if (isCaptainOrActiveVice && stage === 'rejected') return true;
+    if (wallRevealed && stage === 'rejected') return true;
     return false;
   };
 
@@ -218,24 +211,6 @@ export function GroupWallView({
     }
   };
 
-  const handleBoardApprovalToggle = async (player: Player, approve: boolean) => {
-    setBoardActionBusyId(player.id);
-    setBoardActionError(null);
-    try {
-      if (approve) {
-        await approvePlayerBoard(room.code, player.id, player.name, player.guesses);
-        onCelebrate?.(`Approved ${player.name}'s board!`);
-      } else {
-        await unconfirmPlayerBoardApproval(room.code, player.id, player.name);
-        onCelebrate?.(`Moved ${player.name}'s board back to Awaiting review.`);
-      }
-    } catch (err) {
-      setBoardActionError(formatFirestoreUserMessage(err));
-    } finally {
-      setBoardActionBusyId(null);
-    }
-  };
-
   const handleCopyInvite = async () => {
     const ok = await copyToClipboard(buildInviteUrl(room.code));
     if (ok) {
@@ -265,35 +240,22 @@ export function GroupWallView({
           <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-2">
             <RoomCodeBadge roomCode={room.code} size="md" />
             <p className="text-xs sm:text-sm text-ink-muted font-tabular">
-              {rows.length} {rows.length === 1 ? 'approved player' : 'approved players'} ·{' '}
+              {rows.length} {rows.length === 1 ? 'player' : 'players'} ·{' '}
               {totalBingos} {totalBingos === 1 ? 'bingo hit' : 'bingos hit'}
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {rows.length > 0 &&
-            (wallRevealed || (isCaptainOrActiveVice && inspectableRows.length > 0) ? (
-              <button
-                type="button"
-                onClick={toggleAll}
-                className="min-h-[42px] px-3.5 py-2 rounded-xl text-xs sm:text-sm font-medium text-ink-muted hover:text-gold-bright hover:bg-surface-muted transition-colors whitespace-nowrap"
-              >
-                {allExpanded
-                  ? 'Collapse all'
-                  : wallRevealed
-                    ? 'Peek all boards'
-                    : 'Expand submitted'}
-              </button>
-            ) : (
-              <span
-                aria-disabled="true"
-                className="min-h-[42px] px-3.5 py-2 rounded-xl bg-surface-muted/60 border border-line text-ink-subtle text-xs sm:text-sm font-medium inline-flex items-center gap-1.5 whitespace-nowrap select-none"
-              >
-                <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>Unlocks when everyone is approved</span>
-              </span>
-            ))}
+          {rows.length > 0 && inspectableRows.length > 0 && (
+            <button
+              type="button"
+              onClick={toggleAll}
+              className="min-h-[42px] px-3.5 py-2 rounded-xl text-xs sm:text-sm font-medium text-ink-muted hover:text-gold-bright hover:bg-surface-muted transition-colors whitespace-nowrap"
+            >
+              {allExpanded ? 'Collapse all' : 'Peek live boards'}
+            </button>
+          )}
           <button
             type="button"
             onClick={handleCopyInvite}
@@ -407,47 +369,6 @@ export function GroupWallView({
         </div>
       )}
 
-      {/* Sealed Group Wall banner (Captain / active Vice Captain see inspection notice instead) */}
-      {!loading && rows.length > 0 && !wallRevealed && (
-        isCaptainOrActiveVice ? (
-          <div
-            role="status"
-            className="mb-5 rounded-2xl bg-surface/90 border border-gold/45 px-4 py-3 sm:px-5 sm:py-3.5 flex items-start sm:items-center gap-3 text-xs sm:text-sm text-ink-muted"
-          >
-            <UserCheck className="w-4 h-4 text-gold-bright shrink-0 mt-0.5 sm:mt-0" aria-hidden="true" />
-            <p className="leading-snug font-tabular">
-              <span className="font-semibold text-ink">
-                Admin view · {approvedCount}/{totalApprovedPlayers} approved ({submittedCount} submitted)
-              </span>{' '}
-              — tap any submitted or approved card to inspect. Other players stay sealed until every card is approved.
-            </p>
-          </div>
-        ) : (
-          <div
-            role="status"
-            className="mb-5 rounded-2xl bg-surface/90 border border-line-strong px-4 py-3 sm:px-5 sm:py-3.5 flex items-start sm:items-center gap-3 text-xs sm:text-sm text-ink-muted"
-          >
-            <Lock className="w-4 h-4 text-gold-bright shrink-0 mt-0.5 sm:mt-0" aria-hidden="true" />
-            <p className="leading-snug font-tabular">
-              <span className="font-semibold text-ink">
-                Predictions sealed until everyone is approved ({approvedCount}/{totalApprovedPlayers}{' '}
-                approved)
-              </span>{' '}
-              — you can still view your own predictions anytime.
-            </p>
-          </div>
-        )
-      )}
-
-      {boardActionError && (
-        <p
-          role="alert"
-          className="mb-4 text-xs sm:text-sm text-rose-accent bg-rose-bg border border-rose-line rounded-xl px-3.5 py-2.5"
-        >
-          {boardActionError}
-        </p>
-      )}
-
       {loading ? (
         <div className="space-y-3" aria-busy="true" aria-label="Loading leaderboard">
           {[0, 1, 2].map((i) => (
@@ -462,11 +383,11 @@ export function GroupWallView({
           <div className="w-11 h-11 rounded-full bg-surface-muted text-gold-bright flex items-center justify-center mx-auto mb-4">
             <Users className="w-5 h-5" aria-hidden="true" />
           </div>
-          <h2 className="text-xl font-semibold text-ink mb-2">No approved boards yet</h2>
+          <h2 className="text-xl font-semibold text-ink mb-2">No live boards yet</h2>
           <p className="text-sm text-ink-muted max-w-md mx-auto leading-relaxed">
             {currentPlayerPending
-              ? 'Once the Group Admin approves your request, approved boards will appear here ranked by bingos.'
-              : 'Share the invite link and approve requests in the Group Admin panel to fill the wall.'}
+              ? 'Fill in and submit your predictions to go live right away.'
+              : 'Share the invite link so players can join and submit their boards.'}
           </p>
         </div>
       ) : (
@@ -479,8 +400,10 @@ export function GroupWallView({
               stageInfo.stage === 'submitted' ||
               stageInfo.stage === 'approved' ||
               stageInfo.stage === 'rejected';
+            const isLiveRow =
+              stageInfo.stage === 'approved' || stageInfo.stage === 'submitted';
             const canCaptainInspect = isCaptainOrActiveVice && isSubmittedApprovedOrRejected;
-            const isSealedRow = !wallRevealed && !isYou && !canCaptainInspect;
+            const isSealedRow = !isYou && !isLiveRow && !canCaptainInspect;
             const hasAnyHits = topScore > 0;
             const isFirst = hasAnyHits && rank === 1;
             const isSecond = hasAnyHits && rank === 2 && score > 0;
@@ -488,7 +411,6 @@ export function GroupWallView({
             const rankLabel = `${isTied ? '=' : ''}${formatOrdinal(rank)}`;
             const flagCount = player.factCheckFlags?.length ?? 0;
             const panelId = `player-board-${player.id}`;
-            const isActionBusy = boardActionBusyId === player.id;
 
             return (
               <div key={player.id}>
@@ -634,15 +556,9 @@ export function GroupWallView({
                           </>
                         )}
                       </p>
-                      {isSealedRow && !isCaptainOrActiveVice && (
-                        <p className="text-[11px] text-ink-subtle/90 font-tabular mt-1 leading-snug">
-                          🔒 Predictions sealed until everyone is approved ({approvedCount}/
-                          {totalApprovedPlayers} approved)
-                        </p>
-                      )}
-                      {isSealedRow && isCaptainOrActiveVice && (
-                        <p className="text-[11px] text-ink-subtle/80 font-tabular mt-1 leading-snug">
-                          Not submitted yet — unlocks once they tap Submit
+                      {isSealedRow && (
+                        <p className="text-[11px] text-ink-subtle/85 font-tabular mt-1 leading-snug">
+                          Draft in progress — visible once submitted
                         </p>
                       )}
                     </div>
@@ -717,64 +633,26 @@ export function GroupWallView({
                     id={panelId}
                     className="px-4 sm:px-6 pb-5 pt-2 bg-canvas/65 border-t border-line/80"
                   >
-                    {isCaptainOrActiveVice && isSubmittedApprovedOrRejected && (
-                      <div className="mt-2 mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-surface/85 border border-line px-3.5 py-2.5">
+                    {isCaptainOrActiveVice && isSubmittedApprovedOrRejected && onReviewPlayerBoard && (
+                      <div className="mt-2 mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-surface/85 border border-line px-3.5 py-2">
                         <p className="text-xs font-medium text-ink-muted">
-                          {stageInfo.stage === 'approved' ? (
-                            <span className="text-gold-bright font-semibold">
-                              Approved by Group Admin
-                            </span>
-                          ) : stageInfo.stage === 'rejected' ? (
+                          {stageInfo.stage === 'rejected' ? (
                             <span className="text-rose-accent font-semibold">
-                              Rejected · Tap Review squares to amend
+                              Rejected · Tap to amend
                             </span>
                           ) : (
-                            <span className="text-amber-ink font-semibold">
-                              Submitted · Awaiting review
+                            <span className="text-ink-subtle">
+                              Live on trust · Open for discussion in Banter
                             </span>
                           )}
                         </p>
-                        <div className="flex flex-wrap items-center gap-2">
-                          {onReviewPlayerBoard && (
-                            <button
-                              type="button"
-                              disabled={isActionBusy}
-                              onClick={() => onReviewPlayerBoard(player.id)}
-                              className="min-h-[34px] px-3 py-1 rounded-lg bg-surface-muted border border-line-strong text-ink text-xs font-semibold hover:border-gold/60 hover:text-gold-bright disabled:opacity-55 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap"
-                            >
-                              <span>Review squares</span>
-                            </button>
-                          )}
-                          {stageInfo.stage === 'approved' ? (
-                            <button
-                              type="button"
-                              disabled={isActionBusy}
-                              onClick={() => void handleBoardApprovalToggle(player, false)}
-                              className="min-h-[34px] px-3 py-1 rounded-lg bg-surface-muted border border-amber-line text-amber-ink text-xs font-semibold hover:bg-amber-bg disabled:opacity-55 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap"
-                            >
-                              {isActionBusy ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
-                              ) : (
-                                <RotateCcw className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                              )}
-                              <span>Unconfirm Approval</span>
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              disabled={isActionBusy}
-                              onClick={() => void handleBoardApprovalToggle(player, true)}
-                              className="min-h-[34px] px-3 py-1 rounded-lg bg-gold text-gold-ink text-xs font-semibold hover:bg-gold-hover disabled:opacity-55 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap"
-                            >
-                              {isActionBusy ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
-                              ) : (
-                                <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                              )}
-                              <span>Approve Board</span>
-                            </button>
-                          )}
-                        </div>
+                        <button
+                          type="button"
+                          onClick={() => onReviewPlayerBoard(player.id)}
+                          className="min-h-[32px] px-3 py-1 rounded-lg bg-surface-muted border border-line-strong text-ink text-xs font-semibold hover:border-gold/60 hover:text-gold-bright transition-colors inline-flex items-center gap-1.5 whitespace-nowrap"
+                        >
+                          <span>Query / Reject squares</span>
+                        </button>
                       </div>
                     )}
                     <div className={`${isCaptainOrActiveVice && isSubmittedApprovedOrRejected ? 'pt-1' : 'pt-3'} grid ${getBoardGridClass(squareCount)} gap-2.5 sm:gap-3.5`}>
@@ -791,7 +669,7 @@ export function GroupWallView({
                             (f) => f.squareId === guess.id,
                           )}
                           onBanter={
-                            wallRevealed && onDisputeSquare && guess.text.trim().length > 0
+                            isLiveRow && onDisputeSquare && guess.text.trim().length > 0
                               ? () =>
                                   onDisputeSquare({
                                     playerName: player.name,
@@ -801,7 +679,7 @@ export function GroupWallView({
                               : undefined
                           }
                           onFlagDispute={
-                            wallRevealed && onFlagDispute && guess.text.trim().length > 0
+                            isLiveRow && onFlagDispute && guess.text.trim().length > 0
                               ? () =>
                                   onFlagDispute({
                                     targetPlayerId: player.id,

@@ -577,7 +577,7 @@ export function getRoomWallRevealState(
     submittedCount,
     allBoardsApproved,
     revealedEarly,
-    wallRevealed: allBoardsApproved || revealedEarly,
+    wallRevealed: approvedCount > 0 || revealedEarly,
   };
 }
 

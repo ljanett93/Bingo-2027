@@ -74,11 +74,15 @@ export function AdminPageModal({
               <p className="text-xs sm:text-sm text-ink-subtle mt-1">
                 {summary.managedGroupCount === 0
                   ? 'No managed groups found on this device yet.'
-                  : `${summary.managedGroupCount} managed ${
-                      summary.managedGroupCount === 1 ? 'group' : 'groups'
-                    } · ${summary.totalPending} pending ${
-                      summary.totalPending === 1 ? 'item' : 'items'
-                    }`}
+                  : summary.totalPending > 0
+                    ? `${summary.managedGroupCount} managed ${
+                        summary.managedGroupCount === 1 ? 'group' : 'groups'
+                      } · ${summary.totalPending} active ${
+                        summary.totalPending === 1 ? 'query or flag' : 'queries or flags'
+                      }`
+                    : `${summary.managedGroupCount} managed ${
+                        summary.managedGroupCount === 1 ? 'group' : 'groups'
+                      } · Dates, settings & link recovery`}
               </p>
             </div>
             <button

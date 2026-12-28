@@ -1491,7 +1491,7 @@ export function CoordinatorDrawer({
                   className="-ml-1 mb-1 px-1 py-0.5 inline-flex items-center gap-1 text-xs font-medium text-gold-bright hover:underline underline-offset-2 rounded-md"
                 >
                   <ArrowLeft className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  <span>Back to Reviews &amp; Approvals</span>
+                  <span>Back to Admin Page</span>
                 </button>
               ) : (
                 <p className="text-xs text-ink-subtle truncate mb-0.5">{room.name}</p>
@@ -1599,87 +1599,85 @@ export function CoordinatorDrawer({
               {/* SINGLE UNIFIED ADMIN PAGE */}
               {!selectedBoardPlayer && (
                 <>
-                  {/* Compact Pending Queries & Rejections Strip */}
-                  <section
-                    aria-label="Pending queries and rejections"
-                    className="rounded-2xl bg-canvas/75 border border-line p-2.5 space-y-2"
-                  >
-                    <div className="grid grid-cols-3 gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const first = pendingQueries[0];
-                          if (!first) return;
-                          setActionError(null);
-                          setActionNote(null);
-                          setSelectedTribunalSquareIdx(first.firstSquareIdx);
-                          setRejectingSquareIdx(null);
-                          setSquareRejectNote('');
-                          setQueryingSquareIdx(null);
-                          setSquareQueryNote('');
-                          setSelectedBoardId(first.player.id);
-                        }}
-                        disabled={pendingQueriesCount === 0}
-                        className="min-h-[40px] px-2.5 py-1.5 rounded-xl bg-surface/85 border border-line hover:border-amber-line disabled:opacity-65 disabled:cursor-default transition-colors flex items-center justify-between gap-1.5"
-                      >
-                        <span className="flex items-center gap-1 min-w-0">
-                          <MessageSquare className="w-3.5 h-3.5 text-amber-ink shrink-0" aria-hidden="true" />
-                          <span className="text-[11px] font-medium text-ink-muted truncate">Queries</span>
-                        </span>
-                        <span
-                          className={`text-xs font-bold font-tabular shrink-0 ${
-                            pendingQueriesCount > 0 ? 'text-amber-ink' : 'text-ink-subtle'
-                          }`}
-                        >
-                          {pendingQueriesCount}
-                        </span>
-                      </button>
+                  {/* Compact strip — ONLY shown when there are active queries, rejections, or flagged claims */}
+                  {(pendingQueriesCount > 0 || pendingRejectionsCount > 0 || pendingClaims.length > 0) && (
+                    <section
+                      aria-label="Active queries, rejections, and flagged claims"
+                      className="rounded-2xl bg-canvas/75 border border-line p-2.5"
+                    >
+                      <div className="flex flex-wrap gap-1.5">
+                        {pendingQueriesCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const first = pendingQueries[0];
+                              if (!first) return;
+                              setActionError(null);
+                              setActionNote(null);
+                              setSelectedTribunalSquareIdx(first.firstSquareIdx);
+                              setRejectingSquareIdx(null);
+                              setSquareRejectNote('');
+                              setQueryingSquareIdx(null);
+                              setSquareQueryNote('');
+                              setSelectedBoardId(first.player.id);
+                            }}
+                            className="flex-1 min-w-[110px] min-h-[38px] px-2.5 py-1.5 rounded-xl bg-surface/85 border border-amber-line/70 hover:border-amber-line transition-colors flex items-center justify-between gap-1.5"
+                          >
+                            <span className="flex items-center gap-1 min-w-0">
+                              <MessageSquare className="w-3.5 h-3.5 text-amber-ink shrink-0" aria-hidden="true" />
+                              <span className="text-[11px] font-medium text-ink-muted truncate">Queries</span>
+                            </span>
+                            <span className="text-xs font-bold font-tabular text-amber-ink shrink-0">
+                              {pendingQueriesCount}
+                            </span>
+                          </button>
+                        )}
 
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const first = pendingRejections[0];
-                          if (!first) return;
-                          setActionError(null);
-                          setActionNote(null);
-                          setSelectedTribunalSquareIdx(first.firstSquareIdx);
-                          setRejectingSquareIdx(null);
-                          setSquareRejectNote('');
-                          setQueryingSquareIdx(null);
-                          setSquareQueryNote('');
-                          setSelectedBoardId(first.player.id);
-                        }}
-                        disabled={pendingRejectionsCount === 0}
-                        className="min-h-[40px] px-2.5 py-1.5 rounded-xl bg-surface/85 border border-line hover:border-rose-line disabled:opacity-65 disabled:cursor-default transition-colors flex items-center justify-between gap-1.5"
-                      >
-                        <span className="flex items-center gap-1 min-w-0">
-                          <Ban className="w-3.5 h-3.5 text-rose-accent shrink-0" aria-hidden="true" />
-                          <span className="text-[11px] font-medium text-ink-muted truncate">Rejections</span>
-                        </span>
-                        <span
-                          className={`text-xs font-bold font-tabular shrink-0 ${
-                            pendingRejectionsCount > 0 ? 'text-rose-accent' : 'text-ink-subtle'
-                          }`}
-                        >
-                          {pendingRejectionsCount}
-                        </span>
-                      </button>
+                        {pendingRejectionsCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const first = pendingRejections[0];
+                              if (!first) return;
+                              setActionError(null);
+                              setActionNote(null);
+                              setSelectedTribunalSquareIdx(first.firstSquareIdx);
+                              setRejectingSquareIdx(null);
+                              setSquareRejectNote('');
+                              setQueryingSquareIdx(null);
+                              setSquareQueryNote('');
+                              setSelectedBoardId(first.player.id);
+                            }}
+                            className="flex-1 min-w-[110px] min-h-[38px] px-2.5 py-1.5 rounded-xl bg-surface/85 border border-rose-line/70 hover:border-rose-line transition-colors flex items-center justify-between gap-1.5"
+                          >
+                            <span className="flex items-center gap-1 min-w-0">
+                              <Ban className="w-3.5 h-3.5 text-rose-accent shrink-0" aria-hidden="true" />
+                              <span className="text-[11px] font-medium text-ink-muted truncate">Rejections</span>
+                            </span>
+                            <span className="text-xs font-bold font-tabular text-rose-accent shrink-0">
+                              {pendingRejectionsCount}
+                            </span>
+                          </button>
+                        )}
 
-                      <div className="min-h-[40px] px-2.5 py-1.5 rounded-xl bg-surface/85 border border-line flex items-center justify-between gap-1.5">
-                        <span className="flex items-center gap-1 min-w-0">
-                          <UserPlus className="w-3.5 h-3.5 text-pine-ink shrink-0" aria-hidden="true" />
-                          <span className="text-[11px] font-medium text-ink-muted truncate">Joins</span>
-                        </span>
-                        <span
-                          className={`text-xs font-bold font-tabular shrink-0 ${
-                            pendingJoinRequests.length > 0 ? 'text-gold-bright' : 'text-ink-subtle'
-                          }`}
-                        >
-                          {pendingJoinRequests.length}
-                        </span>
+                        {pendingClaims.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setShowAllBoardsDetail(true)}
+                            className="flex-1 min-w-[110px] min-h-[38px] px-2.5 py-1.5 rounded-xl bg-surface/85 border border-gold/55 hover:border-gold transition-colors flex items-center justify-between gap-1.5"
+                          >
+                            <span className="flex items-center gap-1 min-w-0">
+                              <Sparkles className="w-3.5 h-3.5 text-gold-bright shrink-0" aria-hidden="true" />
+                              <span className="text-[11px] font-medium text-ink-muted truncate">Flagged</span>
+                            </span>
+                            <span className="text-xs font-bold font-tabular text-gold-bright shrink-0">
+                              {pendingClaims.length}
+                            </span>
+                          </button>
+                        )}
                       </div>
-                    </div>
-                  </section>
+                    </section>
+                  )}
 
                   {adminSummary &&
                     adminSummary.managedGroupCount > 1 &&
@@ -1702,331 +1700,183 @@ export function CoordinatorDrawer({
                   {void syncCaptainPendingAlertToOutbox}
                   {void reminderEligiblePlayers}
 
-                  {/* Pending Member Approvals */}
-                  <div className="space-y-2.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-subtle font-tabular flex items-center gap-1.5">
-                        <UserPlus className="w-3.5 h-3.5 text-pine-ink shrink-0" aria-hidden="true" />
-                        <span>Member Approvals ({pendingJoinRequests.length})</span>
-                      </h3>
-                      {canApproveMembers && pendingJoinRequests.length >= 2 && (
-                        <button
-                          type="button"
-                          disabled={bulkBusy}
-                          onClick={() =>
-                            setBulkConfirmState({
-                              kind: 'approvals',
-                              count: pendingJoinRequests.length,
-                            })
-                          }
-                          className="min-h-[30px] px-2.5 py-1 rounded-lg bg-gold text-gold-ink text-[11px] font-semibold hover:bg-gold-hover disabled:opacity-60 inline-flex items-center gap-1 font-tabular"
-                        >
-                          <Check className="w-3 h-3 shrink-0" aria-hidden="true" />
-                          <span>Approve All ({pendingJoinRequests.length})</span>
-                        </button>
-                      )}
-                    </div>
-                    {!canApproveMembers ? (
-                      <p className="text-xs text-ink-subtle rounded-xl bg-canvas/55 border border-line px-3.5 py-2.5">
-                        Member approvals are not delegated to you by the Group Admin.
-                      </p>
-                    ) : pendingJoinRequests.length === 0 ? (
-                      <p className="text-xs text-ink-subtle rounded-xl bg-canvas/45 border border-line/80 px-3.5 py-2.5">
-                        No pending member join requests.
-                      </p>
-                    ) : (
-                      <ul className="space-y-2">
+                  {/* Legacy pending join requests — only shown if an older room still has unapproved records */}
+                  {canApproveMembers && pendingJoinRequests.length > 0 && (
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-subtle font-tabular flex items-center gap-1.5">
+                          <UserPlus className="w-3.5 h-3.5 text-pine-ink shrink-0" aria-hidden="true" />
+                          <span>Legacy Pending Joins ({pendingJoinRequests.length})</span>
+                        </h3>
+                        {pendingJoinRequests.length >= 2 && (
+                          <button
+                            type="button"
+                            disabled={bulkBusy}
+                            onClick={() =>
+                              setBulkConfirmState({
+                                kind: 'approvals',
+                                count: pendingJoinRequests.length,
+                              })
+                            }
+                            className="min-h-[28px] px-2 py-1 rounded-lg bg-gold text-gold-ink text-[11px] font-semibold hover:bg-gold-hover disabled:opacity-60 inline-flex items-center gap-1 font-tabular"
+                          >
+                            <Check className="w-3 h-3 shrink-0" aria-hidden="true" />
+                            <span>Activate All</span>
+                          </button>
+                        )}
+                      </div>
+                      <ul className="space-y-1.5">
                         {pendingJoinRequests.map((player) => {
                           const isBusy = busyId === player.id;
-                          const isSelf = isSelfRow(player);
                           return (
                             <li
                               key={player.id}
-                              className="rounded-2xl bg-surface-muted/55 border border-line px-3.5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                              className="rounded-xl bg-surface-muted/55 border border-line px-3 py-2 flex items-center justify-between gap-2"
                             >
-                              <div className="flex items-center gap-2.5 min-w-0">
-                                <PlayerAvatar
-                                  name={player.name}
-                                  photoUrl={player.photoUrl}
-                                  size="sm"
-                                />
-                                <div className="min-w-0">
-                                  <p className="text-sm font-semibold text-ink truncate">
-                                    {player.name}
-                                    {isSelf && <span className="font-normal text-gold-bright"> (You)</span>}
-                                  </p>
-                                  <p className="text-xs text-ink-subtle font-tabular">
-                                    {countWritten(player.guesses)}/{squareCount} squares drafted
-                                  </p>
-                                </div>
+                              <div className="flex items-center gap-2 min-w-0">
+                                <PlayerAvatar name={player.name} photoUrl={player.photoUrl} size="xs" />
+                                <p className="text-xs font-semibold text-ink truncate">{player.name}</p>
                               </div>
-                              <div className="flex items-center gap-2 shrink-0">
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => void handleStatusChange(player, 'approved')}
-                                  className="flex-1 sm:flex-none min-h-[34px] px-3 py-1 rounded-lg bg-gold text-gold-ink text-xs font-semibold hover:bg-gold-hover disabled:opacity-60 inline-flex items-center justify-center gap-1"
-                                >
-                                  {isBusy ? (
-                                    <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
-                                  ) : (
-                                    <Check className="w-3 h-3" aria-hidden="true" />
-                                  )}
-                                  <span>Approve</span>
-                                </button>
-                                {!isSelf && (
-                                  <button
-                                    type="button"
-                                    disabled={isBusy}
-                                    onClick={() => void handleStatusChange(player, 'rejected')}
-                                    className="flex-1 sm:flex-none min-h-[34px] px-3 py-1 rounded-lg bg-surface border border-rose-line/70 text-rose-accent text-xs font-semibold hover:bg-rose-bg disabled:opacity-60 inline-flex items-center justify-center gap-1"
-                                  >
-                                    <Ban className="w-3 h-3" aria-hidden="true" />
-                                    <span>Decline</span>
-                                  </button>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleStatusChange(player, 'approved')}
+                                className="min-h-[30px] px-2.5 py-1 rounded-lg bg-gold text-gold-ink text-[11px] font-semibold hover:bg-gold-hover disabled:opacity-60 inline-flex items-center gap-1 shrink-0"
+                              >
+                                {isBusy ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                                ) : (
+                                  <Check className="w-3 h-3" aria-hidden="true" />
                                 )}
-                              </div>
+                                <span>Activate</span>
+                              </button>
                             </li>
                           );
                         })}
                       </ul>
-                    )}
+                    </div>
+                  )}
+                  {void showDeclinedRequests}
+                  {void setShowDeclinedRequests}
+                  {void sortedRejected}
 
-                    {canApproveMembers && sortedRejected.length > 0 && (
-                      <div>
-                        <button
-                          type="button"
-                          onClick={() => setShowDeclinedRequests((v) => !v)}
-                          className="text-[11px] font-medium text-ink-subtle hover:text-gold-bright inline-flex items-center gap-1"
-                        >
-                          <ChevronDown
-                            className={`w-3.5 h-3.5 transition-transform ${showDeclinedRequests ? 'rotate-180' : ''}`}
-                            aria-hidden="true"
-                          />
-                          <span>Declined Requests ({sortedRejected.length})</span>
-                        </button>
-                        {showDeclinedRequests && (
-                          <ul className="mt-2 divide-y divide-line rounded-2xl bg-canvas/55 border border-line overflow-hidden">
-                            {sortedRejected.map((player) => {
-                              const isBusy = busyId === player.id;
-                              return (
-                                <li
-                                  key={player.id}
-                                  className="px-3.5 py-2.5 flex items-center justify-between gap-2.5"
-                                >
-                                  <div className="flex items-center gap-2 min-w-0">
-                                    <PlayerAvatar name={player.name} photoUrl={player.photoUrl} size="xs" />
-                                    <span className="text-xs font-medium text-ink truncate">{player.name}</span>
+                  {/* Active Queries & Rejections — only rendered when there are active items */}
+                  {canReviewBoards &&
+                    (pendingQueries.length > 0 ||
+                      pendingRejections.length > 0 ||
+                      rejectedBoardsList.length > 0 ||
+                      pendingClaims.length > 0 ||
+                      pendingReplacements.length > 0) && (
+                    <div className="pt-4 border-t border-line space-y-2.5">
+                      <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-subtle font-tabular flex items-center gap-1.5">
+                        <ClipboardCheck className="w-3.5 h-3.5 text-gold shrink-0" aria-hidden="true" />
+                        <span>Active Queries &amp; Rejections ({pendingQueries.length + pendingRejections.length})</span>
+                      </h3>
+                      {(pendingQueries.length > 0 || rejectedBoardsList.length > 0) && (
+                        <ul className="space-y-2">
+                          {pendingQueries.map((item) => (
+                            <li key={`query:${item.player.id}`}>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setActionError(null);
+                                  setActionNote(null);
+                                  setSelectedTribunalSquareIdx(item.firstSquareIdx);
+                                  setRejectingSquareIdx(null);
+                                  setSquareRejectNote('');
+                                  setQueryingSquareIdx(null);
+                                  setSquareQueryNote('');
+                                  setSelectedBoardId(item.player.id);
+                                }}
+                                className="w-full px-3.5 py-3 rounded-2xl bg-amber-bg/45 border border-amber-line/80 hover:border-gold/70 hover:bg-amber-bg/65 transition-colors flex items-center gap-3 text-left"
+                              >
+                                <PlayerAvatar name={item.player.name} photoUrl={item.player.photoUrl} size="sm" />
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <p className="text-sm font-semibold text-ink truncate">
+                                      {item.player.name}
+                                    </p>
+                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-bg border border-amber-line text-[10px] font-semibold text-amber-ink leading-none">
+                                      <MessageSquare className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                                      <span>
+                                        {item.squareCount} {item.squareCount === 1 ? 'query' : 'queries'}
+                                      </span>
+                                    </span>
                                   </div>
-                                  <div className="flex items-center gap-1.5 shrink-0">
-                                    <button
-                                      type="button"
-                                      disabled={isBusy}
-                                      onClick={() => void handleStatusChange(player, 'approved')}
-                                      className="min-h-[30px] px-2.5 py-1 rounded-lg bg-gold text-gold-ink text-[11px] font-semibold"
-                                    >
-                                      Approve
-                                    </button>
-                                    <button
-                                      type="button"
-                                      disabled={isBusy}
-                                      onClick={() => void handleStatusChange(player, 'pending')}
-                                      className="min-h-[30px] px-2 py-1 rounded-lg bg-surface-muted border border-line-strong text-[11px] text-ink"
-                                    >
-                                      Pending
-                                    </button>
-                                  </div>
-                                </li>
-                              );
-                            })}
-                          </ul>
-                        )}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Active Queries & Rejections */}
-                  <div className="pt-4 border-t border-line space-y-2.5">
-                    <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-subtle font-tabular flex items-center gap-1.5">
-                      <ClipboardCheck className="w-3.5 h-3.5 text-gold shrink-0" aria-hidden="true" />
-                      <span>Active Queries &amp; Rejections ({pendingQueries.length + pendingRejections.length})</span>
-                    </h3>
-                    {!canReviewBoards ? (
-                      <p className="text-xs text-ink-subtle rounded-xl bg-canvas/55 border border-line px-3.5 py-2.5">
-                        Query &amp; reject powers are not delegated to you by the Group Admin.
-                      </p>
-                    ) : (
-                      <>
-                        {pendingQueries.length === 0 &&
-                        pendingRejections.length === 0 &&
-                        pendingSubmittedBoards.length === 0 &&
-                        rejectedBoardsList.length === 0 ? (
-                          <p className="text-xs text-ink-subtle rounded-xl bg-canvas/45 border border-line/80 px-3.5 py-2.5">
-                            No open queries or rejected cards. Tap any player below to query, reject, or recover their link.
-                          </p>
-                        ) : (
-                          <ul className="space-y-2">
-                            {pendingQueries.map((item) => (
-                              <li key={`query:${item.player.id}`}>
+                                  <p className="text-xs text-ink-subtle font-tabular mt-0.5">
+                                    Tap to view reply, clear flag, or reject
+                                  </p>
+                                </div>
+                                <ChevronRight className="w-4 h-4 text-ink-subtle shrink-0" aria-hidden="true" />
+                              </button>
+                            </li>
+                          ))}
+                          {rejectedBoardsList.map((player) => {
+                            const writtenCount = countWritten(player.guesses);
+                            const boardSummary = summarizeBoardReview(player.guesses, false);
+                            const hasSquareStatuses =
+                              boardSummary.approved > 0 ||
+                              boardSummary.queried > 0 ||
+                              boardSummary.rejected > 0 ||
+                              boardSummary.tribunal > 0;
+                            return (
+                              <li key={player.id}>
                                 <button
                                   type="button"
                                   onClick={() => {
                                     setActionError(null);
                                     setActionNote(null);
-                                    setSelectedTribunalSquareIdx(item.firstSquareIdx);
+                                    setSelectedTribunalSquareIdx(0);
                                     setRejectingSquareIdx(null);
                                     setSquareRejectNote('');
                                     setQueryingSquareIdx(null);
                                     setSquareQueryNote('');
-                                    setSelectedBoardId(item.player.id);
+                                    setSelectedBoardId(player.id);
                                   }}
-                                  className="w-full px-3.5 py-3 rounded-2xl bg-amber-bg/45 border border-amber-line/80 hover:border-gold/70 hover:bg-amber-bg/65 transition-colors flex items-center gap-3 text-left"
+                                  className="w-full px-3.5 py-3 rounded-2xl bg-rose-bg/35 border border-rose-line/80 hover:border-gold/70 hover:bg-rose-bg/55 transition-colors flex items-center gap-3 text-left"
                                 >
-                                  <PlayerAvatar name={item.player.name} photoUrl={item.player.photoUrl} size="sm" />
+                                  <PlayerAvatar name={player.name} photoUrl={player.photoUrl} size="sm" />
                                   <div className="min-w-0 flex-1">
                                     <div className="flex flex-wrap items-center gap-1.5">
                                       <p className="text-sm font-semibold text-ink truncate">
-                                        {item.player.name}
+                                        {player.name}
                                       </p>
-                                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-bg border border-amber-line text-[10px] font-semibold text-amber-ink leading-none">
-                                        <MessageSquare className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-                                        <span>
-                                          {item.squareCount} {item.squareCount === 1 ? 'query' : 'queries'}
-                                        </span>
+                                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-rose-bg border border-rose-line text-[10px] font-semibold text-rose-accent leading-none">
+                                        <Ban className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                                        <span>Rejected · Tap to amend</span>
                                       </span>
                                     </div>
                                     <p className="text-xs text-ink-subtle font-tabular mt-0.5">
-                                      Tap to view reply, clear flag, or reject
+                                      {hasSquareStatuses
+                                        ? boardSummary.progressLabel
+                                        : `${writtenCount}/${squareCount} squares · Tap to inspect & update`}
                                     </p>
                                   </div>
                                   <ChevronRight className="w-4 h-4 text-ink-subtle shrink-0" aria-hidden="true" />
                                 </button>
                               </li>
-                            ))}
-                            {pendingSubmittedBoards.map((player) => {
-                              const writtenCount = countWritten(player.guesses);
-                              const flagCount = player.factCheckFlags?.length ?? 0;
-                              const boardSummary = summarizeBoardReview(player.guesses, false);
-                              const hasStartedReview =
-                                boardSummary.approved > 0 ||
-                                boardSummary.queried > 0 ||
-                                boardSummary.rejected > 0 ||
-                                boardSummary.tribunal > 0;
-                              return (
-                                <li key={player.id}>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setActionError(null);
-                                      setActionNote(null);
-                                      setSelectedTribunalSquareIdx(0);
-                                      setRejectingSquareIdx(null);
-                                      setSquareRejectNote('');
-                                      setQueryingSquareIdx(null);
-                                      setSquareQueryNote('');
-                                      setSelectedBoardId(player.id);
-                                    }}
-                                    className="w-full px-3.5 py-3 rounded-2xl bg-surface-muted/55 border border-amber-line/60 hover:border-gold/70 hover:bg-surface-muted/90 transition-colors flex items-center gap-3 text-left"
-                                  >
-                                    <PlayerAvatar name={player.name} photoUrl={player.photoUrl} size="sm" />
-                                    <div className="min-w-0 flex-1">
-                                      <div className="flex flex-wrap items-center gap-1.5">
-                                        <p className="text-sm font-semibold text-ink truncate">
-                                          {player.name}
-                                        </p>
-                                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-bg border border-amber-line text-[10px] font-semibold text-amber-ink leading-none">
-                                          <Clock className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-                                          <span>Awaiting review</span>
-                                        </span>
-                                        {flagCount > 0 && (
-                                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-bg border border-amber-line text-[10px] font-semibold text-amber-ink leading-none">
-                                            <AlertTriangle className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-                                            <span>{flagCount} flagged</span>
-                                          </span>
-                                        )}
-                                      </div>
-                                      <p className="text-xs text-ink-subtle font-tabular mt-0.5">
-                                        {hasStartedReview
-                                          ? boardSummary.progressLabel
-                                          : `${writtenCount}/${squareCount} squares · Tap to review`}
-                                      </p>
-                                    </div>
-                                    <ChevronRight className="w-4 h-4 text-ink-subtle shrink-0" aria-hidden="true" />
-                                  </button>
-                                </li>
-                              );
-                            })}
-                            {rejectedBoardsList.map((player) => {
-                              const writtenCount = countWritten(player.guesses);
-                              const boardSummary = summarizeBoardReview(player.guesses, false);
-                              const hasSquareStatuses =
-                                boardSummary.approved > 0 ||
-                                boardSummary.queried > 0 ||
-                                boardSummary.rejected > 0 ||
-                                boardSummary.tribunal > 0;
-                              return (
-                                <li key={player.id}>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setActionError(null);
-                                      setActionNote(null);
-                                      setSelectedTribunalSquareIdx(0);
-                                      setRejectingSquareIdx(null);
-                                      setSquareRejectNote('');
-                                      setQueryingSquareIdx(null);
-                                      setSquareQueryNote('');
-                                      setSelectedBoardId(player.id);
-                                    }}
-                                    className="w-full px-3.5 py-3 rounded-2xl bg-rose-bg/35 border border-rose-line/80 hover:border-gold/70 hover:bg-rose-bg/55 transition-colors flex items-center gap-3 text-left"
-                                  >
-                                    <PlayerAvatar name={player.name} photoUrl={player.photoUrl} size="sm" />
-                                    <div className="min-w-0 flex-1">
-                                      <div className="flex flex-wrap items-center gap-1.5">
-                                        <p className="text-sm font-semibold text-ink truncate">
-                                          {player.name}
-                                        </p>
-                                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-rose-bg border border-rose-line text-[10px] font-semibold text-rose-accent leading-none">
-                                          <Ban className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-                                          <span>Rejected · Tap to amend</span>
-                                        </span>
-                                      </div>
-                                      <p className="text-xs text-ink-subtle font-tabular mt-0.5">
-                                        {hasSquareStatuses
-                                          ? boardSummary.progressLabel
-                                          : `${writtenCount}/${squareCount} squares · Tap to inspect & update`}
-                                      </p>
-                                    </div>
-                                    <ChevronRight className="w-4 h-4 text-ink-subtle shrink-0" aria-hidden="true" />
-                                  </button>
-                                </li>
-                              );
-                            })}
-                          </ul>
-                        )}
+                            );
+                          })}
+                        </ul>
+                      )}
 
-                        {(pendingClaims.length > 0 ||
-                          pendingReplacements.length > 0 ||
-                          approvedBoardsList.length > 0) && (
-                          <button
-                            type="button"
-                            onClick={() => setShowAllBoardsDetail((prev) => !prev)}
-                            className="w-full min-h-[38px] px-3 py-2 rounded-xl bg-canvas/70 border border-line hover:border-gold/50 text-xs font-medium text-ink-muted hover:text-gold-bright transition-colors flex items-center justify-between gap-2"
-                          >
-                            <span>
-                              {pendingClaims.length > 0 || pendingReplacements.length > 0
-                                ? `More review items (${pendingClaims.length + pendingReplacements.length} pending · ${approvedBoardsList.length} approved)`
-                                : `View live & draft boards (${approvedBoardsList.length} live · ${unsubmittedBoardsList.length} draft)`}
-                            </span>
-                            <ChevronDown
-                              className={`w-4 h-4 shrink-0 transition-transform ${showAllBoardsDetail ? 'rotate-180 text-gold-bright' : ''}`}
-                              aria-hidden="true"
-                            />
-                          </button>
-                        )}
-                      </>
-                    )}
-                  </div>
+                      {(pendingClaims.length > 0 || pendingReplacements.length > 0) && (
+                        <button
+                          type="button"
+                          onClick={() => setShowAllBoardsDetail((prev) => !prev)}
+                          className="w-full min-h-[38px] px-3 py-2 rounded-xl bg-canvas/70 border border-line hover:border-gold/50 text-xs font-medium text-ink-muted hover:text-gold-bright transition-colors flex items-center justify-between gap-2"
+                        >
+                          <span>
+                            {`Legacy flagged claims (${pendingClaims.length + pendingReplacements.length})`}
+                          </span>
+                          <ChevronDown
+                            className={`w-4 h-4 shrink-0 transition-transform ${showAllBoardsDetail ? 'rotate-180 text-gold-bright' : ''}`}
+                            aria-hidden="true"
+                          />
+                        </button>
+                      )}
+                    </div>
+                  )}
 
                   {/* Quick Link Recovery & Card Inspection */}
                   <div className="pt-4 border-t border-line">
@@ -2107,9 +1957,9 @@ export function CoordinatorDrawer({
                                       <span>Live</span>
                                     </span>
                                   ) : stageInfo.stage === 'submitted' ? (
-                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-bg border border-amber-line text-amber-ink font-semibold whitespace-nowrap">
-                                      <Clock className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-                                      <span>Awaiting review</span>
+                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-gold-soft border border-gold/55 text-gold-bright font-semibold whitespace-nowrap">
+                                      <Check className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                                      <span>Live</span>
                                     </span>
                                   ) : stageInfo.stage === 'ready_to_submit' ? (
                                     <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-pine-soft/80 border border-pine-line text-pine-ink font-semibold whitespace-nowrap">
