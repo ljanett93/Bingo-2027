@@ -66,6 +66,7 @@ import {
   isSafePhotoUrl,
   normalizeCoAdminPowers,
   normalizeFinishAt,
+  normalizeGuessesForCount,
   normalizeNotificationPreferences,
   normalizeOptionalDateTime,
   normalizeSeasonYear,
@@ -3422,3 +3423,82 @@ export async function fetchAdminHubSummary(params: {
     totalPending,
   };
 }
+
+export interface UserCardEntry {
+  room: Room;
+  player: Player;
+  squareCount: number;
+}
+
+export interface FetchAllUserCardsResult {
+  activeCards: UserCardEntry[];
+  draftCount: number;
+  failedCount: number;
+}
+
+/**
+ * Fetches the current user's locked/active bingo cards across all known groups
+ * using bounded one-time reads (getDoc per saved playerId, or bounded userId query).
+ */
+export async function fetchAllUserCards(params: {
+  recentGroups: RecentGroup[];
+  currentUserId: string | null;
+}): Promise<FetchAllUserCardsResult> {
+  if (!db || params.recentGroups.length === 0) {
+    return { activeCards: [], draftCount: 0, failedCount: 0 };
+  }
+
+  const uniqueGroups = new Map<string, RecentGroup>();
+  for (const g of params.recentGroups) {
+    const code = g.roomCode.trim().toUpperCase();
+    if (!LIMITS.ROOM_CODE_PATTERN.test(code)) continue;
+    if (!uniqueGroups.has(code)) uniqueGroups.set(code, g);
+  }
+
+  const activeCards: UserCardEntry[] = [];
+  let draftCount = 0;
+  let failedCount = 0;
+
+  const results = await Promise.allSettled(
+    Array.from(uniqueGroups.values()).map(async (group) => {
+      const code = group.roomCode.trim().toUpperCase();
+      const room = await fetchRoom(code);
+      if (!room) return;
+
+      let player: Player | null = null;
+      if (group.playerId && LIMITS.PLAYER_ID_PATTERN.test(group.playerId)) {
+        player = await fetchPlayer(code, group.playerId);
+      }
+      if (!player && params.currentUserId) {
+        player = await findPlayerByUserId(code, params.currentUserId);
+      }
+      if (!player) return;
+
+      const squareCount = normalizeSquareCount(room.squareCount);
+      const isActive = isPlayerBoardSubmitted(player) && player.boardStatus !== 'rejected';
+      if (isActive) {
+        activeCards.push({
+          room,
+          player: {
+            ...player,
+            guesses: normalizeGuessesForCount(player.guesses, squareCount),
+          },
+          squareCount,
+        });
+      } else {
+        draftCount += 1;
+      }
+    }),
+  );
+
+  for (const r of results) {
+    if (r.status === 'rejected') failedCount += 1;
+  }
+
+  activeCards.sort((a, b) =>
+    a.room.name.localeCompare(b.room.name, undefined, { sensitivity: 'base' }),
+  );
+
+  return { activeCards, draftCount, failedCount };
+}
+

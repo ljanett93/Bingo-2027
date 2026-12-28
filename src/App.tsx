@@ -88,6 +88,7 @@ import { Header } from './components/Header';
 import { HomeView, type HomeMode } from './components/HomeView';
 import { JoinView } from './components/JoinView';
 import { MenuDrawer } from './components/MenuDrawer';
+import { MyCardsModal } from './components/MyCardsModal';
 import { ProfileSettingsModal } from './components/ProfileSettingsModal';
 import { RulesModal } from './components/RulesModal';
 
@@ -155,6 +156,7 @@ function BingoApp() {
   const [adminHubLoading, setAdminHubLoading] = useState(false);
   const [adminHubSummary, setAdminHubSummary] = useState<AdminHubSummary>(EMPTY_ADMIN_HUB_SUMMARY);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [myCardsOpen, setMyCardsOpen] = useState(false);
   const [profileInitialSection, setProfileInitialSection] = useState<'profile' | 'notifications'>(
     'profile',
   );
@@ -1599,6 +1601,7 @@ function BingoApp() {
         seasonYear={activeRoom?.seasonYear}
         onClose={() => setMenuOpen(false)}
         onGoHome={goHome}
+        onOpenMyCards={() => setMyCardsOpen(true)}
         onOpenProfile={() => {
           setProfileInitialSection('profile');
           setProfileModalOpen(true);
@@ -1616,6 +1619,20 @@ function BingoApp() {
         open={rulesOpen}
         room={activeRoom}
         onClose={() => setRulesOpen(false)}
+      />
+
+      <MyCardsModal
+        open={myCardsOpen}
+        belowHeader={showHeader}
+        recentGroups={recentGroups}
+        currentUserId={authUid}
+        onOpenRoom={(targetRoomCode) => {
+          setMyCardsOpen(false);
+          setActiveTab('board');
+          openRoomWithSavedPlayer(targetRoomCode);
+        }}
+        onCelebrate={showCelebrateToast}
+        onClose={() => setMyCardsOpen(false)}
       />
 
       <ProfileSettingsModal

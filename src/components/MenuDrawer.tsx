@@ -4,6 +4,7 @@ import {
   BookOpen,
   ChevronRight,
   Home,
+  Layers,
   LogOut,
   ShieldCheck,
   User,
@@ -23,6 +24,7 @@ interface MenuDrawerProps {
   seasonYear?: number;
   onClose: () => void;
   onGoHome: () => void;
+  onOpenMyCards: () => void;
   onOpenProfile: () => void;
   onOpenNotifications: () => void;
   onOpenRules: () => void;
@@ -40,6 +42,7 @@ export function MenuDrawer({
   seasonYear,
   onClose,
   onGoHome,
+  onOpenMyCards,
   onOpenProfile,
   onOpenNotifications,
   onOpenRules,
@@ -118,6 +121,15 @@ export function MenuDrawer({
             onClick={() => {
               onClose();
               onGoHome();
+            }}
+          />
+          <MenuRow
+            icon={Layers}
+            label="My Cards (All Groups)"
+            description="Review locked boards & mark hits"
+            onClick={() => {
+              onClose();
+              onOpenMyCards();
             }}
           />
           <MenuRow
