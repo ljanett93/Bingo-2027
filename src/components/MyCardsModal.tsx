@@ -215,7 +215,7 @@ export function MyCardsModal({
       );
       updateLocalGuesses(occ.roomCode, nextGuesses);
       setUndoEntries([{ ...occ, card: { ...occ.card, player: { ...occ.card.player, guesses: nextGuesses } } }]);
-      const msg = `Bingo marked in ${occ.roomName} (${occ.roomCode})`;
+      const msg = `Bingo marked in ${occ.roomName}`;
       setStatusNote(msg);
       onCelebrate?.(msg);
     } catch (err) {
@@ -280,11 +280,11 @@ export function MyCardsModal({
     setBulkNote('');
 
     if (updatedEntries.length > 0) {
-      const codesList = updatedEntries.map((e) => e.roomCode).join(', ');
+      const namesList = updatedEntries.map((e) => e.roomName).join(', ');
       const msg =
         failed > 0
-          ? `Bingo marked in ${codesList} (${failed} failed)`
-          : `Bingo marked in ${codesList}`;
+          ? `Bingo marked in ${namesList} (${failed} failed)`
+          : `Bingo marked in ${namesList}`;
       setUndoEntries(updatedEntries);
       setStatusNote(msg);
       onCelebrate?.(msg);
@@ -317,8 +317,8 @@ export function MyCardsModal({
     setUndoBusy(false);
     setUndoEntries([]);
     if (undone > 0) {
-      const codesList = toUndo.map((e) => e.roomCode).join(', ');
-      setStatusNote(`Undid Bingo in ${codesList}`);
+      const namesList = toUndo.map((e) => e.roomName).join(', ');
+      setStatusNote(`Undid Bingo in ${namesList}`);
     }
     if (anyFailed && undone === 0) {
       setError('Could not undo right now. Open the room to revert manually.');
@@ -451,7 +451,7 @@ export function MyCardsModal({
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto px-5 sm:px-6 py-4 space-y-4">
+        <div className="flex-1 overflow-y-auto px-4 sm:px-5 py-3 space-y-2.5">
           {error && (
             <p
               role="alert"
@@ -514,14 +514,14 @@ export function MyCardsModal({
               </p>
             </div>
           ) : viewMode === 'prediction' ? (
-            <ul className="space-y-2.5">
+            <ul className="space-y-2">
               {predictionGroups.map((group) => {
                 const isOverlap = group.occurrences.length > 1;
                 const allConfirmed = group.openOccurrences.length === 0;
                 return (
                   <li
                     key={group.key}
-                    className={`rounded-2xl border p-3.5 space-y-2.5 ${
+                    className={`rounded-xl border px-3 py-2.5 space-y-2 ${
                       allConfirmed
                         ? 'bg-gold-soft/40 border-gold/55'
                         : isOverlap
@@ -529,8 +529,8 @@ export function MyCardsModal({
                           : 'bg-canvas/65 border-line'
                     }`}
                   >
-                    <div className="flex items-start justify-between gap-2.5">
-                      <div className="min-w-0 space-y-1">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 space-y-0.5">
                         <p className="text-sm font-semibold text-ink leading-snug break-words">
                           {group.text}
                         </p>
@@ -544,7 +544,7 @@ export function MyCardsModal({
                         <button
                           type="button"
                           onClick={() => openBulkConfirm(group)}
-                          className="min-h-[30px] px-2.5 py-1 rounded-lg bg-gold text-gold-ink text-[11px] font-semibold hover:bg-gold-hover transition-colors inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                          className="min-h-[28px] px-2 py-1 rounded-lg bg-gold text-gold-ink text-[11px] font-semibold hover:bg-gold-hover transition-colors inline-flex items-center gap-1 whitespace-nowrap shrink-0"
                         >
                           <Sparkles className="w-3 h-3 shrink-0" aria-hidden="true" />
                           <span>Bingo · All ({group.openOccurrences.length})</span>
@@ -552,7 +552,7 @@ export function MyCardsModal({
                       )}
                     </div>
 
-                    <div className="space-y-1.5">
+                    <div className="space-y-1">
                       {group.occurrences.map((occ) => {
                         const isConfirmed = getGuessStatus(occ.guess) === 'confirmed';
                         const occKey = `${occ.roomCode}:${occ.squareIndex}`;
@@ -561,7 +561,7 @@ export function MyCardsModal({
                         return (
                           <div
                             key={occKey}
-                            className="flex items-center justify-between gap-2 rounded-xl bg-surface/85 border border-line/80 px-2.5 py-2"
+                            className="flex items-center justify-between gap-2 rounded-lg bg-surface/85 border border-line/80 px-2.5 py-1.5"
                           >
                             <button
                               type="button"
@@ -569,18 +569,9 @@ export function MyCardsModal({
                                 onClose();
                                 onOpenRoom(occ.roomCode);
                               }}
-                              className="min-w-0 flex items-center gap-2 text-left hover:text-gold-bright transition-colors"
+                              className="min-w-0 text-left hover:text-gold-bright transition-colors"
                             >
-                              <span
-                                className={`px-1.5 py-0.5 rounded-md font-mono text-[10px] font-bold tracking-wider border shrink-0 ${
-                                  isConfirmed
-                                    ? 'bg-gold-soft border-gold/60 text-gold-bright'
-                                    : 'bg-surface-muted border-line-strong text-ink-muted'
-                                }`}
-                              >
-                                {occ.roomCode}
-                              </span>
-                              <span className="text-xs font-medium text-ink truncate">
+                              <span className="text-xs font-medium text-ink truncate block">
                                 {occ.roomName}
                               </span>
                             </button>
@@ -595,7 +586,7 @@ export function MyCardsModal({
                                 type="button"
                                 disabled={isBusy}
                                 onClick={() => void handleMarkSingle(occ)}
-                                className="min-h-[28px] px-2.5 py-1 rounded-lg bg-surface-muted border border-line-strong hover:border-gold/70 hover:text-gold-bright text-[11px] font-semibold text-ink disabled:opacity-55 transition-colors inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                                className="min-h-[26px] px-2 py-0.5 rounded-lg bg-surface-muted border border-line-strong hover:border-gold/70 hover:text-gold-bright text-[11px] font-semibold text-ink disabled:opacity-55 transition-colors inline-flex items-center gap-1 whitespace-nowrap shrink-0"
                               >
                                 {isBusy ? (
                                   <Loader2 className="w-3 h-3 animate-spin shrink-0" aria-hidden="true" />
@@ -614,25 +605,20 @@ export function MyCardsModal({
               })}
             </ul>
           ) : (
-            <ul className="space-y-3">
+            <ul className="space-y-2">
               {cards.map((card) => {
                 const hits = countCrossedOff(card.player.guesses);
                 return (
                   <li
                     key={card.room.code}
-                    className="rounded-2xl bg-canvas/70 border border-line overflow-hidden"
+                    className="rounded-xl bg-canvas/70 border border-line overflow-hidden"
                   >
-                    <div className="px-3.5 py-2.5 border-b border-line/80 flex items-center justify-between gap-2 bg-surface/65">
+                    <div className="px-3 py-2 border-b border-line/80 flex items-center justify-between gap-2 bg-surface/65">
                       <div className="min-w-0">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <h3 className="text-sm font-bold text-ink truncate">
-                            {card.room.name}
-                          </h3>
-                          <span className="px-1.5 py-0.5 rounded-md bg-surface-muted border border-line-strong font-mono text-[10px] font-bold tracking-wider text-ink-muted shrink-0">
-                            {card.room.code}
-                          </span>
-                        </div>
-                        <p className="text-[11px] text-ink-subtle font-tabular mt-0.5">
+                        <h3 className="text-sm font-bold text-ink truncate">
+                          {card.room.name}
+                        </h3>
+                        <p className="text-[11px] text-ink-subtle font-tabular">
                           {hits}/{card.squareCount} hit
                         </p>
                       </div>
@@ -642,7 +628,7 @@ export function MyCardsModal({
                           onClose();
                           onOpenRoom(card.room.code);
                         }}
-                        className="min-h-[30px] px-2.5 py-1 rounded-lg bg-surface-muted border border-line-strong hover:border-gold/60 text-[11px] font-semibold text-ink hover:text-gold-bright transition-colors inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                        className="min-h-[28px] px-2 py-1 rounded-lg bg-surface-muted border border-line-strong hover:border-gold/60 text-[11px] font-semibold text-ink hover:text-gold-bright transition-colors inline-flex items-center gap-1 whitespace-nowrap shrink-0"
                       >
                         <span>Open</span>
                         <ArrowUpRight className="w-3 h-3 shrink-0" aria-hidden="true" />
@@ -665,7 +651,7 @@ export function MyCardsModal({
                         return (
                           <li
                             key={guess.id}
-                            className="px-3.5 py-2.5 flex items-center justify-between gap-2.5"
+                            className="px-3 py-2 flex items-center justify-between gap-2"
                           >
                             <div className="min-w-0 flex items-start gap-2">
                               <span className="text-[11px] font-mono text-ink-subtle pt-0.5 shrink-0">
@@ -689,7 +675,7 @@ export function MyCardsModal({
                                 type="button"
                                 disabled={isBusy}
                                 onClick={() => void handleMarkSingle(occ)}
-                                className="min-h-[28px] px-2.5 py-1 rounded-lg bg-surface-muted border border-line-strong hover:border-gold/70 hover:text-gold-bright text-[11px] font-semibold text-ink disabled:opacity-55 transition-colors inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                                className="min-h-[26px] px-2 py-0.5 rounded-lg bg-surface-muted border border-line-strong hover:border-gold/70 hover:text-gold-bright text-[11px] font-semibold text-ink disabled:opacity-55 transition-colors inline-flex items-center gap-1 whitespace-nowrap shrink-0"
                               >
                                 {isBusy ? (
                                   <Loader2 className="w-3 h-3 animate-spin shrink-0" aria-hidden="true" />
@@ -771,14 +757,9 @@ export function MyCardsModal({
                           }
                           className="w-4 h-4 accent-gold rounded shrink-0"
                         />
-                        <div className="min-w-0 flex-1 flex items-center justify-between gap-2">
-                          <span className="text-sm font-medium text-ink truncate">
-                            {occ.roomName}
-                          </span>
-                          <span className="px-1.5 py-0.5 rounded-md bg-surface-muted border border-line-strong font-mono text-[10px] font-bold tracking-wider text-ink-muted shrink-0">
-                            {occ.roomCode}
-                          </span>
-                        </div>
+                        <span className="text-sm font-medium text-ink truncate">
+                          {occ.roomName}
+                        </span>
                       </label>
                     </li>
                   );

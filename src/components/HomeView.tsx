@@ -223,7 +223,7 @@ export function HomeView({
             </span>
           </div>
           <p className="mt-4 mb-9 text-sm sm:text-base text-ink-muted tracking-wide">
-            Make your bets before the bells.
+            Predict the year before the bells.
           </p>
 
           <div className="w-full max-w-sm flex flex-col gap-3.5">
