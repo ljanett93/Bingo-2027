@@ -22,6 +22,7 @@ import {
   Settings,
   ShieldCheck,
   Sparkles,
+  Trash2,
   Trophy,
   UserCheck,
   UserPlus,
@@ -50,6 +51,7 @@ import {
   queueAndSendViceCaptainEmail,
   reclaimCaptainControl,
   rejectSquareReplacement,
+  removePlayer,
   restoreCoordinatorPlayer,
   returnFlaggedBoardSquares,
   returnSquareToOpen,
@@ -226,6 +228,9 @@ export function CoordinatorDrawer({
   const [actionNote, setActionNote] = useState<string | null>(null);
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [rejectTarget, setRejectTarget] = useState<Player | null>(null);
+  const [removeTarget, setRemoveTarget] = useState<Player | null>(null);
+  const [removingPlayer, setRemovingPlayer] = useState(false);
+  const [removeError, setRemoveError] = useState<string | null>(null);
 
   // Room settings & dates state
   const squareCount = normalizeSquareCount(room.squareCount);
@@ -603,6 +608,13 @@ export function CoordinatorDrawer({
     if (!open || suspendEscape || rejectTarget !== null) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (removeTarget !== null) {
+          if (!removingPlayer) {
+            setRemoveTarget(null);
+            setRemoveError(null);
+          }
+          return;
+        }
         if (bulkConfirmState !== null) {
           if (!bulkBusy) setBulkConfirmState(null);
           return;
@@ -620,7 +632,7 @@ export function CoordinatorDrawer({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, suspendEscape, rejectTarget, bulkConfirmState, bulkBusy, selectedBoardId, view, onClose]);
+  }, [open, suspendEscape, rejectTarget, removeTarget, removingPlayer, bulkConfirmState, bulkBusy, selectedBoardId, view, onClose]);
 
   if (!open) return null;
 
@@ -1783,19 +1795,36 @@ export function CoordinatorDrawer({
                                 <PlayerAvatar name={player.name} photoUrl={player.photoUrl} size="xs" />
                                 <p className="text-xs font-semibold text-ink truncate">{player.name}</p>
                               </div>
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => void handleStatusChange(player, 'approved')}
-                                className="min-h-[30px] px-2.5 py-1 rounded-lg bg-gold text-gold-ink text-[11px] font-semibold hover:bg-gold-hover disabled:opacity-60 inline-flex items-center gap-1 shrink-0"
-                              >
-                                {isBusy ? (
-                                  <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
-                                ) : (
-                                  <Check className="w-3 h-3" aria-hidden="true" />
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => void handleStatusChange(player, 'approved')}
+                                  className="min-h-[30px] px-2.5 py-1 rounded-lg bg-gold text-gold-ink text-[11px] font-semibold hover:bg-gold-hover disabled:opacity-60 inline-flex items-center gap-1 shrink-0"
+                                >
+                                  {isBusy ? (
+                                    <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                                  ) : (
+                                    <Check className="w-3 h-3" aria-hidden="true" />
+                                  )}
+                                  <span>Activate</span>
+                                </button>
+                                {!isCoordinatorPlayer(player) && player.id !== originalCaptainId && (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy || removingPlayer}
+                                    onClick={() => {
+                                      setRemoveError(null);
+                                      setRemoveTarget(player);
+                                    }}
+                                    aria-label={`Remove ${player.name}`}
+                                    title={`Remove ${player.name}`}
+                                    className="min-h-[30px] min-w-[30px] px-2 py-1 rounded-lg bg-surface-muted border border-line text-ink-subtle hover:text-rose-accent hover:border-rose-line hover:bg-rose-bg/50 disabled:opacity-45 transition-colors inline-flex items-center justify-center shrink-0"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                                  </button>
                                 )}
-                                <span>Activate</span>
-                              </button>
+                              </div>
                             </li>
                           );
                         })}
@@ -2023,7 +2052,7 @@ export function CoordinatorDrawer({
                                 </div>
                               </button>
                               <div className="flex flex-wrap items-center justify-between gap-2 pl-8">
-                                <div className="flex items-center gap-1.5">
+                                <div className="flex items-center gap-1.5 flex-wrap">
                                   <button
                                     type="button"
                                     onClick={() => void handleCopyPlayerLink(player)}
@@ -2064,6 +2093,23 @@ export function CoordinatorDrawer({
                                       </>
                                     )}
                                   </button>
+                                  {canApproveMembers && !isCoord && player.id !== originalCaptainId && (
+                                    <button
+                                      type="button"
+                                      disabled={removingPlayer}
+                                      onClick={() => {
+                                        setActionError(null);
+                                        setRemoveError(null);
+                                        setRemoveTarget(player);
+                                      }}
+                                      aria-label={`Remove ${player.name}`}
+                                      title={`Remove ${player.name} from group`}
+                                      className="min-h-[28px] px-2 py-1 rounded-lg bg-surface-muted/60 border border-line text-[11px] font-medium text-ink-subtle hover:text-rose-accent hover:border-rose-line hover:bg-rose-bg/50 disabled:opacity-45 transition-colors inline-flex items-center gap-1 whitespace-nowrap"
+                                    >
+                                      <Trash2 className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                      <span>Remove</span>
+                                    </button>
+                                  )}
                                 </div>
                                 {rowStatus && (
                                   <span
@@ -3743,6 +3789,154 @@ export function CoordinatorDrawer({
           </div>,
           document.body,
         )}
+
+      {removeTarget &&
+        typeof document !== 'undefined' &&
+        (() => {
+          const target = removeTarget;
+          const writtenCount = countWritten(target.guesses);
+          const confirmedClaims = countCrossedOff(target.guesses);
+          const pendingClaimsCount = target.guesses.filter(
+            (g) => getGuessStatus(g) === 'pending' || getGuessStatus(g) === 'replacement_pending',
+          ).length;
+          const totalClaims = confirmedClaims + pendingClaimsCount;
+          const isTargetCoAdmin = isActiveViceCaptain(room, target.id);
+          const isBoardLive = Boolean(target.boardLocked);
+          const handleConfirmRemove = async () => {
+            setRemovingPlayer(true);
+            setRemoveError(null);
+            try {
+              await removePlayer(room.code, target.id, {
+                clearViceCaptain: isTargetCoAdmin,
+              });
+              if (selectedBoardId === target.id) setSelectedBoardId(null);
+              if (selectedViceId === target.id) setSelectedViceId('');
+              if (resendLinkStatus?.playerId === target.id) setResendLinkStatus(null);
+              setRemoveTarget(null);
+              onRefreshAdminSummary?.();
+              onCelebrate(`Removed ${target.name} from group`);
+            } catch (err) {
+              setRemoveError(formatFirestoreUserMessage(err));
+            } finally {
+              setRemovingPlayer(false);
+            }
+          };
+          return createPortal(
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="remove-member-title"
+              className="fixed inset-0 z-[65] flex items-end sm:items-center justify-center p-0 sm:p-4 print:hidden"
+            >
+              <button
+                type="button"
+                aria-label="Cancel remove member"
+                disabled={removingPlayer}
+                onClick={() => {
+                  setRemoveTarget(null);
+                  setRemoveError(null);
+                }}
+                className="absolute inset-0 bg-black/75 backdrop-blur-xs"
+              />
+              <div className="relative w-full sm:max-w-sm bg-surface border border-line-strong rounded-t-3xl sm:rounded-2xl overflow-hidden animate-sheet-up">
+                <div className="px-5 pt-4 pb-3 border-b border-line flex items-center justify-between gap-3">
+                  <h2
+                    id="remove-member-title"
+                    className="text-lg font-bold text-ink flex items-center gap-2"
+                  >
+                    <Trash2 className="w-5 h-5 text-rose-accent shrink-0" aria-hidden="true" />
+                    <span>Remove member?</span>
+                  </h2>
+                  <button
+                    type="button"
+                    disabled={removingPlayer}
+                    onClick={() => {
+                      setRemoveTarget(null);
+                      setRemoveError(null);
+                    }}
+                    aria-label="Close"
+                    className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-ink-muted hover:text-ink hover:bg-surface-muted disabled:opacity-45"
+                  >
+                    <X className="w-4 h-4" aria-hidden="true" />
+                  </button>
+                </div>
+
+                <div className="px-5 py-4 space-y-3">
+                  <div className="flex items-center gap-2.5 rounded-xl bg-canvas/75 border border-line px-3 py-2.5">
+                    <PlayerAvatar name={target.name} photoUrl={target.photoUrl} size="sm" />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <p className="text-sm font-semibold text-ink truncate">{target.name}</p>
+                        {isTargetCoAdmin && (
+                          <span className="text-[10px] font-semibold text-pine-ink whitespace-nowrap">
+                            Co-admin
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-ink-subtle font-tabular mt-0.5">
+                        {writtenCount === 0 && totalClaims === 0
+                          ? 'No predictions or claims submitted'
+                          : `${writtenCount}/${squareCount} predictions ${isBoardLive ? 'submitted' : 'drafted'}${
+                              totalClaims > 0
+                                ? ` · ${totalClaims} ${totalClaims === 1 ? 'claim' : 'claims'}`
+                                : ' · No claims'
+                            }`}
+                      </p>
+                    </div>
+                  </div>
+
+                  <p className="text-xs sm:text-sm text-ink-muted leading-relaxed">
+                    This permanently deletes <span className="font-semibold text-ink">{target.name}</span>&apos;s
+                    member profile and bingo board from this group.
+                    {isTargetCoAdmin ? ' Their Co-admin access will also be cleared.' : ''}
+                  </p>
+
+                  {removeError && (
+                    <p
+                      role="alert"
+                      className="text-xs text-rose-accent bg-rose-bg border border-rose-line rounded-xl px-3 py-2"
+                    >
+                      {removeError}
+                    </p>
+                  )}
+                </div>
+
+                <div className="px-5 py-3.5 border-t border-line bg-canvas/70 flex items-center justify-end gap-2.5">
+                  <button
+                    type="button"
+                    disabled={removingPlayer}
+                    onClick={() => {
+                      setRemoveTarget(null);
+                      setRemoveError(null);
+                    }}
+                    className="min-h-[40px] px-4 py-2 rounded-xl bg-surface-muted border border-line-strong text-ink text-xs sm:text-sm font-medium hover:border-gold/50 disabled:opacity-50"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={removingPlayer}
+                    onClick={() => void handleConfirmRemove()}
+                    className="min-h-[40px] px-4 py-2 rounded-xl bg-rose-bg border border-rose-line text-rose-accent text-xs sm:text-sm font-semibold hover:bg-rose-bg/80 disabled:opacity-60 inline-flex items-center gap-1.5 whitespace-nowrap"
+                  >
+                    {removingPlayer ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin shrink-0" aria-hidden="true" />
+                        <span>Removing...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Trash2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                        <span>Remove</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            </div>,
+            document.body,
+          );
+        })()}
     </div>
   );
 }

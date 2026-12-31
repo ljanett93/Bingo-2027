@@ -2072,11 +2072,26 @@ export async function restoreCoordinatorPlayer(
   }
 }
 
-export async function removePlayer(roomCode: string, playerId: string): Promise<void> {
+export async function removePlayer(
+  roomCode: string,
+  playerId: string,
+  options?: { clearViceCaptain?: boolean },
+): Promise<void> {
   const database = requireDb();
   const path = `rooms/${roomCode}/players/${playerId}`;
   try {
-    await deleteDoc(doc(database, 'rooms', roomCode, 'players', playerId));
+    const playerRef = doc(database, 'rooms', roomCode, 'players', playerId);
+    if (options?.clearViceCaptain) {
+      const batch = writeBatch(database);
+      batch.update(doc(database, 'rooms', roomCode), {
+        viceCaptainId: null,
+        delegatedToVice: false,
+      });
+      batch.delete(playerRef);
+      await batch.commit();
+      return;
+    }
+    await deleteDoc(playerRef);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
