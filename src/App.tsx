@@ -1443,12 +1443,12 @@ function BingoApp() {
             />
           ) : !activePlayer ? (
             <NotFoundCard
-              title="Board not found"
-              description={`This personal link isn't linked to an active player in ${activeRoom.name}. It may have been removed or withdrawn.`}
-              primaryLabel="Request to Join"
+              title="This profile was removed from the group"
+              description={`This personal link for ${activeRoom.name} is no longer active because the profile was removed from the group.`}
+              primaryLabel="Back to Home"
               onPrimary={() => {
                 setRecentGroups(clearRecentGroupPlayer(activeRoom.code, playerId));
-                navigate(activeRoom.code);
+                goHome();
               }}
             />
           ) : (
@@ -1679,6 +1679,15 @@ function BingoApp() {
             }}
             onSelectAdminItem={handleSelectAdminHubItem}
             onOpenPlayerBoard={(targetId) => navigate(activeRoom.code, targetId)}
+            onPlayerRemoved={(removedId) => {
+              setApprovedPlayers((prev) => prev.filter((p) => p.id !== removedId));
+              setPendingPlayers((prev) => prev.filter((p) => p.id !== removedId));
+              setRejectedPlayers((prev) => prev.filter((p) => p.id !== removedId));
+              setRecentGroups(clearRecentGroupPlayer(activeRoom.code, removedId));
+              if (playerId === removedId) {
+                setPlayer(null);
+              }
+            }}
             onOpenTribunalDispute={(disputeId) => {
               setSelectedDisputeId(disputeId);
               setActiveTab('banter');

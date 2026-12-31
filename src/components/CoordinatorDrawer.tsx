@@ -128,6 +128,7 @@ interface CoordinatorDrawerProps {
   onRefreshAdminSummary?: () => void;
   onSelectAdminItem?: (item: AdminHubItem) => void;
   onOpenPlayerBoard: (playerId: string) => void;
+  onPlayerRemoved?: (playerId: string) => void;
   onOpenTribunalDispute?: (disputeId: string) => void;
   onOpenA3Print?: () => void;
   onStartExportA3: () => void;
@@ -171,6 +172,7 @@ export function CoordinatorDrawer({
   onRefreshAdminSummary,
   onSelectAdminItem,
   onOpenPlayerBoard,
+  onPlayerRemoved,
   onOpenTribunalDispute: _onOpenTribunalDispute,
   onOpenA3Print,
   onStartExportA3,
@@ -404,6 +406,45 @@ export function CoordinatorDrawer({
     () => sortPlayersByNewest(rejectedPlayers),
     [rejectedPlayers],
   );
+  const allGroupMembers = useMemo(() => {
+    const byId = new Map<string, Player>();
+    for (const p of [...approvedPlayers, ...pendingPlayers, ...rejectedPlayers]) {
+      if (!byId.has(p.id)) byId.set(p.id, p);
+    }
+    const list = Array.from(byId.values());
+    list.sort((a, b) => {
+      const aPrimary = isCoordinatorPlayer(a) || a.id === originalCaptainId ? 0 : 1;
+      const bPrimary = isCoordinatorPlayer(b) || b.id === originalCaptainId ? 0 : 1;
+      if (aPrimary !== bPrimary) return aPrimary - bPrimary;
+
+      const aVice = isActiveViceCaptain(room, a.id) ? 0 : 1;
+      const bVice = isActiveViceCaptain(room, b.id) ? 0 : 1;
+      if (aVice !== bVice) return aVice - bVice;
+
+      const nameCmp = a.name.trim().localeCompare(b.name.trim(), undefined, { sensitivity: 'base' });
+      if (nameCmp !== 0) return nameCmp;
+
+      const aWritten = countWritten(a.guesses);
+      const bWritten = countWritten(b.guesses);
+      if (bWritten !== aWritten) return bWritten - aWritten;
+
+      const statusOrder = (s: PlayerStatus) => (s === 'approved' ? 0 : s === 'pending' ? 1 : 2);
+      const statusCmp = statusOrder(a.status) - statusOrder(b.status);
+      if (statusCmp !== 0) return statusCmp;
+
+      return a.id.localeCompare(b.id);
+    });
+    return list;
+  }, [approvedPlayers, pendingPlayers, rejectedPlayers, originalCaptainId, room]);
+
+  const duplicateNameCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const p of allGroupMembers) {
+      const key = p.name.trim().toLowerCase();
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return counts;
+  }, [allGroupMembers]);
   const pendingClaims = useMemo(
     () => collectPendingBingoClaims([...approvedPlayers, ...pendingPlayers]),
     [approvedPlayers, pendingPlayers],
@@ -1953,11 +1994,11 @@ export function CoordinatorDrawer({
                     </div>
                   )}
 
-                  {/* Quick Link Recovery & Card Inspection */}
+                  {/* All Members — View progress, recover links & remove duplicates */}
                   <div className="pt-4 border-t border-line">
                     <div className="flex items-center justify-between gap-2 mb-2.5">
                       <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-subtle font-tabular">
-                        Players · Query, Reject &amp; Recover Link ({sortedApproved.length})
+                        Members · All Profiles ({allGroupMembers.length})
                       </h3>
                       {!currentPlayerId && originalCaptainPlayer && (
                         <button
@@ -1972,85 +2013,141 @@ export function CoordinatorDrawer({
                         </button>
                       )}
                     </div>
-                    {sortedApproved.length === 0 ? (
-                      <p className="text-xs text-ink-subtle py-1">No approved players yet.</p>
+                    {allGroupMembers.length === 0 ? (
+                      <p className="text-xs text-ink-subtle py-1">No members in this group yet.</p>
                     ) : (
                       <ul className="rounded-2xl bg-canvas/60 border border-line divide-y divide-line/80 overflow-hidden">
-                        {sortedApproved.map((player) => {
+                        {allGroupMembers.map((player) => {
                           const isCoord = isCoordinatorPlayer(player);
+                          const isPrimaryAdmin = isCoord || player.id === originalCaptainId;
+                          const isVice = isActiveViceCaptain(room, player.id);
                           const stageInfo = getPlayerBoardStage(player, squareCount);
+                          const writtenCount = stageInfo.writtenCount;
+                          const isDuplicateName =
+                            (duplicateNameCounts.get(player.name.trim().toLowerCase()) ?? 0) > 1;
                           const hasEmail = isValidEmail(player.email);
                           const isCopied = copiedPlayerLinkId === player.id;
                           const isResending = resendingLinkPlayerId === player.id;
+                          const isBusy = busyId === player.id;
                           const rowStatus =
                             resendLinkStatus?.playerId === player.id ? resendLinkStatus : null;
+                          const canInspectBoard =
+                            canReviewBoards &&
+                            player.status !== 'rejected' &&
+                            (stageInfo.stage === 'approved' ||
+                              stageInfo.stage === 'submitted' ||
+                              stageInfo.stage === 'rejected');
                           return (
                             <li
                               key={player.id}
                               className="px-3.5 py-2.5 space-y-2"
                             >
-                              <button
-                                type="button"
-                                disabled={!canReviewBoards || (stageInfo.stage !== 'approved' && stageInfo.stage !== 'submitted' && stageInfo.stage !== 'rejected')}
-                                onClick={() => {
-                                  if (!canReviewBoards) return;
-                                  setActionError(null);
-                                  setActionNote(null);
-                                  setSelectedTribunalSquareIdx(0);
-                                  setRejectingSquareIdx(null);
-                                  setSquareRejectNote('');
-                                  setQueryingSquareIdx(null);
-                                  setSquareQueryNote('');
-                                  setSelectedBoardId(player.id);
-                                }}
-                                className="w-full flex items-center justify-between gap-2.5 text-left rounded-xl transition-colors enabled:hover:text-gold-bright disabled:cursor-default"
-                              >
-                                <div className="flex items-center gap-2.5 min-w-0">
+                              <div className="flex items-center justify-between gap-2">
+                                <button
+                                  type="button"
+                                  disabled={!canInspectBoard}
+                                  onClick={() => {
+                                    if (!canInspectBoard) return;
+                                    setActionError(null);
+                                    setActionNote(null);
+                                    setSelectedTribunalSquareIdx(0);
+                                    setRejectingSquareIdx(null);
+                                    setSquareRejectNote('');
+                                    setQueryingSquareIdx(null);
+                                    setSquareQueryNote('');
+                                    setSelectedBoardId(player.id);
+                                  }}
+                                  className="min-w-0 flex-1 flex items-center gap-2.5 text-left rounded-xl transition-colors enabled:hover:text-gold-bright disabled:cursor-default"
+                                >
                                   <PlayerAvatar
                                     name={player.name}
                                     photoUrl={player.photoUrl}
                                     size="xs"
                                   />
-                                  <span className="text-sm font-medium text-ink truncate">
-                                    {player.name}
-                                  </span>
-                                  {isCoord && (
-                                    <span className="text-[10px] font-semibold text-gold-bright whitespace-nowrap shrink-0">
-                                      Admin
-                                    </span>
-                                  )}
-                                  {isActiveViceCaptain(room, player.id) && (
-                                    <span className="text-[10px] font-semibold text-pine-ink whitespace-nowrap shrink-0">
-                                      Co-admin
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="shrink-0 text-[10px] font-tabular">
-                                  {stageInfo.stage === 'approved' ? (
-                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-gold-soft border border-gold/55 text-gold-bright font-semibold whitespace-nowrap">
-                                      <Check className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-                                      <span>Live</span>
-                                    </span>
-                                  ) : stageInfo.stage === 'submitted' ? (
-                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-gold-soft border border-gold/55 text-gold-bright font-semibold whitespace-nowrap">
-                                      <Check className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-                                      <span>Live</span>
-                                    </span>
-                                  ) : stageInfo.stage === 'ready_to_submit' ? (
-                                    <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-pine-soft/80 border border-pine-line text-pine-ink font-semibold whitespace-nowrap">
-                                      Ready to submit
-                                    </span>
-                                  ) : stageInfo.stage === 'rejected' ? (
-                                    <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-rose-bg border border-rose-line text-rose-accent font-semibold whitespace-nowrap">
-                                      Needs tweak
-                                    </span>
-                                  ) : (
-                                    <span className="text-ink-subtle font-medium whitespace-nowrap">
-                                      {stageInfo.label}
-                                    </span>
-                                  )}
-                                </div>
-                              </button>
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                      <span className="text-sm font-medium text-ink truncate">
+                                        {player.name}
+                                      </span>
+                                      {isPrimaryAdmin && (
+                                        <span className="text-[10px] font-semibold text-gold-bright whitespace-nowrap shrink-0">
+                                          Admin
+                                        </span>
+                                      )}
+                                      {!isPrimaryAdmin && isVice && (
+                                        <span className="text-[10px] font-semibold text-pine-ink whitespace-nowrap shrink-0">
+                                          Co-admin
+                                        </span>
+                                      )}
+                                      {isDuplicateName && (
+                                        <span className="px-1.5 py-0.5 rounded bg-amber-bg border border-amber-line text-[9px] font-semibold text-amber-ink leading-none whitespace-nowrap shrink-0">
+                                          Duplicate
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="flex items-center gap-1.5 flex-wrap mt-0.5 text-[11px] font-tabular">
+                                      <span
+                                        className={
+                                          writtenCount === 0
+                                            ? 'text-ink-subtle font-medium'
+                                            : 'text-ink-muted font-medium'
+                                        }
+                                      >
+                                        {writtenCount}/{squareCount} written
+                                      </span>
+                                      <span className="text-ink-subtle/60" aria-hidden="true">·</span>
+                                      {player.status === 'rejected' ? (
+                                        <span className="text-rose-accent font-semibold">
+                                          Removed/Declined
+                                        </span>
+                                      ) : player.status === 'pending' ? (
+                                        <span className="text-amber-ink font-semibold">
+                                          Pending join
+                                        </span>
+                                      ) : stageInfo.stage === 'approved' || stageInfo.stage === 'submitted' ? (
+                                        <span className="text-gold-bright font-semibold">
+                                          Live · Active
+                                        </span>
+                                      ) : stageInfo.stage === 'ready_to_submit' ? (
+                                        <span className="text-pine-ink font-semibold">
+                                          Ready to submit
+                                        </span>
+                                      ) : stageInfo.stage === 'rejected' ? (
+                                        <span className="text-rose-accent font-semibold">
+                                          Needs tweak
+                                        </span>
+                                      ) : stageInfo.stage === 'draft' ? (
+                                        <span className="text-ink-muted font-medium">
+                                          Draft
+                                        </span>
+                                      ) : (
+                                        <span className="text-ink-subtle font-medium">
+                                          Not started
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                </button>
+
+                                {!isPrimaryAdmin && (
+                                  <button
+                                    type="button"
+                                    disabled={removingPlayer || isBusy}
+                                    onClick={() => {
+                                      setActionError(null);
+                                      setRemoveError(null);
+                                      setRemoveTarget(player);
+                                    }}
+                                    aria-label={`Remove ${player.name} (${writtenCount}/${squareCount} written)`}
+                                    title={`Remove ${player.name} (${writtenCount}/${squareCount} written)`}
+                                    className="min-h-[34px] px-2.5 py-1.5 rounded-xl bg-rose-bg/70 border border-rose-line/80 text-rose-accent hover:bg-rose-bg hover:border-rose-accent/80 disabled:opacity-45 transition-colors inline-flex items-center gap-1 text-[11px] font-semibold shrink-0 whitespace-nowrap"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                    <span>Remove</span>
+                                  </button>
+                                )}
+                              </div>
+
                               <div className="flex flex-wrap items-center justify-between gap-2 pl-8">
                                 <div className="flex items-center gap-1.5 flex-wrap">
                                   <button
@@ -2093,21 +2190,19 @@ export function CoordinatorDrawer({
                                       </>
                                     )}
                                   </button>
-                                  {canApproveMembers && !isCoord && player.id !== originalCaptainId && (
+                                  {player.status !== 'approved' && canApproveMembers && (
                                     <button
                                       type="button"
-                                      disabled={removingPlayer}
-                                      onClick={() => {
-                                        setActionError(null);
-                                        setRemoveError(null);
-                                        setRemoveTarget(player);
-                                      }}
-                                      aria-label={`Remove ${player.name}`}
-                                      title={`Remove ${player.name} from group`}
-                                      className="min-h-[28px] px-2 py-1 rounded-lg bg-surface-muted/60 border border-line text-[11px] font-medium text-ink-subtle hover:text-rose-accent hover:border-rose-line hover:bg-rose-bg/50 disabled:opacity-45 transition-colors inline-flex items-center gap-1 whitespace-nowrap"
+                                      disabled={isBusy}
+                                      onClick={() => void handleStatusChange(player, 'approved')}
+                                      className="min-h-[28px] px-2 py-1 rounded-lg bg-gold text-gold-ink text-[11px] font-semibold hover:bg-gold-hover disabled:opacity-60 inline-flex items-center gap-1 whitespace-nowrap"
                                     >
-                                      <Trash2 className="w-3 h-3 shrink-0" aria-hidden="true" />
-                                      <span>Remove</span>
+                                      {isBusy ? (
+                                        <Loader2 className="w-3 h-3 animate-spin shrink-0" aria-hidden="true" />
+                                      ) : (
+                                        <Check className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                      )}
+                                      <span>Activate</span>
                                     </button>
                                   )}
                                 </div>
@@ -3802,6 +3897,8 @@ export function CoordinatorDrawer({
           const totalClaims = confirmedClaims + pendingClaimsCount;
           const isTargetCoAdmin = isActiveViceCaptain(room, target.id);
           const isBoardLive = Boolean(target.boardLocked);
+          const hasSameNameSibling =
+            (duplicateNameCounts.get(target.name.trim().toLowerCase()) ?? 0) > 1;
           const handleConfirmRemove = async () => {
             setRemovingPlayer(true);
             setRemoveError(null);
@@ -3809,12 +3906,13 @@ export function CoordinatorDrawer({
               await removePlayer(room.code, target.id, {
                 clearViceCaptain: isTargetCoAdmin,
               });
+              onPlayerRemoved?.(target.id);
               if (selectedBoardId === target.id) setSelectedBoardId(null);
               if (selectedViceId === target.id) setSelectedViceId('');
               if (resendLinkStatus?.playerId === target.id) setResendLinkStatus(null);
               setRemoveTarget(null);
               onRefreshAdminSummary?.();
-              onCelebrate(`Removed ${target.name} from group`);
+              onCelebrate(`Removed ${target.name} from ${room.name}.`);
             } catch (err) {
               setRemoveError(formatFirestoreUserMessage(err));
             } finally {
@@ -3839,13 +3937,15 @@ export function CoordinatorDrawer({
                 className="absolute inset-0 bg-black/75 backdrop-blur-xs"
               />
               <div className="relative w-full sm:max-w-sm bg-surface border border-line-strong rounded-t-3xl sm:rounded-2xl overflow-hidden animate-sheet-up">
-                <div className="px-5 pt-4 pb-3 border-b border-line flex items-center justify-between gap-3">
+                <div className="px-5 pt-4 pb-3 border-b border-line flex items-start justify-between gap-3">
                   <h2
                     id="remove-member-title"
-                    className="text-lg font-bold text-ink flex items-center gap-2"
+                    className="text-base sm:text-lg font-bold text-ink leading-snug flex items-start gap-2 min-w-0"
                   >
-                    <Trash2 className="w-5 h-5 text-rose-accent shrink-0" aria-hidden="true" />
-                    <span>Remove member?</span>
+                    <Trash2 className="w-5 h-5 text-rose-accent shrink-0 mt-0.5" aria-hidden="true" />
+                    <span className="break-words">
+                      Remove {target.name} ({writtenCount}/{squareCount} written) from {room.name}?
+                    </span>
                   </h2>
                   <button
                     type="button"
@@ -3855,7 +3955,7 @@ export function CoordinatorDrawer({
                       setRemoveError(null);
                     }}
                     aria-label="Close"
-                    className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-ink-muted hover:text-ink hover:bg-surface-muted disabled:opacity-45"
+                    className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-ink-muted hover:text-ink hover:bg-surface-muted disabled:opacity-45 shrink-0"
                   >
                     <X className="w-4 h-4" aria-hidden="true" />
                   </button>
@@ -3875,19 +3975,22 @@ export function CoordinatorDrawer({
                       </div>
                       <p className="text-xs text-ink-subtle font-tabular mt-0.5">
                         {writtenCount === 0 && totalClaims === 0
-                          ? 'No predictions or claims submitted'
-                          : `${writtenCount}/${squareCount} predictions ${isBoardLive ? 'submitted' : 'drafted'}${
+                          ? `0/${squareCount} written · Not started`
+                          : `${writtenCount}/${squareCount} written · ${isBoardLive ? 'Live' : 'Draft'}${
                               totalClaims > 0
                                 ? ` · ${totalClaims} ${totalClaims === 1 ? 'claim' : 'claims'}`
-                                : ' · No claims'
+                                : ''
                             }`}
                       </p>
                     </div>
                   </div>
 
                   <p className="text-xs sm:text-sm text-ink-muted leading-relaxed">
-                    This permanently deletes <span className="font-semibold text-ink">{target.name}</span>&apos;s
-                    member profile and bingo board from this group.
+                    This permanently deletes this specific profile and its board from{' '}
+                    <span className="font-semibold text-ink">{room.name}</span>.
+                    {hasSameNameSibling
+                      ? ` Your other ${target.name} profile will not be affected.`
+                      : ''}
                     {isTargetCoAdmin ? ' Their Co-admin access will also be cleared.' : ''}
                   </p>
 
@@ -3917,17 +4020,17 @@ export function CoordinatorDrawer({
                     type="button"
                     disabled={removingPlayer}
                     onClick={() => void handleConfirmRemove()}
-                    className="min-h-[40px] px-4 py-2 rounded-xl bg-rose-bg border border-rose-line text-rose-accent text-xs sm:text-sm font-semibold hover:bg-rose-bg/80 disabled:opacity-60 inline-flex items-center gap-1.5 whitespace-nowrap"
+                    className="min-h-[40px] px-4 py-2 rounded-xl bg-rose-accent text-canvas text-xs sm:text-sm font-semibold hover:opacity-90 disabled:opacity-60 inline-flex items-center gap-1.5 whitespace-nowrap"
                   >
                     {removingPlayer ? (
                       <>
                         <Loader2 className="w-4 h-4 animate-spin shrink-0" aria-hidden="true" />
-                        <span>Removing...</span>
+                        <span>Deleting...</span>
                       </>
                     ) : (
                       <>
                         <Trash2 className="w-4 h-4 shrink-0" aria-hidden="true" />
-                        <span>Remove</span>
+                        <span>Delete Member</span>
                       </>
                     )}
                   </button>
