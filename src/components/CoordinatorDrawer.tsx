@@ -17,6 +17,7 @@ import {
   LockOpen,
   Mail,
   MessageSquare,
+  Pencil,
   Printer,
   RotateCcw,
   Settings,
@@ -45,6 +46,7 @@ import {
   bulkApprovePendingReplacements,
   bulkApproveSubmittedBoards,
   bulkConfirmBingoClaims,
+  clearSquareFactCheckFlag,
   confirmBingoSquare,
   delegateToViceCaptain,
   finaliseRoomGame,
@@ -507,11 +509,28 @@ export function CoordinatorDrawer({
     [pendingRejections],
   );
 
+  const aiFlaggedPlayers = useMemo(() => {
+    const out: Array<{ player: Player; flagCount: number; firstSquareIdx: number }> = [];
+    for (const p of [...approvedPlayers, ...pendingPlayers]) {
+      const flags = p.factCheckFlags ?? [];
+      if (flags.length > 0) {
+        const idx = p.guesses.findIndex((g) => g.id === flags[0].squareId);
+        out.push({ player: p, flagCount: flags.length, firstSquareIdx: idx >= 0 ? idx : 0 });
+      }
+    }
+    return out;
+  }, [approvedPlayers, pendingPlayers]);
+  const aiFlaggedCount = useMemo(
+    () => aiFlaggedPlayers.reduce((sum, item) => sum + item.flagCount, 0),
+    [aiFlaggedPlayers],
+  );
+
   const reviewBoardsBadgeCount =
     pendingClaims.length +
     pendingReplacements.length +
     pendingQueriesCount +
-    pendingRejectionsCount;
+    pendingRejectionsCount +
+    aiFlaggedCount;
   const approvalsBadgeCount = pendingJoinRequests.length;
   void adminTab;
 
@@ -847,6 +866,21 @@ export function CoordinatorDrawer({
     }
   };
 
+  const handleClearSquareAiFlag = async (player: Player, squareIdx: number, squareId: string) => {
+    setSquareReviewBusyIdx(squareIdx);
+    setActionError(null);
+    setActionNote(null);
+    try {
+      await clearSquareFactCheckFlag(room.code, player, squareId);
+      setActionNote(`Cleared automated-check flag on square ${String(squareIdx + 1).padStart(2, '0')} for ${player.name}.`);
+      onCelebrate(`Cleared flag on square ${String(squareIdx + 1).padStart(2, '0')}!`);
+    } catch (err) {
+      setActionError(formatFirestoreUserMessage(err));
+    } finally {
+      setSquareReviewBusyIdx(null);
+    }
+  };
+
   const handleRejectReviewSquare = async (
     player: Player,
     squareIdx: number,
@@ -867,17 +901,18 @@ export function CoordinatorDrawer({
       setSquareRejectNote('');
       if (clearedBoardRejection) {
         setActionNote(
-          `Updated square ${String(squareIdx + 1).padStart(2, '0')} to Rejected and removed the whole-board Rejected stamp (${player.name} is now in Submitted · Awaiting review).`,
+          `Updated square ${String(squareIdx + 1).padStart(2, '0')} to Rejected / Needs Edit and removed the whole-board Rejected stamp.`,
         );
       } else if (reopenedApprovedBoard) {
         setActionNote(
-          `Marked square ${String(squareIdx + 1).padStart(2, '0')} as Rejected and moved ${player.name}'s board back to Submitted · Awaiting review.`,
+          `Marked square ${String(squareIdx + 1).padStart(2, '0')} as Rejected / Needs Edit. The player can now edit and resubmit this square.`,
         );
       } else {
         setActionNote(
-          `Flagged square ${String(squareIdx + 1).padStart(2, '0')} as Rejected. Keep reviewing or tap "Finish Review & Return Flagged Squares" when done.`,
+          `Marked square ${String(squareIdx + 1).padStart(2, '0')} as Rejected / Needs Edit. The player can now edit and resubmit this square.`,
         );
       }
+      onCelebrate(`Square ${String(squareIdx + 1).padStart(2, '0')} marked Needs Edit for ${player.name}.`);
     } catch (err) {
       setActionError(formatFirestoreUserMessage(err));
     } finally {
@@ -1078,18 +1113,25 @@ export function CoordinatorDrawer({
     player: Player,
     squareIndex: number,
     reason?: string,
+    options?: { skipBanter?: boolean },
   ) => {
     const key = `${player.id}:${squareIndex}`;
     setClaimBusyKey(key);
     setActionError(null);
     setActionNote(null);
     try {
-      await returnSquareToOpen(room.code, player, squareIndex, reason);
+      await returnSquareToOpen(room.code, player, squareIndex, reason, options);
       if (returningClaimKey === key) {
         setReturningClaimKey(null);
         setReturnReason('');
       }
-      setActionNote(`Sent square ${String(squareIndex + 1).padStart(2, '0')} back to open for ${player.name}.`);
+      const msg = options?.skipBanter
+        ? `Reverted achieved mark on square ${String(squareIndex + 1).padStart(2, '0')} for ${player.name}.`
+        : `Sent square ${String(squareIndex + 1).padStart(2, '0')} back to open for ${player.name}.`;
+      setActionNote(msg);
+      if (options?.skipBanter) {
+        onCelebrate(msg);
+      }
     } catch (err) {
       setActionError(formatFirestoreUserMessage(err));
     } finally {
@@ -1698,13 +1740,40 @@ export function CoordinatorDrawer({
               {/* SINGLE UNIFIED ADMIN PAGE */}
               {!selectedBoardPlayer && !showGroupSettings && (
                 <>
-                  {/* Compact strip — ONLY shown when there are active queries, rejections, or flagged claims */}
-                  {(pendingQueriesCount > 0 || pendingRejectionsCount > 0 || pendingClaims.length > 0) && (
+                  {/* Compact strip — ONLY shown when there are active queries, rejections, AI flags, or flagged claims */}
+                  {(pendingQueriesCount > 0 || pendingRejectionsCount > 0 || aiFlaggedCount > 0 || pendingClaims.length > 0) && (
                     <section
-                      aria-label="Active queries, rejections, and flagged claims"
+                      aria-label="Active queries, rejections, AI flags, and flagged claims"
                       className="rounded-2xl bg-canvas/75 border border-line p-2.5"
                     >
                       <div className="flex flex-wrap gap-1.5">
+                        {aiFlaggedCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const first = aiFlaggedPlayers[0];
+                              if (!first) return;
+                              setActionError(null);
+                              setActionNote(null);
+                              setSelectedTribunalSquareIdx(first.firstSquareIdx);
+                              setRejectingSquareIdx(null);
+                              setSquareRejectNote('');
+                              setQueryingSquareIdx(null);
+                              setSquareQueryNote('');
+                              setSelectedBoardId(first.player.id);
+                            }}
+                            className="flex-1 min-w-[110px] min-h-[38px] px-2.5 py-1.5 rounded-xl bg-surface/85 border border-amber-400/75 hover:border-amber-400 transition-colors flex items-center justify-between gap-1.5"
+                          >
+                            <span className="flex items-center gap-1 min-w-0">
+                              <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" aria-hidden="true" />
+                              <span className="text-[11px] font-medium text-amber-ink truncate">AI Flagged</span>
+                            </span>
+                            <span className="text-xs font-bold font-tabular text-amber-ink shrink-0">
+                              {aiFlaggedCount}
+                            </span>
+                          </button>
+                        )}
+
                         {pendingQueriesCount > 0 && (
                           <button
                             type="button"
@@ -1767,7 +1836,7 @@ export function CoordinatorDrawer({
                           >
                             <span className="flex items-center gap-1 min-w-0">
                               <Sparkles className="w-3.5 h-3.5 text-gold-bright shrink-0" aria-hidden="true" />
-                              <span className="text-[11px] font-medium text-ink-muted truncate">Flagged</span>
+                              <span className="text-[11px] font-medium text-ink-muted truncate">Claims</span>
                             </span>
                             <span className="text-xs font-bold font-tabular text-gold-bright shrink-0">
                               {pendingClaims.length}
@@ -2105,9 +2174,15 @@ export function CoordinatorDrawer({
                                           Pending join
                                         </span>
                                       ) : stageInfo.stage === 'approved' || stageInfo.stage === 'submitted' ? (
-                                        <span className="text-gold-bright font-semibold">
-                                          Live · Active
-                                        </span>
+                                        stageInfo.label === 'Live · Flagged' ? (
+                                          <span className="text-amber-ink font-semibold">
+                                            Live · Flagged ({player.factCheckFlags?.length ?? 0})
+                                          </span>
+                                        ) : (
+                                          <span className="text-gold-bright font-semibold">
+                                            Live · Active
+                                          </span>
+                                        )
                                       ) : stageInfo.stage === 'ready_to_submit' ? (
                                         <span className="text-pine-ink font-semibold">
                                           Ready to submit
@@ -2125,6 +2200,16 @@ export function CoordinatorDrawer({
                                           Not started
                                         </span>
                                       )}
+                                      {stageInfo.stage !== 'approved' &&
+                                        stageInfo.stage !== 'submitted' &&
+                                        (player.factCheckFlags?.length ?? 0) > 0 && (
+                                          <>
+                                            <span className="text-ink-subtle/60" aria-hidden="true">·</span>
+                                            <span className="text-amber-ink font-semibold">
+                                              {player.factCheckFlags?.length} AI flagged
+                                            </span>
+                                          </>
+                                        )}
                                     </div>
                                   </div>
                                 </button>
@@ -2264,6 +2349,20 @@ export function CoordinatorDrawer({
                               <Ban className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
                               <span>Rejected · Amending squares clears stamp</span>
                             </span>
+                          ) : reviewSummary.rejected > 0 ? (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-rose-bg border border-rose-line text-[10px] font-semibold text-rose-accent whitespace-nowrap">
+                              <AlertTriangle className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                              <span>
+                                {reviewSummary.rejected} {reviewSummary.rejected === 1 ? 'square needs edit' : 'squares need edit'}
+                              </span>
+                            </span>
+                          ) : (selectedBoardPlayer.factCheckFlags?.length ?? 0) > 0 ? (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-bg border border-amber-400/75 text-[10px] font-semibold text-amber-ink whitespace-nowrap">
+                              <AlertTriangle className="w-2.5 h-2.5 shrink-0 text-amber-400" aria-hidden="true" />
+                              <span>
+                                Live · Flagged ({selectedBoardPlayer.factCheckFlags?.length})
+                              </span>
+                            </span>
                           ) : isBoardAlreadyApproved ? (
                             <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-gold-soft border border-gold/55 text-[10px] font-semibold text-gold-bright whitespace-nowrap">
                               <Check className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
@@ -2322,7 +2421,13 @@ export function CoordinatorDrawer({
                                     <p className={`text-sm leading-snug break-words flex-1 min-w-0 ${hasText ? 'text-ink' : 'text-ink-subtle italic'}`}>
                                       {hasText ? guess.text : 'Blank square'}
                                     </p>
-                                    <div className="flex items-center gap-1.5 shrink-0">
+                                    <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+                                      {getGuessStatus(guess) === 'confirmed' && (
+                                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-gold-soft border border-gold/65 text-[10px] font-semibold text-gold-bright whitespace-nowrap">
+                                          <Sparkles className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                                          <span>Achieved</span>
+                                        </span>
+                                      )}
                                       {sqReviewStatus === 'approved' && (
                                         <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-pine-soft/85 border border-pine-line text-[10px] font-semibold text-pine-ink whitespace-nowrap">
                                           <Check className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
@@ -2338,7 +2443,7 @@ export function CoordinatorDrawer({
                                       {sqReviewStatus === 'rejected' && (
                                         <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-rose-bg border border-rose-line text-[10px] font-semibold text-rose-accent whitespace-nowrap">
                                           <Ban className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-                                          <span>Rejected</span>
+                                          <span>Needs Edit</span>
                                         </span>
                                       )}
                                       {sqReviewStatus === 'tribunal' && (
@@ -2346,7 +2451,13 @@ export function CoordinatorDrawer({
                                           <span>Flagged (legacy)</span>
                                         </span>
                                       )}
-                                      {sqReviewStatus === 'pending' && hasText && (
+                                      {flag && (
+                                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-bg border border-amber-400/75 text-[10px] font-semibold text-amber-ink whitespace-nowrap">
+                                          <AlertTriangle className="w-2.5 h-2.5 shrink-0 text-amber-400" aria-hidden="true" />
+                                          <span>AI Flag</span>
+                                        </span>
+                                      )}
+                                      {sqReviewStatus === 'pending' && hasText && !flag && (
                                         <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-surface-muted border border-line text-[10px] font-medium text-ink-subtle whitespace-nowrap">
                                           Pending
                                         </span>
@@ -2401,29 +2512,91 @@ export function CoordinatorDrawer({
                               Current: {selectedSquareStatus === 'tribunal' ? 'Flagged' : selectedSquareStatus}
                             </span>
                           </div>
-                          <div className="grid grid-cols-3 gap-2">
+                          {selectedGuess && getGuessStatus(selectedGuess) === 'confirmed' && (
                             <button
                               type="button"
-                              disabled={isBusy || isSelectedSqBusy || selectedSquareStatus === 'approved'}
+                              disabled={
+                                isBusy ||
+                                claimBusyKey === `${selectedBoardPlayer.id}:${selectedTribunalSquareIdx}`
+                              }
                               onClick={() =>
-                                void handleApproveReviewSquare(
+                                void handleReturnSquare(
                                   selectedBoardPlayer,
                                   selectedTribunalSquareIdx,
+                                  undefined,
+                                  { skipBanter: true },
                                 )
                               }
-                              className="min-h-[40px] px-2.5 py-2 rounded-xl bg-pine-soft/90 border border-pine-line text-pine-ink text-xs font-semibold hover:bg-pine-soft disabled:opacity-50 transition-colors inline-flex items-center justify-center gap-1.5"
+                              className="w-full min-h-[38px] px-3 py-1.5 rounded-xl bg-gold-soft/80 border border-gold/60 text-gold-bright text-xs font-semibold hover:bg-gold hover:text-gold-ink disabled:opacity-55 transition-colors inline-flex items-center justify-center gap-1.5"
                             >
-                              {isSelectedSqBusy ? (
+                              {claimBusyKey ===
+                              `${selectedBoardPlayer.id}:${selectedTribunalSquareIdx}` ? (
                                 <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
                               ) : (
-                                <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                <RotateCcw className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                               )}
-                              <span>
-                                {selectedSquareStatus === 'queried' || selectedSquareStatus === 'rejected'
-                                  ? 'Clear Flag'
-                                  : 'OK / Clear'}
-                              </span>
+                              <span>Undo Achieved (Mark Unhit)</span>
                             </button>
+                          )}
+
+                          {(() => {
+                            const selectedAiFlag = selectedGuess
+                              ? selectedBoardPlayer.factCheckFlags?.find(
+                                  (f) => f.squareId === selectedGuess.id,
+                                )
+                              : undefined;
+                            return (
+                              <>
+                                {selectedAiFlag && (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy || isSelectedSqBusy}
+                                    onClick={() =>
+                                      void handleClearSquareAiFlag(
+                                        selectedBoardPlayer,
+                                        selectedTribunalSquareIdx,
+                                        selectedAiFlag.squareId,
+                                      )
+                                    }
+                                    className="w-full min-h-[36px] px-3 py-1.5 rounded-xl bg-amber-bg border border-amber-400/75 text-amber-ink text-xs font-semibold hover:bg-amber-bg/75 disabled:opacity-55 transition-colors inline-flex items-center justify-center gap-1.5"
+                                  >
+                                    {isSelectedSqBusy ? (
+                                      <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
+                                    ) : (
+                                      <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                    )}
+                                    <span>Clear AI Flag</span>
+                                  </button>
+                                )}
+                                <div className="grid grid-cols-3 gap-2">
+                                  <button
+                                    type="button"
+                                    disabled={
+                                      isBusy ||
+                                      isSelectedSqBusy ||
+                                      (selectedSquareStatus === 'approved' && !selectedAiFlag)
+                                    }
+                                    onClick={() =>
+                                      void handleApproveReviewSquare(
+                                        selectedBoardPlayer,
+                                        selectedTribunalSquareIdx,
+                                      )
+                                    }
+                                    className="min-h-[40px] px-2.5 py-2 rounded-xl bg-pine-soft/90 border border-pine-line text-pine-ink text-xs font-semibold hover:bg-pine-soft disabled:opacity-50 transition-colors inline-flex items-center justify-center gap-1.5"
+                                  >
+                                    {isSelectedSqBusy ? (
+                                      <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
+                                    ) : (
+                                      <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                    )}
+                                    <span>
+                                      {selectedSquareStatus === 'queried' ||
+                                      selectedSquareStatus === 'rejected' ||
+                                      Boolean(selectedAiFlag)
+                                        ? 'Clear Flag'
+                                        : 'OK / Clear'}
+                                    </span>
+                                  </button>
                             <button
                               type="button"
                               disabled={isBusy || isSelectedSqBusy || isSelf}
@@ -2448,7 +2621,7 @@ export function CoordinatorDrawer({
                             </button>
                             <button
                               type="button"
-                              disabled={isBusy || isSelectedSqBusy || isSelf}
+                              disabled={isBusy || isSelectedSqBusy}
                               onClick={() => {
                                 setQueryingSquareIdx(null);
                                 setSquareQueryNote('');
@@ -2469,6 +2642,27 @@ export function CoordinatorDrawer({
                               <span>Reject</span>
                             </button>
                           </div>
+                              </>
+                            );
+                          })()}
+
+                          {selectedSquareStatus !== 'rejected' && (
+                            <button
+                              type="button"
+                              disabled={isBusy || isSelectedSqBusy}
+                              onClick={() =>
+                                void handleRejectReviewSquare(
+                                  selectedBoardPlayer,
+                                  selectedTribunalSquareIdx,
+                                  'Unlocked by Admin for edit',
+                                )
+                              }
+                              className="w-full min-h-[36px] px-3 py-1.5 rounded-xl bg-canvas border border-line-strong text-ink-muted hover:text-gold-bright hover:border-gold/60 disabled:opacity-50 transition-colors inline-flex items-center justify-center gap-1.5 text-xs font-semibold"
+                            >
+                              <Pencil className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                              <span>Unlock Square for Edit</span>
+                            </button>
+                          )}
 
                           {queryingSquareIdx === selectedTribunalSquareIdx && (
                             <div className="pt-2 border-t border-line space-y-2">

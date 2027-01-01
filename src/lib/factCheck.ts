@@ -521,7 +521,7 @@ export function findAutomatedBoardSanityIssues(predictions: string[]): FactCheck
       issues.push({
         squareId,
         text: raw,
-        reason: 'Too short or missing words — write a clear prediction people can check.',
+        reason: 'Unclear wording — make it specific and checkable.',
       });
       continue;
     }
@@ -529,7 +529,7 @@ export function findAutomatedBoardSanityIssues(predictions: string[]): FactCheck
       issues.push({
         squareId,
         text: raw,
-        reason: 'Please remove links or URLs from your bingo square.',
+        reason: 'Contains a link — rewrite as a plain prediction.',
       });
       continue;
     }
@@ -537,7 +537,7 @@ export function findAutomatedBoardSanityIssues(predictions: string[]): FactCheck
       issues.push({
         squareId,
         text: raw,
-        reason: 'Looks like repeated spam characters — write a real prediction.',
+        reason: 'Unclear wording — looks like repeated characters.',
       });
       continue;
     }
@@ -545,7 +545,7 @@ export function findAutomatedBoardSanityIssues(predictions: string[]): FactCheck
       issues.push({
         squareId,
         text: raw,
-        reason: 'Looks like a placeholder — make it a specific, checkable prediction.',
+        reason: 'Uncheckable placeholder — add a specific event.',
       });
       continue;
     }
@@ -555,7 +555,7 @@ export function findAutomatedBoardSanityIssues(predictions: string[]): FactCheck
       issues.push({
         squareId,
         text: raw,
-        reason: `Duplicate of Square ${String(prevIdx + 1).padStart(2, '0')} — make each square unique.`,
+        reason: `Duplicate of Square ${String(prevIdx + 1).padStart(2, '0')}.`,
       });
     } else {
       seen.set(norm, i);
@@ -566,17 +566,33 @@ export function findAutomatedBoardSanityIssues(predictions: string[]): FactCheck
 }
 
 /**
- * Full automated submission check: deterministic rules first, then AI past-event / sanity check.
+ * Full automated submission check: only blank squares are hard blockers.
+ * Deterministic rules (duplicate, unclear, placeholder, URL) and AI past-event
+ * flags are returned as soft flags so players can Edit, Submit Anyway, or Ask Admin.
  * Fails open on AI network errors so players are never blocked behind a wait.
  */
 export async function runAutomatedSubmissionCheck(
   predictions: string[],
 ): Promise<AutomatedSubmissionCheckResult> {
-  const hardErrors = findAutomatedBoardSanityIssues(predictions);
-  if (hardErrors.length > 0) {
-    return { passed: false, hardErrors, flags: [] };
+  const sanityIssues = findAutomatedBoardSanityIssues(predictions);
+  const blankErrors = sanityIssues.filter((issue) => issue.text === '(Blank square)');
+  const ruleFlags = sanityIssues.filter((issue) => issue.text !== '(Blank square)');
+  if (blankErrors.length > 0) {
+    return { passed: false, hardErrors: blankErrors, flags: ruleFlags };
   }
-  const flags = await checkPredictionsForPastEvents(predictions);
+  const aiFlags = await checkPredictionsForPastEvents(predictions);
+  const mergedBySquare = new Map<string, FactCheckFlag>();
+  for (const flag of ruleFlags) {
+    mergedBySquare.set(flag.squareId, flag);
+  }
+  for (const flag of aiFlags) {
+    if (!mergedBySquare.has(flag.squareId)) {
+      mergedBySquare.set(flag.squareId, flag);
+    }
+  }
+  const flags = SQUARE_IDS.map((id) => mergedBySquare.get(id)).filter(
+    (item): item is FactCheckFlag => Boolean(item),
+  );
   return {
     passed: flags.length === 0,
     hardErrors: [],

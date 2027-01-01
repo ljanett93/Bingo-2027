@@ -748,7 +748,7 @@ service cloud.firestore {
         )
         || (
           ('reviewStatus' in prevG)
-          && prevG.reviewStatus == 'queried'
+          && prevG.reviewStatus in ['queried', 'rejected']
           && ('reviewStatus' in nextG)
           && nextG.reviewStatus == 'pending'
           && nextG.text.size() >= 1
@@ -1083,12 +1083,13 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && roomExists(roomCode)
           && (
-            // Action 1: Player edits predictions (when room and board are unlocked), submits/withdraws bingo claims, runs forced single-square replacements, or Group Captain confirms/returns/approves squares.
+            // Action 1: Player edits predictions (when room and board are unlocked), saves soft submission check flags, submits/withdraws bingo claims, runs forced single-square replacements, or Group Captain confirms/returns/approves/clears flags on squares.
             (
               existing().status in ['pending', 'approved']
-              && incoming().diff(existing()).affectedKeys().hasOnly(['guesses'])
+              && incoming().diff(existing()).affectedKeys().hasOnly(['guesses', 'factCheckFlags'])
               && (
                 (getRoom(roomCode).locked == false && !isBoardLocked(existing()))
+                || !('guesses' in incoming().diff(existing()).affectedKeys())
                 || guessLockedEditAllowed(incoming().guesses, existing().guesses)
               )
             )
@@ -1295,7 +1296,7 @@ service cloud.firestore {
               )
               && hasNoFactCheckFlags(incoming())
             )
-            // Action 13: Group Admin or Co-admin unconfirms an approved board (or amends a square on an approved board) back to Submitted / Awaiting review.
+            // Action 13: Group Admin or Co-admin unconfirms an approved board (or amends a square / clears an AI flag on an approved board) back to Submitted / Awaiting review.
             || (
               existing().status in ['pending', 'approved']
               && isBoardLocked(existing())
@@ -1304,7 +1305,8 @@ service cloud.firestore {
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'guesses',
                 'captainApproved',
-                'captainApprovedAt'
+                'captainApprovedAt',
+                'factCheckFlags'
               ])
               && (
                 !('guesses' in incoming().diff(existing()).affectedKeys())

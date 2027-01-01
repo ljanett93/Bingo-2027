@@ -491,9 +491,20 @@ export function isPlayerBoardSubmitted(
 }
 
 export function isPlayerBoardApproved(
-  player: Pick<Player, 'boardStatus' | 'boardLocked' | 'captainApproved'>,
+  player: Pick<Player, 'boardStatus' | 'boardLocked' | 'captainApproved'> & {
+    guesses?: Guess[];
+  },
 ): boolean {
-  return isPlayerBoardSubmitted(player) && player.boardStatus !== 'rejected';
+  if (!isPlayerBoardSubmitted(player) || player.boardStatus === 'rejected') {
+    return false;
+  }
+  if (
+    player.guesses &&
+    player.guesses.some((g) => g.reviewStatus === 'rejected' || g.reviewStatus === 'queried')
+  ) {
+    return false;
+  }
+  return true;
 }
 
 export function isPlayerBoardAwaitingReview(
@@ -502,8 +513,14 @@ export function isPlayerBoardAwaitingReview(
   return false;
 }
 
+export function hasActiveFactCheckFlags(
+  player: Pick<Player, 'factCheckFlags'> | null | undefined,
+): boolean {
+  return Boolean(player?.factCheckFlags && player.factCheckFlags.length > 0);
+}
+
 export function getPlayerBoardStage(
-  player: Pick<Player, 'boardStatus' | 'boardLocked' | 'captainApproved' | 'guesses'>,
+  player: Pick<Player, 'boardStatus' | 'boardLocked' | 'captainApproved' | 'guesses' | 'factCheckFlags'>,
   squareCount: number,
 ): PlayerBoardStageInfo {
   const safeCount = normalizeSquareCount(squareCount);
@@ -514,12 +531,28 @@ export function getPlayerBoardStage(
   if (boardStatus === 'rejected') {
     return {
       stage: 'rejected',
-      label: 'Rejected · Needs tweak',
+      label: 'Rejected · Needs edit',
       writtenCount,
       squareCount: safeCount,
     };
   }
   if (isPlayerBoardSubmitted(player)) {
+    if (guesses.some((g) => g.reviewStatus === 'rejected')) {
+      return {
+        stage: 'rejected',
+        label: 'Needs edit',
+        writtenCount,
+        squareCount: safeCount,
+      };
+    }
+    if (hasActiveFactCheckFlags(player)) {
+      return {
+        stage: 'approved',
+        label: 'Live · Flagged',
+        writtenCount,
+        squareCount: safeCount,
+      };
+    }
     return {
       stage: 'approved',
       label: 'Live · Active',

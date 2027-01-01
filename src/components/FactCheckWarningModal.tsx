@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertTriangle, Loader2, Lock, Pencil, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Loader2, MessageSquare, Pencil, X } from 'lucide-react';
 import { LIMITS, SQUARE_IDS, type FactCheckFlag } from '../types/bingo';
 
 interface FactCheckWarningModalProps {
@@ -12,6 +12,7 @@ interface FactCheckWarningModalProps {
   error: string | null;
   onEdit: () => void;
   onSubmitAnyway: () => void;
+  onAskAdmin?: () => void;
 }
 
 export function FactCheckWarningModal({
@@ -23,6 +24,7 @@ export function FactCheckWarningModal({
   error,
   onEdit,
   onSubmitAnyway,
+  onAskAdmin,
 }: FactCheckWarningModalProps) {
   useEffect(() => {
     if (!open) return;
@@ -68,7 +70,7 @@ export function FactCheckWarningModal({
                 className="text-xl sm:text-2xl font-bold text-ink flex items-center gap-2"
               >
                 <AlertTriangle className="w-5 h-5 text-amber-ink shrink-0" aria-hidden="true" />
-                <span>Time-traveller alert?</span>
+                <span>Quick check flagged {flags.length === 1 ? 'a square' : `${flags.length} squares`}</span>
               </h2>
             </div>
             <button
@@ -85,9 +87,10 @@ export function FactCheckWarningModal({
 
         <div className="flex-1 overflow-y-auto px-5 sm:px-6 py-5 space-y-4">
           <p className="text-sm text-ink-muted leading-relaxed">
-            Our automated check spotted {flags.length === 1 ? 'a prediction' : 'predictions'} that may
-            have already happened, look unclear, or need a tweak before {seasonYear}. You can edit{' '}
-            {flags.length === 1 ? 'it' : 'them'} now, or confirm to go live straight away.
+            Nothing is locked — all your text is saved. Only the squares below are marked{' '}
+            <span className="font-semibold text-amber-ink">Needs tweak</span>. Edit them for{' '}
+            {seasonYear}, submit anyway as{' '}
+            <span className="font-semibold text-amber-ink">Live · Flagged</span>, or ask your Admin.
           </p>
 
           <ul className="space-y-2.5">
@@ -98,7 +101,7 @@ export function FactCheckWarningModal({
               return (
                 <li
                   key={flag.squareId}
-                  className="rounded-2xl bg-amber-bg/85 border border-amber-line/85 p-3.5 space-y-1.5"
+                  className="rounded-2xl bg-amber-bg/85 border border-amber-line/85 p-3.5 space-y-1"
                 >
                   <div className="flex items-start gap-2.5">
                     <span className="font-mono text-xs text-amber-ink font-semibold font-tabular pt-0.5 shrink-0">
@@ -108,7 +111,7 @@ export function FactCheckWarningModal({
                       {flag.text}
                     </p>
                   </div>
-                  <p className="pl-6 text-xs text-amber-ink leading-relaxed break-words">
+                  <p className="pl-6 text-xs text-amber-ink leading-snug truncate" title={flag.reason}>
                     {flag.reason}
                   </p>
                 </li>
@@ -126,34 +129,47 @@ export function FactCheckWarningModal({
           )}
         </div>
 
-        <div className="px-5 sm:px-6 py-4 border-t border-line bg-canvas/70 flex flex-col-reverse sm:flex-row items-stretch sm:items-center gap-2.5 shrink-0">
-          <button
-            type="button"
-            disabled={submitting}
-            onClick={onEdit}
-            className="flex-1 min-h-[46px] px-4 py-2.5 rounded-xl bg-gold text-gold-ink text-sm font-semibold hover:bg-gold-hover disabled:opacity-50 transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap"
-          >
-            <Pencil className="w-4 h-4 shrink-0" aria-hidden="true" />
-            <span>Edit Prediction</span>
-          </button>
-          <button
-            type="button"
-            disabled={submitting}
-            onClick={onSubmitAnyway}
-            className="flex-1 min-h-[46px] px-4 py-2.5 rounded-xl bg-surface-muted border border-amber-line text-amber-ink text-sm font-semibold hover:bg-amber-bg hover:border-gold disabled:opacity-60 transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap"
-          >
-            {submitting ? (
-              <>
-                <Loader2 className="w-4 h-4 animate-spin shrink-0" aria-hidden="true" />
-                <span>Locking in...</span>
-              </>
-            ) : (
-              <>
-                <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>Submit Anyway</span>
-              </>
-            )}
-          </button>
+        <div className="px-5 sm:px-6 py-4 border-t border-line bg-canvas/70 flex flex-col gap-2 shrink-0">
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={onEdit}
+              className="flex-1 min-h-[44px] px-4 py-2 rounded-xl bg-gold text-gold-ink text-sm font-semibold hover:bg-gold-hover disabled:opacity-50 transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap"
+            >
+              <Pencil className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>Edit &amp; Resubmit</span>
+            </button>
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={onSubmitAnyway}
+              className="flex-1 min-h-[44px] px-4 py-2 rounded-xl bg-surface-muted border border-amber-line text-amber-ink text-sm font-semibold hover:bg-amber-bg hover:border-gold disabled:opacity-60 transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap"
+            >
+              {submitting ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0" aria-hidden="true" />
+                  <span>Going live...</span>
+                </>
+              ) : (
+                <>
+                  <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>Submit Anyway</span>
+                </>
+              )}
+            </button>
+          </div>
+          {onAskAdmin && (
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={onAskAdmin}
+              className="w-full min-h-[38px] px-4 py-1.5 rounded-xl bg-canvas border border-line-strong text-ink-muted text-xs font-semibold hover:text-ink hover:border-gold/60 disabled:opacity-55 transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+            >
+              <MessageSquare className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>Ask Admin to Review</span>
+            </button>
+          )}
         </div>
       </div>
     </div>,

@@ -1424,8 +1424,13 @@ export async function submitPlayerBoard(
   const targetCount = normalizeSquareCount(expectedSquareCount ?? guesses.length);
   const autoApprove = options?.autoApprove ?? true;
   const promoteStatusApproved = options?.promoteStatusApproved === true;
-  const cleanGuesses = sanitizeGuesses(
+  const cleanFlags = sanitizeFactCheckFlags(factCheckFlags);
+  const flaggedIdSet = new Set(cleanFlags.map((f) => f.squareId));
+  const finalGuesses = sanitizeGuesses(
     guesses.map((g) => {
+      if (flaggedIdSet.has(g.id)) {
+        return { ...g, reviewStatus: 'pending' as const, reviewNote: null };
+      }
       if (autoApprove) {
         return { ...g, reviewStatus: 'approved' as const, reviewNote: null };
       }
@@ -1435,13 +1440,12 @@ export async function submitPlayerBoard(
     }),
     targetCount,
   );
-  if (cleanGuesses.some((g) => g.text.length === 0)) {
+  if (finalGuesses.some((g) => g.text.length === 0)) {
     throw new Error(`Fill in all ${targetCount} predictions before submitting your board.`);
   }
-  const cleanFlags = sanitizeFactCheckFlags(factCheckFlags);
   try {
     const payload: Record<string, unknown> = {
-      guesses: cleanGuesses,
+      guesses: finalGuesses,
       boardLocked: true,
       boardStatus: 'locked',
       captainApproved: autoApprove,
@@ -1458,12 +1462,99 @@ export async function submitPlayerBoard(
     if (cleanName) {
       void postSystemBanterMessage(
         roomCode,
-        autoApprove
-          ? `✅ ${cleanName} passed the automated check — their board is now live!`
-          : `📨 ${cleanName} submitted their board.`,
+        cleanFlags.length > 0
+          ? `⚠️ ${cleanName} went Live · Flagged (${cleanFlags.length} ${cleanFlags.length === 1 ? 'square' : 'squares'} flagged by the quick check — Admin can clear or review anytime).`
+          : autoApprove
+            ? `✅ ${cleanName} passed the automated check — their board is now live!`
+            : `📨 ${cleanName} submitted their board.`,
         playerId,
       );
     }
+    void refreshCaptainPendingAlertByCode(roomCode);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function savePlayerFactCheckFlags(
+  roomCode: string,
+  playerId: string,
+  factCheckFlags: FactCheckFlag[],
+  guesses?: Guess[],
+  expectedSquareCount?: number,
+): Promise<FactCheckFlag[]> {
+  const database = requireDb();
+  const path = `rooms/${roomCode}/players/${playerId}`;
+  const cleanFlags = sanitizeFactCheckFlags(factCheckFlags);
+  try {
+    const payload: Record<string, unknown> = {
+      factCheckFlags: cleanFlags,
+    };
+    if (guesses && guesses.length > 0) {
+      payload.guesses = sanitizeGuesses(
+        guesses,
+        normalizeSquareCount(expectedSquareCount ?? guesses.length),
+      );
+    }
+    await updateDoc(doc(database, 'rooms', roomCode, 'players', playerId), payload);
+    return cleanFlags;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function clearSquareFactCheckFlag(
+  roomCode: string,
+  player: Player,
+  squareId: string,
+): Promise<FactCheckFlag[]> {
+  const database = requireDb();
+  const path = `rooms/${roomCode}/players/${player.id}`;
+  const nextFlags = sanitizeFactCheckFlags(player.factCheckFlags).filter(
+    (flag) => flag.squareId !== squareId,
+  );
+  try {
+    await updateDoc(doc(database, 'rooms', roomCode, 'players', player.id), {
+      factCheckFlags: nextFlags,
+    });
+    void refreshCaptainPendingAlertByCode(roomCode);
+    return nextFlags;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function askAdminAboutFlaggedSquare(
+  roomCode: string,
+  player: Player,
+  squareIndex: number,
+  flag: FactCheckFlag,
+  note?: string,
+  updatedGuesses?: Guess[],
+): Promise<void> {
+  const database = requireDb();
+  const path = `rooms/${roomCode}/players/${player.id}`;
+  const cleanNote = sanitizeOptionalNote(note, LIMITS.CAPTAIN_NOTE_MAX);
+  const existingFlags = sanitizeFactCheckFlags(player.factCheckFlags).filter(
+    (f) => f.squareId !== flag.squareId,
+  );
+  const nextFlags = sanitizeFactCheckFlags([...existingFlags, flag]);
+  try {
+    const payload: Record<string, unknown> = {
+      factCheckFlags: nextFlags,
+    };
+    if (updatedGuesses && updatedGuesses.length > 0) {
+      payload.guesses = sanitizeGuesses(updatedGuesses, updatedGuesses.length);
+    }
+    await updateDoc(doc(database, 'rooms', roomCode, 'players', player.id), payload);
+    const num = String(squareIndex + 1).padStart(2, '0');
+    const author = player.name.trim() || 'Player';
+    const notePart = cleanNote ? ` — "${cleanNote}"` : '';
+    void postSystemBanterMessage(
+      roomCode,
+      `🙋 ${author} asked Admin to review square #${num}${notePart} (Flag: ${flag.reason})`,
+      player.id,
+    );
     void refreshCaptainPendingAlertByCode(roomCode);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
@@ -1498,11 +1589,14 @@ export async function updateSquareReviewStatus(
             ...g,
             reviewStatus,
             reviewNote: cleanNote,
-            playerReply: reviewStatus === 'queried' ? null : g.playerReply ?? null,
+            playerReply:
+              reviewStatus === 'queried' || reviewStatus === 'rejected'
+                ? null
+                : g.playerReply ?? null,
           }
         : {
             ...g,
-            reviewStatus: getGuessReviewStatus(g, wasApprovedBoard),
+            reviewStatus: getGuessReviewStatus(g, wasApprovedBoard && reviewStatus === 'approved'),
             reviewNote:
               g.reviewStatus === 'rejected' || g.reviewStatus === 'queried'
                 ? g.reviewNote ?? null
@@ -1517,6 +1611,12 @@ export async function updateSquareReviewStatus(
     summary.allApproved && allFilled && (player.boardLocked || wasRejectedBoard);
   const shouldClearWholeBoardRejection = wasRejectedBoard && !shouldAutoApprove;
   const shouldReopenApprovedBoard = wasApprovedBoard && !summary.allApproved;
+
+  const targetSquareId = player.guesses[squareIndex]?.id ?? SQUARE_IDS[squareIndex];
+  const remainingFlags = sanitizeFactCheckFlags(player.factCheckFlags).filter(
+    (f) => f.squareId !== targetSquareId,
+  );
+  const flagRemoved = remainingFlags.length !== sanitizeFactCheckFlags(player.factCheckFlags).length;
 
   try {
     if (shouldAutoApprove) {
@@ -1548,7 +1648,7 @@ export async function updateSquareReviewStatus(
         captainApprovedAt: null,
         rejectionReason: null,
         rejectedAt: null,
-        factCheckFlags: [],
+        factCheckFlags: reviewStatus === 'approved' ? remainingFlags : sanitizeFactCheckFlags(player.factCheckFlags),
       });
       if (reviewStatus === 'queried' && player.name.trim()) {
         const num = String(squareIndex + 1).padStart(2, '0');
@@ -1560,11 +1660,15 @@ export async function updateSquareReviewStatus(
       }
       void refreshCaptainPendingAlertByCode(roomCode);
     } else if (shouldReopenApprovedBoard) {
-      await updateDoc(doc(database, 'rooms', roomCode, 'players', player.id), {
+      const payload: Record<string, unknown> = {
         guesses: nextGuesses,
         captainApproved: false,
         captainApprovedAt: null,
-      });
+      };
+      if (reviewStatus === 'approved' && flagRemoved) {
+        payload.factCheckFlags = remainingFlags;
+      }
+      await updateDoc(doc(database, 'rooms', roomCode, 'players', player.id), payload);
       if (reviewStatus === 'queried' && player.name.trim()) {
         const num = String(squareIndex + 1).padStart(2, '0');
         void postSystemBanterMessage(
@@ -1575,9 +1679,13 @@ export async function updateSquareReviewStatus(
       }
       void refreshCaptainPendingAlertByCode(roomCode);
     } else {
-      await updateDoc(doc(database, 'rooms', roomCode, 'players', player.id), {
+      const payload: Record<string, unknown> = {
         guesses: nextGuesses,
-      });
+      };
+      if (reviewStatus === 'approved' && flagRemoved) {
+        payload.factCheckFlags = remainingFlags;
+      }
+      await updateDoc(doc(database, 'rooms', roomCode, 'players', player.id), payload);
       if (reviewStatus === 'queried' && player.name.trim()) {
         const num = String(squareIndex + 1).padStart(2, '0');
         void postSystemBanterMessage(
@@ -1646,6 +1754,71 @@ export async function replyToQueriedSquare(
       void postSystemBanterMessage(
         roomCode,
         `💬 ${player.name.trim()} replied to the Admin query on square #${num}.`,
+        player.id,
+      );
+    }
+    return nextGuesses;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function resubmitRejectedSquare(
+  roomCode: string,
+  player: Player,
+  squareIndex: number,
+  nextText: string,
+): Promise<Guess[]> {
+  const database = requireDb();
+  const path = `rooms/${roomCode}/players/${player.id}`;
+  const cleanText = nextText.trim().slice(0, LIMITS.GUESS_TEXT_MAX);
+  if (!cleanText) {
+    throw new Error('Prediction text cannot be empty.');
+  }
+
+  const nextGuesses = sanitizeGuesses(
+    player.guesses.map((g, i) =>
+      i === squareIndex
+        ? {
+            ...g,
+            text: cleanText,
+            crossedOff: false,
+            crossedDate: null,
+            status: 'open' as const,
+            claimedAt: null,
+            confirmedAt: null,
+            proofNote: null,
+            captainNote: null,
+            reviewStatus: 'pending' as const,
+            reviewNote: null,
+            playerReply: null,
+          }
+        : {
+            ...g,
+            reviewStatus: getGuessReviewStatus(g, false),
+            reviewNote:
+              g.reviewStatus === 'rejected' || g.reviewStatus === 'queried'
+                ? g.reviewNote ?? null
+                : null,
+            playerReply: g.playerReply ?? null,
+          },
+    ),
+  );
+
+  const targetSquareId = player.guesses[squareIndex]?.id ?? SQUARE_IDS[squareIndex];
+  const remainingFlags = sanitizeFactCheckFlags(player.factCheckFlags).filter(
+    (f) => f.squareId !== targetSquareId,
+  );
+  try {
+    await updateDoc(doc(database, 'rooms', roomCode, 'players', player.id), {
+      guesses: nextGuesses,
+      factCheckFlags: remainingFlags,
+    });
+    if (player.name.trim()) {
+      const num = String(squareIndex + 1).padStart(2, '0');
+      void postSystemBanterMessage(
+        roomCode,
+        `✏️ ${player.name.trim()} updated & resubmitted square #${num}.`,
         player.id,
       );
     }

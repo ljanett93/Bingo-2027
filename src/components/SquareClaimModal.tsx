@@ -315,16 +315,39 @@ export function SquareClaimModal({
               )}
 
               <p className="text-xs text-ink-subtle leading-relaxed">
-                This bingo counts toward your score. Friends can discuss or question it openly in
-                Banter anytime.
+                This bingo counts toward your score. Made a mistake? You can mark it back to unhit
+                below, or friends can discuss it openly in Banter anytime.
               </p>
+
+              {error && (
+                <p
+                  role="alert"
+                  className="text-sm text-rose-accent bg-rose-bg border border-rose-line rounded-xl px-3.5 py-2.5"
+                >
+                  {error}
+                </p>
+              )}
             </div>
 
-            <div className="px-5 sm:px-6 py-4 border-t border-line bg-canvas/70 shrink-0">
+            <div className="px-5 sm:px-6 py-4 border-t border-line bg-canvas/70 flex flex-col-reverse sm:flex-row items-stretch sm:items-center gap-2.5 shrink-0">
               <button
                 type="button"
+                disabled={submitting}
+                onClick={() => void onWithdrawClaim(squareIndex)}
+                className="flex-1 min-h-[46px] px-4 py-2.5 rounded-xl bg-rose-bg/85 border border-rose-line text-rose-accent text-sm font-semibold hover:bg-rose-accent hover:text-canvas disabled:opacity-50 transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap"
+              >
+                {submitting ? (
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0" aria-hidden="true" />
+                ) : (
+                  <RotateCcw className="w-4 h-4 shrink-0" aria-hidden="true" />
+                )}
+                <span>Mark as Unhit</span>
+              </button>
+              <button
+                type="button"
+                disabled={submitting}
                 onClick={onClose}
-                className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-surface-muted border border-line-strong text-ink text-sm font-semibold hover:border-gold/50 transition-colors whitespace-nowrap"
+                className="flex-1 min-h-[46px] px-4 py-2.5 rounded-xl bg-surface-muted border border-line-strong text-ink text-sm font-semibold hover:border-gold/50 disabled:opacity-50 transition-colors whitespace-nowrap"
               >
                 Close
               </button>

@@ -507,10 +507,17 @@ export function GroupWallView({
                         {stageInfo.stage === 'rejected' ? (
                           <RejectedBoardStamp size="sm" />
                         ) : stageInfo.stage === 'approved' ? (
-                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-gold-soft border border-gold/55 text-[11px] font-semibold text-gold-bright leading-none whitespace-nowrap shrink-0">
-                            <Check className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-                            <span>{stageInfo.label}</span>
-                          </span>
+                          stageInfo.label === 'Live · Flagged' ? (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-bg border border-amber-400/75 text-[11px] font-semibold text-amber-ink leading-none whitespace-nowrap shrink-0">
+                              <AlertTriangle className="w-2.5 h-2.5 shrink-0 text-amber-400" aria-hidden="true" />
+                              <span>{stageInfo.label}</span>
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-gold-soft border border-gold/55 text-[11px] font-semibold text-gold-bright leading-none whitespace-nowrap shrink-0">
+                              <Check className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                              <span>{stageInfo.label}</span>
+                            </span>
+                          )
                         ) : stageInfo.stage === 'submitted' ? (
                           <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-bg border border-amber-line text-[11px] font-semibold text-amber-ink leading-none whitespace-nowrap shrink-0">
                             <Clock className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
@@ -529,7 +536,7 @@ export function GroupWallView({
                             {stageInfo.label}
                           </span>
                         )}
-                        {!isSealedRow && flagCount > 0 && (
+                        {!isSealedRow && flagCount > 0 && stageInfo.label !== 'Live · Flagged' && (
                           <span
                             title={`${flagCount} ${flagCount === 1 ? 'prediction' : 'predictions'} flagged as possibly already happened`}
                             className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-bg border border-amber-line text-[11px] font-semibold text-amber-ink leading-none whitespace-nowrap shrink-0"
