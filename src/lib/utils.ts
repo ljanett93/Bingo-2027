@@ -182,9 +182,10 @@ export function readRouteFromLocation(): AppRoute {
   };
 }
 
+export const CANONICAL_APP_ORIGIN = 'https://bellsbingo.co.uk';
+
 function getBaseUrl(): string {
-  const { origin, pathname } = window.location;
-  return `${origin}${pathname}`;
+  return `${CANONICAL_APP_ORIGIN}/`;
 }
 
 export function buildInviteUrl(roomCode: string): string {
@@ -1915,4 +1916,306 @@ export function hasUnseenOpenDispute(
     if (hasVoted) return false;
     return !seen.has(d.id);
   });
+}
+
+const MIGRATE_QUERY_PARAM = 'migrate';
+const MIGRATE_MAX_ENCODED_CHARS = 8192;
+const MIGRATE_MAX_VALUE_CHARS = 60_000;
+
+const ALLOWED_EXACT_MIGRATE_KEYS = new Set<string>([
+  USER_PROFILE_KEY,
+  RECENT_GROUPS_KEY,
+]);
+
+const ALLOWED_PATTERN_MIGRATE_KEYS: RegExp[] = [
+  /^bingo2027:coord:[A-Z0-9]{4,12}$/,
+  /^bingo_draft_[A-Z0-9]{4,12}_[a-zA-Z0-9_-]{8,64}$/,
+  /^bingo_seen_hits_[A-Z0-9]{4,12}$/,
+  /^bingo_seen_msg_[A-Z0-9]{4,12}$/,
+  /^bingo_seen_dispute_[A-Z0-9]{4,12}$/,
+];
+
+export function isOldVercelDomain(): boolean {
+  if (typeof window === 'undefined') return false;
+  return window.location.hostname.toLowerCase().includes('vercel.app');
+}
+
+function isAllowedMigrationStorageKey(key: string): boolean {
+  if (!key || key === '__proto__' || key === 'constructor' || key === 'prototype') {
+    return false;
+  }
+  if (ALLOWED_EXACT_MIGRATE_KEYS.has(key)) return true;
+  return ALLOWED_PATTERN_MIGRATE_KEYS.some((pattern) => pattern.test(key));
+}
+
+function encodeUtf8Base64Url(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function decodeUtf8Base64(encoded: string): string | null {
+  try {
+    const trimmed = encoded.trim();
+    if (!trimmed) return null;
+    const standard = trimmed.replace(/-/g, '+').replace(/_/g, '/');
+    const padLen = (4 - (standard.length % 4)) % 4;
+    const padded = standard + '='.repeat(padLen);
+    const binary = atob(padded);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new TextDecoder().decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+function validateMigrationStorageValue(key: string, rawValue: unknown): string | null {
+  if (typeof rawValue !== 'string' || rawValue.length === 0 || rawValue.length > MIGRATE_MAX_VALUE_CHARS) {
+    return null;
+  }
+  if (key.startsWith('bingo2027:coord:')) {
+    return rawValue === '1' ? '1' : null;
+  }
+  try {
+    const parsed: unknown = JSON.parse(rawValue);
+    if (key === USER_PROFILE_KEY) {
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? rawValue : null;
+    }
+    if (key === RECENT_GROUPS_KEY) {
+      return Array.isArray(parsed) ? rawValue : null;
+    }
+    if (key.startsWith('bingo_draft_')) {
+      if (Array.isArray(parsed)) return rawValue;
+      if (
+        parsed &&
+        typeof parsed === 'object' &&
+        Array.isArray((parsed as { texts?: unknown }).texts)
+      ) {
+        return rawValue;
+      }
+      return null;
+    }
+    if (key.startsWith('bingo_seen_hits_') || key.startsWith('bingo_seen_dispute_')) {
+      return Array.isArray(parsed) ? rawValue : null;
+    }
+    if (key.startsWith('bingo_seen_msg_')) {
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? rawValue : null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function collectMigrationStorageEntries(): Record<string, string> {
+  if (typeof window === 'undefined') return {};
+  const orderedKeys: string[] = [];
+  try {
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const k = window.localStorage.key(i);
+      if (k && isAllowedMigrationStorageKey(k)) {
+        orderedKeys.push(k);
+      }
+    }
+  } catch {
+    return {};
+  }
+
+  const getKeyPriority = (k: string): number => {
+    if (k === USER_PROFILE_KEY) return 0;
+    if (k === RECENT_GROUPS_KEY) return 1;
+    if (k.startsWith('bingo2027:coord:')) return 2;
+    if (k.startsWith('bingo_draft_')) return 3;
+    return 4;
+  };
+  orderedKeys.sort((a, b) => getKeyPriority(a) - getKeyPriority(b));
+
+  const entries: Record<string, string> = {};
+  for (const key of orderedKeys) {
+    try {
+      const val = window.localStorage.getItem(key);
+      const valid = validateMigrationStorageValue(key, val);
+      if (valid !== null) {
+        entries[key] = valid;
+      }
+    } catch {
+      // Skip unreadable keys
+    }
+  }
+
+  // Keep payload under URL length budget by stripping large inline photoUrl or seen caches only if needed.
+  let encoded = encodeUtf8Base64Url(JSON.stringify(entries));
+  if (encoded.length > MIGRATE_MAX_ENCODED_CHARS && entries[USER_PROFILE_KEY]) {
+    try {
+      const parsed = JSON.parse(entries[USER_PROFILE_KEY]) as Partial<UserProfile>;
+      if (parsed && typeof parsed.photoUrl === 'string' && parsed.photoUrl.length > 256) {
+        const trimmedProfile: UserProfile = {
+          ...EMPTY_USER_PROFILE,
+          ...parsed,
+          notifications: normalizeNotificationPreferences(parsed.notifications),
+          photoUrl: null,
+        };
+        entries[USER_PROFILE_KEY] = JSON.stringify(trimmedProfile);
+        encoded = encodeUtf8Base64Url(JSON.stringify(entries));
+      }
+    } catch {
+      // Ignore profile trim errors
+    }
+  }
+
+  if (encoded.length > MIGRATE_MAX_ENCODED_CHARS) {
+    for (const key of Object.keys(entries)) {
+      if (key.startsWith('bingo_seen_')) {
+        delete entries[key];
+      }
+    }
+    encoded = encodeUtf8Base64Url(JSON.stringify(entries));
+  }
+
+  if (encoded.length > MIGRATE_MAX_ENCODED_CHARS) {
+    for (const key of Object.keys(entries)) {
+      if (key.startsWith('bingo_draft_')) {
+        delete entries[key];
+      }
+    }
+  }
+
+  return entries;
+}
+
+export function buildVercelMigrationRedirectUrl(): string {
+  const entries = collectMigrationStorageEntries();
+  const target = new URL(`${CANONICAL_APP_ORIGIN}/`);
+  const currentRoute = readRouteFromLocation();
+  if (currentRoute.roomCode) {
+    target.searchParams.set('room', currentRoute.roomCode);
+    if (currentRoute.playerId) {
+      target.searchParams.set('player', currentRoute.playerId);
+    }
+  }
+  const encoded = encodeUtf8Base64Url(JSON.stringify(entries));
+  target.searchParams.set(MIGRATE_QUERY_PARAM, encoded);
+  return target.toString();
+}
+
+export function applyMigrationFromUrl(): { restored: boolean } {
+  if (typeof window === 'undefined') return { restored: false };
+  let url: URL;
+  try {
+    url = new URL(window.location.href);
+  } catch {
+    return { restored: false };
+  }
+
+  const rawMigrate = url.searchParams.get(MIGRATE_QUERY_PARAM);
+  if (rawMigrate === null) {
+    return { restored: false };
+  }
+
+  // Always strip ?migrate=... cleanly from the address bar.
+  url.searchParams.delete(MIGRATE_QUERY_PARAM);
+  const cleanedUrl = `${url.pathname || '/'}${url.search}${url.hash}`;
+  try {
+    window.history.replaceState({}, '', cleanedUrl);
+  } catch {
+    // Ignore history replaceState errors in restricted contexts.
+  }
+
+  const decodedText = decodeUtf8Base64(rawMigrate);
+  if (!decodedText) return { restored: false };
+
+  let parsedPayload: unknown;
+  try {
+    parsedPayload = JSON.parse(decodedText);
+  } catch {
+    return { restored: false };
+  }
+
+  if (!parsedPayload || typeof parsedPayload !== 'object' || Array.isArray(parsedPayload)) {
+    return { restored: false };
+  }
+
+  const candidateMap =
+    'storage' in parsedPayload &&
+    (parsedPayload as { storage?: unknown }).storage &&
+    typeof (parsedPayload as { storage?: unknown }).storage === 'object' &&
+    !Array.isArray((parsedPayload as { storage?: unknown }).storage)
+      ? ((parsedPayload as { storage: Record<string, unknown> }).storage)
+      : (parsedPayload as Record<string, unknown>);
+
+  let restoredCount = 0;
+
+  for (const [key, rawValue] of Object.entries(candidateMap)) {
+    if (!isAllowedMigrationStorageKey(key)) continue;
+    const validValue = validateMigrationStorageValue(key, rawValue);
+    if (validValue === null) continue;
+
+    try {
+      if (key === RECENT_GROUPS_KEY) {
+        const existingGroups = loadRecentGroups();
+        window.localStorage.setItem(RECENT_GROUPS_KEY, validValue);
+        const migratedGroups = loadRecentGroups();
+        const mergedByCode = new Map<string, RecentGroup>();
+        for (const group of migratedGroups) {
+          mergedByCode.set(group.roomCode, group);
+        }
+        for (const group of existingGroups) {
+          if (!mergedByCode.has(group.roomCode)) {
+            mergedByCode.set(group.roomCode, group);
+          }
+        }
+        const mergedList = Array.from(mergedByCode.values())
+          .sort((a, b) => b.lastVisitedAt - a.lastVisitedAt)
+          .slice(0, MAX_RECENT_GROUPS);
+        window.localStorage.setItem(RECENT_GROUPS_KEY, JSON.stringify(mergedList));
+        restoredCount += 1;
+        continue;
+      }
+
+      if (key === USER_PROFILE_KEY) {
+        const existingProfile = loadLocalUserProfile();
+        window.localStorage.setItem(USER_PROFILE_KEY, validValue);
+        const migratedProfile = loadLocalUserProfile();
+        if (
+          !migratedProfile.photoUrl &&
+          existingProfile.photoUrl &&
+          ((migratedProfile.userId && migratedProfile.userId === existingProfile.userId) ||
+            (migratedProfile.email && migratedProfile.email === existingProfile.email))
+        ) {
+          saveLocalUserProfile({
+            ...migratedProfile,
+            photoUrl: existingProfile.photoUrl,
+          });
+        } else {
+          saveLocalUserProfile(migratedProfile);
+        }
+        restoredCount += 1;
+        continue;
+      }
+
+      window.localStorage.setItem(key, validValue);
+      restoredCount += 1;
+    } catch {
+      // Ignore storage quota or restricted-context failures.
+    }
+  }
+
+  return { restored: restoredCount > 0 };
+}
+
+let startupMigrationEvaluated = false;
+let startupMigrationRestored = false;
+
+export function consumeStartupMigration(): boolean {
+  if (!startupMigrationEvaluated) {
+    startupMigrationEvaluated = true;
+    startupMigrationRestored = applyMigrationFromUrl().restored;
+  }
+  return startupMigrationRestored;
 }

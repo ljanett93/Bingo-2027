@@ -46,6 +46,7 @@ import {
 } from '../types/bingo';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import {
+  CANONICAL_APP_ORIGIN,
   createEmptyGuesses,
   generatePlayerId,
   generateRoomCode,
@@ -3211,11 +3212,7 @@ export async function sendSubmissionRemindersNow(params: {
     };
   }
 
-  const origin =
-    params.baseUrl?.trim() ||
-    (typeof window !== 'undefined' && window.location?.origin
-      ? window.location.origin
-      : 'https://ais-pre-nnlmq3o4afdi25u5diacld-462595165378.europe-west2.run.app');
+  const origin = params.baseUrl?.trim() || CANONICAL_APP_ORIGIN;
   const cleanOrigin = origin.replace(/\/+$/, '');
   const roomUrl = `${cleanOrigin}/?room=${encodeURIComponent(params.room.code)}`.slice(
     0,

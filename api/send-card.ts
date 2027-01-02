@@ -33,8 +33,7 @@ const MAX_SQUARES = 10;
 const RETURN_URL_MAX = 512;
 const RESEND_TIMEOUT_MS = 10_000;
 const DEFAULT_FROM = 'Bells Bingo <noreply@bellsbingo.co.uk>';
-const DEFAULT_APP_URL =
-  'https://ais-pre-nnlmq3o4afdi25u5diacld-462595165378.europe-west2.run.app';
+const DEFAULT_APP_URL = 'https://bellsbingo.co.uk';
 const DEFAULT_SEASON_YEAR = 2027;
 
 interface NormalizedSquare {

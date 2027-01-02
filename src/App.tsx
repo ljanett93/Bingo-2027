@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
-import { LayoutGrid, MessageSquare, Sparkles, Users } from 'lucide-react';
+import { ArrowRight, LayoutGrid, MessageSquare, Sparkles, Users } from 'lucide-react';
 import {
   LIMITS,
   type ActiveTab,
@@ -45,6 +45,7 @@ import {
 import {
   buildQuoteSnippet,
   buildRelativeUrl,
+  buildVercelMigrationRedirectUrl,
   clearLocalUserProfile,
   clearRecentGroupPlayer,
   collectConfirmedHits,
@@ -52,12 +53,14 @@ import {
   collectPendingSquareReplacements,
   computeUnreadBanterCount,
   computeUnseenBingoSummary,
+  consumeStartupMigration,
   EMPTY_USER_PROFILE,
   findRecentGroup,
   getRoomWallRevealState,
   hasUnseenOpenDispute,
   isActiveViceCaptain,
   isCoordinatorPlayer,
+  isOldVercelDomain,
   isValidEmail,
   loadLocalUserProfile,
   loadRecentGroups,
@@ -118,6 +121,8 @@ export default function App() {
 }
 
 function BingoApp() {
+  const [migratedOnLoad] = useState<boolean>(() => consumeStartupMigration());
+  const [showVercelHandoffBanner] = useState<boolean>(() => isOldVercelDomain());
   const [route, setRoute] = useState<AppRoute>(() => readRouteFromLocation());
   const [malformedRoom, setMalformedRoom] = useState<boolean>(() => hasMalformedRoomParam());
   const [homeMode, setHomeMode] = useState<HomeMode>('landing');
@@ -196,7 +201,7 @@ function BingoApp() {
     disputeId?: string;
   } | null>(null);
 
-  const showCelebrateToast = useCallback((message: string) => {
+  const showCelebrateToast = useCallback((message: string, durationMs = 3200) => {
     setToastMessage(message);
     if (toastTimerRef.current !== null) {
       window.clearTimeout(toastTimerRef.current);
@@ -204,8 +209,18 @@ function BingoApp() {
     toastTimerRef.current = window.setTimeout(() => {
       setToastMessage(null);
       toastTimerRef.current = null;
-    }, 3200);
+    }, durationMs);
   }, []);
+
+  useEffect(() => {
+    if (!migratedOnLoad) return;
+    const restoredRoute = readRouteFromLocation();
+    setRoute(restoredRoute);
+    setRecentGroups(loadRecentGroups());
+    setUserProfile(loadLocalUserProfile());
+    setCoordinatorUnlocked(readCoordinatorUnlocked(restoredRoute.roomCode));
+    showCelebrateToast('Welcome to bellsbingo.co.uk — your profile is all set!', 4800);
+  }, [migratedOnLoad, showCelebrateToast]);
 
   useEffect(() => {
     return () => {
@@ -1336,6 +1351,33 @@ function BingoApp() {
         <FestiveBackdrop showTopCorners belowHeader={showHeader} />
 
       <div className="relative z-10 min-h-screen flex flex-col">
+        {showVercelHandoffBanner && (
+          <div
+            role="region"
+            aria-label="Domain migration notice"
+            className="relative z-50 bg-surface/95 backdrop-blur-md border-b border-gold/55 shadow-lg print:hidden"
+          >
+            <div className="max-w-5xl mx-auto px-3.5 sm:px-6 lg:px-8 py-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+              <div className="flex items-start sm:items-center gap-2 text-xs sm:text-sm text-ink leading-snug">
+                <Sparkles className="w-4 h-4 text-gold shrink-0 mt-0.5 sm:mt-0" aria-hidden="true" />
+                <span>
+                  We&apos;ve moved to bellsbingo.co.uk! Tap below to carry your profile straight over.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  window.location.assign(buildVercelMigrationRedirectUrl());
+                }}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-gold hover:bg-gold-bright text-canvas text-xs sm:text-sm font-semibold shadow-sm active:scale-[0.98] transition shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
+              >
+                <span>Open my profile on bellsbingo.co.uk</span>
+                <ArrowRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        )}
+
         {showHeader && (
           <Header
             onGoHome={goHome}
