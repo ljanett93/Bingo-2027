@@ -33,6 +33,7 @@ import {
   LIMITS,
   type AdminHubItem,
   type AdminHubSummary,
+  type BingoWatchScanResponse,
   type CoAdminPowers,
   type Dispute,
   type Player,
@@ -68,6 +69,7 @@ import {
   updateRoomDates,
   updateRoomSquareCount,
   updateSquareReviewStatus,
+  type PossibleHitWithContext,
 } from '../lib/bingoService';
 import { findUnsubmittedApprovedPlayersWithEmail } from '../lib/emailHelpers';
 import { formatFirestoreUserMessage } from '../lib/firebase';
@@ -110,6 +112,7 @@ import {
 import { NoteText } from './NoteText';
 import { PendingTasksStrip } from './PendingTasksStrip';
 import { PlayerAvatar } from './PlayerAvatar';
+import { PossibleHitsBoard } from './PossibleHitsBoard';
 import { RejectBoardModal } from './RejectBoardModal';
 import { RoomCodeBadge } from './RoomCodeBadge';
 
@@ -141,6 +144,14 @@ interface CoordinatorDrawerProps {
   onClose: () => void;
   onUnlock: () => void;
   onLockPanel: () => void;
+  possibleHits?: PossibleHitWithContext[];
+  possibleHitsLoading?: boolean;
+  scanningPossibleHits?: boolean;
+  lastScanResult?: BingoWatchScanResponse | null;
+  onRunPossibleHitsScan?: () => Promise<void>;
+  onClaimPossibleHitForPlayer?: (item: PossibleHitWithContext) => Promise<void>;
+  onDismissPossibleHit?: (item: PossibleHitWithContext) => Promise<void>;
+  onInspectPossibleHitBoard?: (item: PossibleHitWithContext) => void;
 }
 
 export type CaptainView = 'menu' | 'review-boards' | 'approvals' | 'dates' | 'vice-captain';
@@ -185,6 +196,14 @@ export function CoordinatorDrawer({
   onClose,
   onUnlock,
   onLockPanel,
+  possibleHits = [],
+  possibleHitsLoading = false,
+  scanningPossibleHits = false,
+  lastScanResult = null,
+  onRunPossibleHitsScan,
+  onClaimPossibleHitForPlayer,
+  onDismissPossibleHit,
+  onInspectPossibleHitBoard,
 }: CoordinatorDrawerProps) {
   const [adminTab, setAdminTab] = useState<'reviews' | 'group-admin'>(() =>
     initialView === 'dates' || initialView === 'vice-captain' ? 'group-admin' : 'reviews',
@@ -1857,6 +1876,41 @@ export function CoordinatorDrawer({
                         currentRoomCode={room.code}
                         onRefresh={onRefreshAdminSummary}
                         onSelectItem={onSelectAdminItem}
+                      />
+                    )}
+
+                  {canReviewBoards &&
+                    onRunPossibleHitsScan &&
+                    onClaimPossibleHitForPlayer &&
+                    onDismissPossibleHit && (
+                      <PossibleHitsBoard
+                        items={possibleHits}
+                        loading={possibleHitsLoading}
+                        scanning={scanningPossibleHits}
+                        lastScanResult={lastScanResult}
+                        managedRoomCodes={
+                          adminSummary && adminSummary.groups.length > 0
+                            ? adminSummary.groups.map((g) => g.roomCode)
+                            : [room.code]
+                        }
+                        currentRoomCode={room.code}
+                        onRunScan={onRunPossibleHitsScan}
+                        onClaimForPlayer={onClaimPossibleHitForPlayer}
+                        onDismissHit={onDismissPossibleHit}
+                        onInspectBoard={(item) => {
+                          if (item.room.code === room.code) {
+                            setActionError(null);
+                            setActionNote(null);
+                            setSelectedTribunalSquareIdx(item.squareIndex);
+                            setRejectingSquareIdx(null);
+                            setSquareRejectNote('');
+                            setQueryingSquareIdx(null);
+                            setSquareQueryNote('');
+                            setSelectedBoardId(item.player.id);
+                          } else {
+                            onInspectPossibleHitBoard?.(item);
+                          }
+                        }}
                       />
                     )}
 

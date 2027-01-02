@@ -37,6 +37,7 @@ import {
   submitPlayerBoard,
   submitSquareClaim,
   submitSquareReplacement,
+  type PossibleHitWithContext,
   updatePlayerGuesses,
   withdrawSquareClaim,
 } from '../lib/bingoService';
@@ -81,6 +82,7 @@ import { FactCheckWarningModal } from './FactCheckWarningModal';
 import { IdeasDrawer } from './IdeasDrawer';
 import { NewBingoTag } from './NewBingoTag';
 import { PlayerAvatar } from './PlayerAvatar';
+import { PossibleBingoBanner } from './PossibleBingoBanner';
 import { ProfilePhotoPicker } from './ProfilePhotoPicker';
 import { RejectedBoardStamp } from './RejectedBoardStamp';
 import { SquareClaimModal } from './SquareClaimModal';
@@ -106,6 +108,10 @@ interface BoardViewProps {
   onGoHome: () => void;
   unseenBingo?: UnseenBingoSummary | null;
   onDismissUnseenBingo?: () => void;
+  possibleHits?: PossibleHitWithContext[];
+  onClaimPossibleHit?: (item: PossibleHitWithContext) => Promise<void>;
+  onSnoozePossibleHit?: (item: PossibleHitWithContext) => Promise<void>;
+  onDismissPossibleHit?: (item: PossibleHitWithContext) => Promise<void>;
 }
 
 export function BoardView({
@@ -127,6 +133,10 @@ export function BoardView({
   onGoHome,
   unseenBingo = null,
   onDismissUnseenBingo,
+  possibleHits = [],
+  onClaimPossibleHit,
+  onSnoozePossibleHit,
+  onDismissPossibleHit,
 }: BoardViewProps) {
   const [savingIndex, setSavingIndex] = useState<number | null>(null);
   const [savingDraft, setSavingDraft] = useState(false);
@@ -1627,6 +1637,21 @@ export function BoardView({
           </div>
         </div>
       )}
+
+      {possibleHits.length > 0 &&
+        onClaimPossibleHit &&
+        onSnoozePossibleHit &&
+        onDismissPossibleHit && (
+          <div className="mb-4">
+            <PossibleBingoBanner
+              items={possibleHits}
+              showGroupName={false}
+              onClaim={onClaimPossibleHit}
+              onSnooze={onSnoozePossibleHit}
+              onDismiss={onDismissPossibleHit}
+            />
+          </div>
+        )}
 
       {/* Decluttered board heading: player name + status pill + subtle one-line metadata */}
       <div className="mb-4 sm:mb-5">

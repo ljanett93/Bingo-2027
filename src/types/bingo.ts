@@ -112,6 +112,38 @@ export interface AdminHubSummary {
   totalPending: number;
 }
 
+export type PossibleHitStatus = 'pending' | 'claimed' | 'dismissed';
+
+export interface PossibleHit {
+  id: string;
+  roomCode: string;
+  roomName: string;
+  playerId: string;
+  playerName: string;
+  squareId: string;
+  predictionText: string;
+  headline: string;
+  sourceUrl: string;
+  sourceTitle: string | null;
+  checkedAt: string;
+  status: PossibleHitStatus;
+  snoozedUntil?: string | null;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface BingoWatchScanResponse {
+  ok: boolean;
+  scannedRooms: number;
+  distinctPredictions: number;
+  cacheHits: number;
+  webChecksRun: number;
+  matchesFound: number;
+  hitsCreatedOrUpdated: number;
+  checkedAt: string;
+  error?: string;
+}
+
 export interface Guess {
   id: string;
   text: string;
@@ -302,6 +334,12 @@ export const LIMITS = {
   PHOTO_URL_MAX_LENGTH: 60000,
   PHOTO_URL_PATTERN: /^data:image\/(jpeg|webp);base64,[A-Za-z0-9+/=]+$/,
   MAX_PLAYERS_QUERY: 100,
+  POSSIBLE_HIT_ID_MIN: 8,
+  POSSIBLE_HIT_ID_MAX: 96,
+  POSSIBLE_HIT_HEADLINE_MAX: 200,
+  POSSIBLE_HIT_SOURCE_TITLE_MAX: 120,
+  POSSIBLE_HIT_URL_MAX: 512,
+  MAX_POSSIBLE_HITS_QUERY: 100,
 } as const;
 
 export const SQUARE_IDS = [

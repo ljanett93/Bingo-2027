@@ -24,6 +24,7 @@ import {
   type AdminHubSummary,
   type BanterMessage,
   type BanterMessageType,
+  type BingoWatchScanResponse,
   type BoardStatus,
   type CoAdminPowers,
   type Dispute,
@@ -39,6 +40,8 @@ import {
   type Player,
   type PlayerRole,
   type PlayerStatus,
+  type PossibleHit,
+  type PossibleHitStatus,
   type ProfileDraft,
   type RecentGroup,
   type Room,
@@ -48,6 +51,7 @@ import { db, handleFirestoreError, OperationType } from './firebase';
 import {
   CANONICAL_APP_ORIGIN,
   createEmptyGuesses,
+  DEFAULT_POSSIBLE_HIT_SNOOZE_MS,
   generatePlayerId,
   generateRoomCode,
   getCoAdminPowersForRoom,
@@ -64,8 +68,10 @@ import {
   isCoordinatorPlayer,
   isPlayerBoardAwaitingReview,
   isPlayerBoardSubmitted,
+  isPossibleHitHiddenLocally,
   isSafePhotoUrl,
   normalizeCoAdminPowers,
+  normalizeExternalSourceUrl,
   normalizeFinishAt,
   normalizeGuessesForCount,
   normalizeNotificationPreferences,
@@ -76,6 +82,8 @@ import {
   summarizeBoardReview,
   tallyDisputeVotes,
   WALL_REVEAL_BANTER_TEXT,
+  writePossibleHitDismissedLocal,
+  writePossibleHitSnoozedLocal,
 } from './utils';
 import {
   buildCaptainOutboxDocId,
@@ -463,6 +471,13 @@ export async function createRoom(
       });
       await batch.commit();
 
+      void ensureWatchRoomSynced({
+        code,
+        name: cleanGroupName,
+        seasonYear: cleanSeasonYear,
+        gameFinalised: false,
+      });
+
       return {
         room: {
           code,
@@ -804,6 +819,7 @@ export async function finaliseRoomGame(
       announcementText?.trim() ||
       '🏆 All bingos are in! Final standings are now official.';
     void postSystemBanterMessage(roomCode, text, null);
+    void syncWatchRoomByCode(roomCode);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -1472,6 +1488,7 @@ export async function submitPlayerBoard(
       );
     }
     void refreshCaptainPendingAlertByCode(roomCode);
+    void syncWatchRoomByCode(roomCode);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -2263,9 +2280,27 @@ export async function removePlayer(
       });
       batch.delete(playerRef);
       await batch.commit();
-      return;
+    } else {
+      await deleteDoc(playerRef);
     }
-    await deleteDoc(playerRef);
+
+    // Best-effort cleanup of any Possible Hits associated with this removed member
+    try {
+      const hitsSnap = await getDocs(
+        query(
+          collection(database, 'rooms', roomCode, 'possibleHits'),
+          where('playerId', '==', playerId),
+          limit(LIMITS.MAX_POSSIBLE_HITS_QUERY),
+        ),
+      );
+      if (!hitsSnap.empty) {
+        const cleanupBatch = writeBatch(database);
+        hitsSnap.docs.forEach((d) => cleanupBatch.delete(d.ref));
+        await cleanupBatch.commit();
+      }
+    } catch {
+      // Non-blocking cleanup for stale possibleHits docs
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -3686,4 +3721,430 @@ export async function fetchAllUserCards(params: {
 
   return { activeCards, draftCount, failedCount };
 }
+
+export interface PossibleHitWithContext {
+  hit: PossibleHit;
+  room: Room;
+  player: Player;
+  squareIndex: number;
+}
+
+function mapPossibleHit(id: string, data: DocumentData): PossibleHit | null {
+  const roomCode = typeof data.roomCode === 'string' ? data.roomCode.trim().toUpperCase() : '';
+  const playerId = typeof data.playerId === 'string' ? data.playerId.trim() : '';
+  const squareId = typeof data.squareId === 'string' ? data.squareId.trim() : '';
+  const predictionText =
+    typeof data.predictionText === 'string' ? data.predictionText.trim() : '';
+  const headline = typeof data.headline === 'string' ? data.headline.trim() : '';
+  const sourceUrl = normalizeExternalSourceUrl(
+    typeof data.sourceUrl === 'string' ? data.sourceUrl : null,
+  );
+  if (
+    !LIMITS.ROOM_CODE_PATTERN.test(roomCode) ||
+    !LIMITS.PLAYER_ID_PATTERN.test(playerId) ||
+    !VALID_SQUARE_ID_SET.has(squareId) ||
+    !predictionText ||
+    !headline ||
+    !sourceUrl
+  ) {
+    return null;
+  }
+
+  const rawStatus = data.status;
+  const status: PossibleHitStatus =
+    rawStatus === 'claimed' || rawStatus === 'dismissed' ? rawStatus : 'pending';
+  const roomName =
+    typeof data.roomName === 'string' && data.roomName.trim()
+      ? data.roomName.trim().slice(0, LIMITS.ROOM_NAME_MAX)
+      : roomCode;
+  const playerName =
+    typeof data.playerName === 'string' && data.playerName.trim()
+      ? data.playerName.trim().slice(0, LIMITS.PLAYER_NAME_MAX)
+      : 'Player';
+  const sourceTitle =
+    typeof data.sourceTitle === 'string' && data.sourceTitle.trim()
+      ? data.sourceTitle.trim().slice(0, LIMITS.POSSIBLE_HIT_SOURCE_TITLE_MAX)
+      : null;
+  const checkedAt = sanitizeOptionalIsoTimestamp(data.checkedAt) ?? getNowIsoTimestamp();
+  const snoozedUntil = sanitizeOptionalIsoTimestamp(data.snoozedUntil);
+
+  return {
+    id,
+    roomCode,
+    roomName,
+    playerId,
+    playerName,
+    squareId,
+    predictionText,
+    headline: headline.slice(0, LIMITS.POSSIBLE_HIT_HEADLINE_MAX),
+    sourceUrl,
+    sourceTitle,
+    checkedAt,
+    status,
+    snoozedUntil,
+    createdAt: data.createdAt ?? null,
+    updatedAt: data.updatedAt ?? null,
+  };
+}
+
+export async function ensureWatchRoomSynced(
+  room: Pick<Room, 'code' | 'name' | 'seasonYear' | 'gameFinalised'>,
+): Promise<void> {
+  if (!db) return;
+  const code = room.code.trim().toUpperCase();
+  if (!LIMITS.ROOM_CODE_PATTERN.test(code)) return;
+  const cleanName = room.name.trim().slice(0, LIMITS.ROOM_NAME_MAX) || code;
+  try {
+    await setDoc(doc(db, 'watchRooms', code), {
+      roomCode: code,
+      roomName: cleanName,
+      seasonYear: normalizeSeasonYear(room.seasonYear),
+      active: room.gameFinalised !== true,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-blocking sync for scheduled weekly scans
+  }
+}
+
+export async function syncWatchRoomByCode(roomCode: string): Promise<void> {
+  const code = roomCode.trim().toUpperCase();
+  if (!LIMITS.ROOM_CODE_PATTERN.test(code)) return;
+  try {
+    const room = await fetchRoom(code);
+    if (!room) return;
+    await ensureWatchRoomSynced(room);
+  } catch {
+    // Non-blocking
+  }
+}
+
+function doesHitMatchOpenSquare(
+  hit: PossibleHit,
+  player: Player,
+  squareCount?: number,
+): number {
+  const safeCount = normalizeSquareCount(squareCount ?? player.guesses.length);
+  const guesses = normalizeGuessesForCount(player.guesses, safeCount);
+  const squareIndex = guesses.findIndex((g) => g.id === hit.squareId);
+  if (squareIndex === -1) return -1;
+  const guess = guesses[squareIndex];
+  if (!guess) return -1;
+  if (guess.crossedOff || getGuessStatus(guess) !== 'open') return -1;
+  if (guess.text.trim() !== hit.predictionText.trim()) return -1;
+  return squareIndex;
+}
+
+export function subscribeRoomPendingPossibleHits(
+  roomCode: string,
+  onData: (hits: PossibleHit[]) => void,
+  onError?: (error: unknown) => void,
+): Unsubscribe {
+  const database = requireDb();
+  const code = roomCode.trim().toUpperCase();
+  const path = `rooms/${code}/possibleHits`;
+  const q = query(
+    collection(database, 'rooms', code, 'possibleHits'),
+    where('status', '==', 'pending'),
+    limit(LIMITS.MAX_POSSIBLE_HITS_QUERY),
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const hits: PossibleHit[] = [];
+      snapshot.docs.forEach((d) => {
+        const mapped = mapPossibleHit(d.id, d.data());
+        if (mapped) hits.push(mapped);
+      });
+      hits.sort((a, b) => b.checkedAt.localeCompare(a.checkedAt));
+      onData(hits);
+    },
+    (error) => {
+      if (onError) {
+        onError(error);
+      } else {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    },
+  );
+}
+
+export async function fetchPendingPlayerPossibleHitsAcrossGroups(params: {
+  recentGroups: RecentGroup[];
+  currentUserId: string | null;
+}): Promise<PossibleHitWithContext[]> {
+  if (!db || params.recentGroups.length === 0) return [];
+
+  const uniqueGroups = new Map<string, RecentGroup>();
+  for (const g of params.recentGroups) {
+    const code = g.roomCode.trim().toUpperCase();
+    if (!LIMITS.ROOM_CODE_PATTERN.test(code)) continue;
+    if (!uniqueGroups.has(code)) uniqueGroups.set(code, g);
+  }
+
+  const collected: PossibleHitWithContext[] = [];
+
+  await Promise.allSettled(
+    Array.from(uniqueGroups.values()).map(async (group) => {
+      const code = group.roomCode.trim().toUpperCase();
+      const [room, hitsSnap] = await Promise.all([
+        fetchRoom(code),
+        getDocs(
+          query(
+            collection(db!, 'rooms', code, 'possibleHits'),
+            where('status', '==', 'pending'),
+            limit(LIMITS.MAX_POSSIBLE_HITS_QUERY),
+          ),
+        ),
+      ]);
+      if (!room || hitsSnap.empty) return;
+
+      let player: Player | null = null;
+      if (group.playerId && LIMITS.PLAYER_ID_PATTERN.test(group.playerId)) {
+        player = await fetchPlayer(code, group.playerId);
+      }
+      if (!player && params.currentUserId) {
+        player = await findPlayerByUserId(code, params.currentUserId);
+      }
+      if (!player) return;
+
+      for (const hitDoc of hitsSnap.docs) {
+        const hit = mapPossibleHit(hitDoc.id, hitDoc.data());
+        if (!hit || hit.playerId !== player.id) continue;
+        if (isPossibleHitHiddenLocally(hit)) continue;
+        const squareIndex = doesHitMatchOpenSquare(hit, player, room.squareCount);
+        if (squareIndex === -1) continue;
+        collected.push({ hit, room, player, squareIndex });
+      }
+    }),
+  );
+
+  collected.sort((a, b) => {
+    const timeDiff = b.hit.checkedAt.localeCompare(a.hit.checkedAt);
+    if (timeDiff !== 0) return timeDiff;
+    return a.room.name.localeCompare(b.room.name, undefined, { sensitivity: 'base' });
+  });
+
+  return collected;
+}
+
+export async function fetchAdminPossibleHitsAcrossGroups(params: {
+  recentGroups: RecentGroup[];
+  currentUserId: string | null;
+  currentEmail: string;
+}): Promise<PossibleHitWithContext[]> {
+  if (!db || params.recentGroups.length === 0) return [];
+
+  const uniqueGroups = new Map<string, RecentGroup>();
+  for (const g of params.recentGroups) {
+    const code = g.roomCode.trim().toUpperCase();
+    if (!LIMITS.ROOM_CODE_PATTERN.test(code)) continue;
+    if (!uniqueGroups.has(code)) uniqueGroups.set(code, g);
+  }
+
+  const normalizedEmail = params.currentEmail.trim().toLowerCase();
+  const results: PossibleHitWithContext[] = [];
+
+  await Promise.allSettled(
+    Array.from(uniqueGroups.values()).map(async (group) => {
+      const code = group.roomCode.trim().toUpperCase();
+      const room = await fetchRoom(code);
+      if (!room) return;
+
+      const [playersSnap, hitsSnap] = await Promise.all([
+        getDocs(
+          query(
+            collection(db!, 'rooms', code, 'players'),
+            where('status', 'in', ['pending', 'approved']),
+            limit(LIMITS.MAX_PLAYERS_QUERY),
+          ),
+        ),
+        getDocs(
+          query(
+            collection(db!, 'rooms', code, 'possibleHits'),
+            where('status', '==', 'pending'),
+            limit(LIMITS.MAX_POSSIBLE_HITS_QUERY),
+          ),
+        ),
+      ]);
+
+      if (hitsSnap.empty) return;
+
+      const players = playersSnap.docs.map((d) => mapPlayer(d.id, d.data()));
+      const matchingPlayer = players.find((p) => {
+        if (group.playerId && p.id === group.playerId) return true;
+        if (params.currentUserId && p.userId && p.userId === params.currentUserId) return true;
+        if (normalizedEmail && p.email && p.email.trim().toLowerCase() === normalizedEmail) {
+          return true;
+        }
+        return false;
+      });
+
+      const isOriginalAdmin =
+        readCoordinatorUnlocked(code) ||
+        group.isCoordinator ||
+        Boolean(params.currentUserId && room.creatorUserId === params.currentUserId) ||
+        Boolean(
+          matchingPlayer &&
+            (isCoordinatorPlayer(matchingPlayer) ||
+              (room.captainId && matchingPlayer.id === room.captainId)),
+        );
+      const isCoAdmin = Boolean(matchingPlayer && isActiveViceCaptain(room, matchingPlayer.id));
+
+      if (!isOriginalAdmin && !isCoAdmin) return;
+      const canReview = isOriginalAdmin || getCoAdminPowersForRoom(room).reviewBoards;
+      if (!canReview) return;
+
+      const playersById = new Map(players.map((p) => [p.id, p]));
+      for (const hitDoc of hitsSnap.docs) {
+        const hit = mapPossibleHit(hitDoc.id, hitDoc.data());
+        if (!hit) continue;
+        const targetPlayer = playersById.get(hit.playerId);
+        if (!targetPlayer) continue;
+        const squareIndex = doesHitMatchOpenSquare(hit, targetPlayer, room.squareCount);
+        if (squareIndex === -1) continue;
+        results.push({ hit, room, player: targetPlayer, squareIndex });
+      }
+    }),
+  );
+
+  results.sort((a, b) => {
+    const roomDiff = a.room.name.localeCompare(b.room.name, undefined, { sensitivity: 'base' });
+    if (roomDiff !== 0) return roomDiff;
+    const playerDiff = a.player.name.localeCompare(b.player.name, undefined, { sensitivity: 'base' });
+    if (playerDiff !== 0) return playerDiff;
+    return b.hit.checkedAt.localeCompare(a.hit.checkedAt);
+  });
+
+  return results;
+}
+
+export async function claimPossibleHit(params: {
+  hit: PossibleHit;
+  player: Player;
+}): Promise<Guess[]> {
+  const database = requireDb();
+  const { hit, player } = params;
+  const squareIndex = player.guesses.findIndex((g) => g.id === hit.squareId);
+  if (squareIndex === -1) {
+    throw new Error('Could not find that square on the board.');
+  }
+  const proofSummary = `${hit.headline} — ${hit.sourceUrl}`.slice(0, LIMITS.PROOF_NOTE_MAX);
+  const updatedGuesses = await confirmBingoSquare(
+    hit.roomCode,
+    player,
+    squareIndex,
+    proofSummary,
+  );
+  try {
+    const hitRef = doc(database, 'rooms', hit.roomCode, 'possibleHits', hit.id);
+    const snap = await getDoc(hitRef);
+    if (snap.exists() && snap.data().status === 'pending') {
+      await updateDoc(hitRef, {
+        status: 'claimed',
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    console.error('[possibleHits] Non-blocking status sync after claim:', err);
+  }
+  return updatedGuesses;
+}
+
+export async function dismissPossibleHit(
+  roomCode: string,
+  hitId: string,
+): Promise<void> {
+  const database = requireDb();
+  const code = roomCode.trim().toUpperCase();
+  writePossibleHitDismissedLocal(hitId);
+  const path = `rooms/${code}/possibleHits/${hitId}`;
+  try {
+    const hitRef = doc(database, 'rooms', code, 'possibleHits', hitId);
+    const snap = await getDoc(hitRef);
+    if (snap.exists() && snap.data().status === 'pending') {
+      await updateDoc(hitRef, {
+        status: 'dismissed',
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function snoozePossibleHit(
+  roomCode: string,
+  hitId: string,
+  durationMs: number = DEFAULT_POSSIBLE_HIT_SNOOZE_MS,
+): Promise<void> {
+  const database = requireDb();
+  const code = roomCode.trim().toUpperCase();
+  const untilMs = Date.now() + Math.max(60_000, durationMs);
+  const snoozedUntil = new Date(untilMs).toISOString();
+  writePossibleHitSnoozedLocal(hitId, durationMs);
+  const path = `rooms/${code}/possibleHits/${hitId}`;
+  try {
+    const hitRef = doc(database, 'rooms', code, 'possibleHits', hitId);
+    const snap = await getDoc(hitRef);
+    if (snap.exists() && snap.data().status === 'pending') {
+      await updateDoc(hitRef, {
+        snoozedUntil,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function triggerBingoWatchScan(
+  roomCodes: string[],
+  forceRefresh = false,
+): Promise<BingoWatchScanResponse> {
+  const uniqueCodes = Array.from(
+    new Set(
+      roomCodes
+        .map((c) => c.trim().toUpperCase())
+        .filter((c) => LIMITS.ROOM_CODE_PATTERN.test(c)),
+    ),
+  ).slice(0, 25);
+
+  if (uniqueCodes.length === 0) {
+    throw new Error('No managed rooms available to scan.');
+  }
+
+  await Promise.allSettled(uniqueCodes.map((code) => syncWatchRoomByCode(code)));
+
+  const response = await fetch('/api/cron/bingo-watch', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      roomCodes: uniqueCodes,
+      forceRefresh,
+    }),
+  });
+
+  const payload = (await response.json().catch(() => null)) as
+    | (Partial<BingoWatchScanResponse> & { error?: string })
+    | null;
+
+  if (!response.ok || payload?.ok !== true) {
+    throw new Error(
+      payload?.error || `Weekly scan failed (HTTP ${response.status}). Please try again.`,
+    );
+  }
+
+  return {
+    ok: true,
+    scannedRooms: payload.scannedRooms ?? 0,
+    distinctPredictions: payload.distinctPredictions ?? 0,
+    cacheHits: payload.cacheHits ?? 0,
+    webChecksRun: payload.webChecksRun ?? 0,
+    matchesFound: payload.matchesFound ?? 0,
+    hitsCreatedOrUpdated: payload.hitsCreatedOrUpdated ?? 0,
+    checkedAt: payload.checkedAt ?? getNowIsoTimestamp(),
+  };
+}
+
 

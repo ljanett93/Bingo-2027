@@ -9,8 +9,10 @@ import {
   type AppRoute,
   type BanterDraftQuote,
   type BanterMessage,
+  type BingoWatchScanResponse,
   type Dispute,
   type Player,
+  type PossibleHit,
   type ProfileDraft,
   type RecentGroup,
   type Room,
@@ -18,8 +20,13 @@ import {
 } from './types/bingo';
 import { formatFirestoreUserMessage, isFirebaseConfigured } from './lib/firebase';
 import {
+  claimPossibleHit,
+  dismissPossibleHit,
+  ensureWatchRoomSynced,
   fetchAdminHubSummary,
+  fetchAdminPossibleHitsAcrossGroups,
   fetchApprovedPlayers,
+  fetchPendingPlayerPossibleHitsAcrossGroups,
   findPlayerByUserId,
   linkPlayerToUser,
   loadEmailPreferences,
@@ -27,12 +34,16 @@ import {
   resubmitRejectedApplication,
   restoreCoordinatorPlayer,
   saveEmailPreferences,
+  snoozePossibleHit,
   subscribeBanterMessages,
   subscribeDisputes,
   subscribePlayer,
   subscribePlayersByStatus,
   subscribeRoom,
+  subscribeRoomPendingPossibleHits,
+  triggerBingoWatchScan,
   updatePlayerProfile,
+  type PossibleHitWithContext,
 } from './lib/bingoService';
 import {
   isBootstrappedAdmin,
@@ -56,15 +67,21 @@ import {
   consumeStartupMigration,
   EMPTY_USER_PROFILE,
   findRecentGroup,
+  fireSquareConfetti,
+  getGuessStatus,
   getRoomWallRevealState,
   hasUnseenOpenDispute,
   isActiveViceCaptain,
   isCoordinatorPlayer,
   isOldVercelDomain,
+  isPossibleHitHiddenLocally,
   isValidEmail,
   loadLocalUserProfile,
   loadRecentGroups,
+  normalizeGuessesForCount,
   normalizeNotificationPreferences,
+  normalizeSquareCount,
+  playStampChime,
   readCoordinatorUnlocked,
   readRouteFromLocation,
   removeRecentGroup,
@@ -188,6 +205,15 @@ function BingoApp() {
   const [selectedDisputeId, setSelectedDisputeId] = useState<string | null>(null);
   const [disputeTarget, setDisputeTarget] = useState<DisputeTarget | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [roomPendingPossibleHits, setRoomPendingPossibleHits] = useState<PossibleHit[]>([]);
+  const [playerPossibleHitsAcrossGroups, setPlayerPossibleHitsAcrossGroups] = useState<
+    PossibleHitWithContext[]
+  >([]);
+  const [adminPossibleHits, setAdminPossibleHits] = useState<PossibleHitWithContext[]>([]);
+  const [adminPossibleHitsLoading, setAdminPossibleHitsLoading] = useState(false);
+  const [scanningPossibleHits, setScanningPossibleHits] = useState(false);
+  const [lastScanResult, setLastScanResult] = useState<BingoWatchScanResponse | null>(null);
+  const [possibleHitsVersion, setPossibleHitsVersion] = useState(0);
 
   const bootstrappedProfileUidRef = useRef<string | null>(null);
   const linkedPlayerIdsRef = useRef<Set<string>>(new Set());
@@ -195,10 +221,12 @@ function BingoApp() {
   const toastTimerRef = useRef<number | null>(null);
   const revealingWallRoomRef = useRef<string | null>(null);
   const syncedEmailPrefsRef = useRef<string>('');
+  const syncedWatchRoomsRef = useRef<Set<string>>(new Set());
   const pendingAdminTargetRef = useRef<{
     roomCode: string;
     target: 'approvals' | 'review-boards' | 'tribunal';
     disputeId?: string;
+    boardPlayerId?: string;
   } | null>(null);
 
   const showCelebrateToast = useCallback((message: string, durationMs = 3200) => {
@@ -623,6 +651,24 @@ function BingoApp() {
         console.error('Failed to load tribunal disputes:', err);
         setDisputesError(formatFirestoreUserMessage(err));
         setDisputesLoading(false);
+      },
+    );
+    return unsubscribe;
+  }, [shouldLoadApproved, roomCode]);
+
+  // Subscribe to pending Possible Hits in the active room (quietly empty when none exist)
+  useEffect(() => {
+    if (!shouldLoadApproved || !roomCode) {
+      setRoomPendingPossibleHits([]);
+      return;
+    }
+    const unsubscribe = subscribeRoomPendingPossibleHits(
+      roomCode,
+      (hits) => {
+        setRoomPendingPossibleHits(hits);
+      },
+      (err) => {
+        console.error('Failed to subscribe to possibleHits:', err);
       },
     );
     return unsubscribe;
@@ -1235,40 +1281,195 @@ function BingoApp() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isLandingScreen, recentRoomCodesKey, seenHitsVersion]);
 
-  // Load multi-group Captain / Vice Captain Admin Hub summary
+  // Ensure any active room visited by an Admin/Co-admin is indexed in watchRooms for weekly scans
+  useEffect(() => {
+    if (!activeRoom || !isRoomAdminOrCoAdmin) return;
+    if (syncedWatchRoomsRef.current.has(activeRoom.code)) return;
+    syncedWatchRoomsRef.current.add(activeRoom.code);
+    void ensureWatchRoomSynced(activeRoom);
+  }, [activeRoom, isRoomAdminOrCoAdmin]);
+
+  // Quietly load pending player Possible Hits across saved groups on landing
+  useEffect(() => {
+    if (!isLandingScreen || recentGroups.length === 0) {
+      if (recentGroups.length === 0) {
+        setPlayerPossibleHitsAcrossGroups([]);
+      }
+      return;
+    }
+    let cancelled = false;
+    void fetchPendingPlayerPossibleHitsAcrossGroups({
+      recentGroups,
+      currentUserId: authUid,
+    })
+      .then((items) => {
+        if (!cancelled) setPlayerPossibleHitsAcrossGroups(items);
+      })
+      .catch((err) => {
+        console.error('Failed to load player possible hits:', err);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isLandingScreen, recentRoomCodesKey, authUid, possibleHitsVersion]);
+
+  // Active-room pending Possible Hits filtered for the current player
+  const activeRoomPlayerPossibleHits = useMemo<PossibleHitWithContext[]>(() => {
+    void possibleHitsVersion;
+    if (!activeRoom || !activePlayer || roomPendingPossibleHits.length === 0) {
+      return [];
+    }
+    const safeCount = normalizeSquareCount(activeRoom.squareCount);
+    const guesses = normalizeGuessesForCount(activePlayer.guesses, safeCount);
+    const list: PossibleHitWithContext[] = [];
+    for (const hit of roomPendingPossibleHits) {
+      if (hit.playerId !== activePlayer.id) continue;
+      if (isPossibleHitHiddenLocally(hit)) continue;
+      const squareIndex = guesses.findIndex((g) => g.id === hit.squareId);
+      if (squareIndex === -1) continue;
+      const guess = guesses[squareIndex];
+      if (!guess || guess.crossedOff || getGuessStatus(guess) !== 'open') continue;
+      if (guess.text.trim() !== hit.predictionText.trim()) continue;
+      list.push({ hit, room: activeRoom, player: activePlayer, squareIndex });
+    }
+    return list;
+  }, [activeRoom, activePlayer, roomPendingPossibleHits, possibleHitsVersion]);
+
+  // Load multi-group Captain / Vice Captain Admin Hub summary & Admin Possible Hits queue
   const recentGroupsHubKey = recentGroups
     .map((g) => `${g.roomCode}:${g.playerId ?? ''}:${g.isCoordinator ? '1' : '0'}`)
     .join('|');
   const refreshAdminHub = useCallback(async () => {
     if (recentGroups.length === 0) {
       setAdminHubSummary(EMPTY_ADMIN_HUB_SUMMARY);
+      setAdminPossibleHits([]);
       return;
     }
     setAdminHubLoading(true);
+    setAdminPossibleHitsLoading(true);
     try {
-      const summary = await fetchAdminHubSummary({
-        recentGroups,
-        currentUserId: authUid,
-        currentEmail: activeProfileEmail,
-      });
+      const [summary, adminHits] = await Promise.all([
+        fetchAdminHubSummary({
+          recentGroups,
+          currentUserId: authUid,
+          currentEmail: activeProfileEmail,
+        }),
+        fetchAdminPossibleHitsAcrossGroups({
+          recentGroups,
+          currentUserId: authUid,
+          currentEmail: activeProfileEmail,
+        }),
+      ]);
       setAdminHubSummary(summary);
+      setAdminPossibleHits(adminHits);
     } catch (err) {
       console.error('Failed to refresh Admin Hub summary:', err);
     } finally {
       setAdminHubLoading(false);
+      setAdminPossibleHitsLoading(false);
     }
   }, [recentGroups, authUid, activeProfileEmail]);
 
   useEffect(() => {
     void refreshAdminHub();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [recentGroupsHubKey, authUid, activeProfileEmail, coordinatorUnlocked]);
+  }, [recentGroupsHubKey, authUid, activeProfileEmail, coordinatorUnlocked, possibleHitsVersion]);
+
+  const handlePlayerClaimPossibleHit = useCallback(
+    async (item: PossibleHitWithContext) => {
+      await claimPossibleHit({ hit: item.hit, player: item.player });
+      setPlayerPossibleHitsAcrossGroups((prev) =>
+        prev.filter((entry) => entry.hit.id !== item.hit.id || entry.room.code !== item.room.code),
+      );
+      setAdminPossibleHits((prev) =>
+        prev.filter((entry) => entry.hit.id !== item.hit.id || entry.room.code !== item.room.code),
+      );
+      setPossibleHitsVersion((v) => v + 1);
+      fireSquareConfetti();
+      playStampChime(false);
+      showCelebrateToast(`Bingo claimed: ${item.hit.predictionText}`);
+    },
+    [showCelebrateToast],
+  );
+
+  const handlePlayerSnoozePossibleHit = useCallback(
+    async (item: PossibleHitWithContext) => {
+      await snoozePossibleHit(item.hit.roomCode, item.hit.id);
+      setPlayerPossibleHitsAcrossGroups((prev) =>
+        prev.filter((entry) => entry.hit.id !== item.hit.id || entry.room.code !== item.room.code),
+      );
+      setPossibleHitsVersion((v) => v + 1);
+      showCelebrateToast("Snoozed for 7 days — we'll check back later.");
+    },
+    [showCelebrateToast],
+  );
+
+  const handleDismissPossibleHitAction = useCallback(
+    async (item: PossibleHitWithContext) => {
+      await dismissPossibleHit(item.hit.roomCode, item.hit.id);
+      setPlayerPossibleHitsAcrossGroups((prev) =>
+        prev.filter((entry) => entry.hit.id !== item.hit.id || entry.room.code !== item.room.code),
+      );
+      setAdminPossibleHits((prev) =>
+        prev.filter((entry) => entry.hit.id !== item.hit.id || entry.room.code !== item.room.code),
+      );
+      setPossibleHitsVersion((v) => v + 1);
+      showCelebrateToast('Dismissed possible hit.');
+    },
+    [showCelebrateToast],
+  );
+
+  const handleAdminClaimPossibleHit = useCallback(
+    async (item: PossibleHitWithContext) => {
+      await claimPossibleHit({ hit: item.hit, player: item.player });
+      setAdminPossibleHits((prev) =>
+        prev.filter((entry) => entry.hit.id !== item.hit.id || entry.room.code !== item.room.code),
+      );
+      setPlayerPossibleHitsAcrossGroups((prev) =>
+        prev.filter((entry) => entry.hit.id !== item.hit.id || entry.room.code !== item.room.code),
+      );
+      setPossibleHitsVersion((v) => v + 1);
+      fireSquareConfetti();
+      playStampChime(false);
+      showCelebrateToast(`Claimed Bingo for ${item.player.name}!`);
+    },
+    [showCelebrateToast],
+  );
+
+  const handleRunPossibleHitsScan = useCallback(async () => {
+    const codeSet = new Set<string>(adminHubSummary.groups.map((g) => g.roomCode));
+    if (activeRoom && isRoomAdminOrCoAdmin) {
+      codeSet.add(activeRoom.code);
+    }
+    const targetCodes = Array.from(codeSet);
+    if (targetCodes.length === 0) {
+      throw new Error('No managed rooms available to scan.');
+    }
+    setScanningPossibleHits(true);
+    try {
+      const scanResult = await triggerBingoWatchScan(targetCodes, false);
+      setLastScanResult(scanResult);
+      setPossibleHitsVersion((v) => v + 1);
+      await refreshAdminHub();
+      showCelebrateToast(
+        scanResult.matchesFound > 0
+          ? `Scan complete — ${scanResult.matchesFound} possible ${
+              scanResult.matchesFound === 1 ? 'hit' : 'hits'
+            } found.`
+          : 'Weekly scan complete — no new matches found.',
+      );
+    } finally {
+      setScanningPossibleHits(false);
+    }
+  }, [adminHubSummary.groups, activeRoom, isRoomAdminOrCoAdmin, refreshAdminHub, showCelebrateToast]);
 
   const applyPendingAdminTarget = useCallback(
     (target: {
       roomCode: string;
       target: 'approvals' | 'review-boards' | 'tribunal';
       disputeId?: string;
+      boardPlayerId?: string;
     }) => {
       pendingAdminTargetRef.current = null;
       if (target.target === 'tribunal') {
@@ -1280,6 +1481,7 @@ function BingoApp() {
         return;
       }
       setCoordinatorInitialView(target.target);
+      setCoordinatorInitialBoardId(target.boardPlayerId ?? null);
       setCoordinatorOpen(true);
     },
     [],
@@ -1311,6 +1513,24 @@ function BingoApp() {
     [activeRoom?.code, applyPendingAdminTarget, openRoomWithSavedPlayer],
   );
 
+  const handleInspectPossibleHitBoard = useCallback(
+    (item: PossibleHitWithContext) => {
+      setAdminHubOpen(false);
+      const nextTarget = {
+        roomCode: item.room.code,
+        target: 'review-boards' as const,
+        boardPlayerId: item.player.id,
+      };
+      pendingAdminTargetRef.current = nextTarget;
+      if (activeRoom?.code === item.room.code) {
+        applyPendingAdminTarget(nextTarget);
+      } else {
+        openRoomWithSavedPlayer(item.room.code);
+      }
+    },
+    [activeRoom?.code, applyPendingAdminTarget, openRoomWithSavedPlayer],
+  );
+
   const handleOpenGroupAdminFromModal = useCallback(
     (targetRoomCode: string) => {
       setAdminHubOpen(false);
@@ -1329,7 +1549,8 @@ function BingoApp() {
   );
 
   const showAdmin = isRoomAdminOrCoAdmin || adminHubSummary.managedGroupCount > 0;
-  const adminPendingCount = Math.max(adminHubSummary.totalPending, captainAttentionCount);
+  const adminPendingCount =
+    Math.max(adminHubSummary.totalPending, captainAttentionCount) + adminPossibleHits.length;
 
   const handleOpenUnifiedAdmin = useCallback(() => {
     setMenuOpen(false);
@@ -1431,7 +1652,7 @@ function BingoApp() {
               onSaveProfile={handleSaveProfile}
               unseenBingosByRoom={unseenBingosByRoom}
               showAdminHub={adminHubSummary.managedGroupCount > 0}
-              adminHubPendingCount={adminHubSummary.totalPending}
+              adminHubPendingCount={adminHubSummary.totalPending + adminPossibleHits.length}
               adminRoomCodes={adminHubSummary.groups.map((g) => g.roomCode)}
               onOpenReviewAll={() => setMyCardsOpen(true)}
               onOpenAdminHub={() => {
@@ -1440,6 +1661,13 @@ function BingoApp() {
                 setRulesOpen(false);
                 setAdminHubOpen(true);
               }}
+              possibleHits={playerPossibleHitsAcrossGroups}
+              onClaimPossibleHit={handlePlayerClaimPossibleHit}
+              onSnoozePossibleHit={handlePlayerSnoozePossibleHit}
+              onDismissPossibleHit={handleDismissPossibleHitAction}
+              onOpenPossibleHitGroup={(targetCode, targetPlayerId) =>
+                openRoomWithSavedPlayer(targetCode, targetPlayerId)
+              }
             />
           ) : roomLoading && !activeRoom ? (
             <LoadingState label="Opening group..." />
@@ -1581,6 +1809,10 @@ function BingoApp() {
                   onGoHome={goHome}
                   unseenBingo={activeUnseenBingo}
                   onDismissUnseenBingo={handleDismissUnseenBingo}
+                  possibleHits={activeRoomPlayerPossibleHits}
+                  onClaimPossibleHit={handlePlayerClaimPossibleHit}
+                  onSnoozePossibleHit={handlePlayerSnoozePossibleHit}
+                  onDismissPossibleHit={handleDismissPossibleHitAction}
                 />
               ) : activeTab === 'wall' ? (
                 <GroupWallView
@@ -1691,11 +1923,19 @@ function BingoApp() {
         belowHeader={showHeader}
         summary={adminHubSummary}
         loading={adminHubLoading}
+        possibleHits={adminPossibleHits}
+        possibleHitsLoading={adminPossibleHitsLoading}
+        scanningPossibleHits={scanningPossibleHits}
+        lastScanResult={lastScanResult}
         onRefresh={() => {
           void refreshAdminHub();
         }}
         onSelectItem={handleSelectAdminHubItem}
         onOpenGroupAdmin={handleOpenGroupAdminFromModal}
+        onRunPossibleHitsScan={handleRunPossibleHitsScan}
+        onClaimPossibleHitForPlayer={handleAdminClaimPossibleHit}
+        onDismissPossibleHit={handleDismissPossibleHitAction}
+        onInspectPossibleHitBoard={handleInspectPossibleHitBoard}
         onClose={() => setAdminHubOpen(false)}
       />
 
@@ -1726,6 +1966,7 @@ function BingoApp() {
               setPendingPlayers((prev) => prev.filter((p) => p.id !== removedId));
               setRejectedPlayers((prev) => prev.filter((p) => p.id !== removedId));
               setRecentGroups(clearRecentGroupPlayer(activeRoom.code, removedId));
+              setPossibleHitsVersion((v) => v + 1);
               if (playerId === removedId) {
                 setPlayer(null);
               }
@@ -1746,6 +1987,14 @@ function BingoApp() {
             }}
             onUnlock={handleUnlockCoordinator}
             onLockPanel={handleLockCoordinator}
+            possibleHits={adminPossibleHits}
+            possibleHitsLoading={adminPossibleHitsLoading}
+            scanningPossibleHits={scanningPossibleHits}
+            lastScanResult={lastScanResult}
+            onRunPossibleHitsScan={handleRunPossibleHitsScan}
+            onClaimPossibleHitForPlayer={handleAdminClaimPossibleHit}
+            onDismissPossibleHit={handleDismissPossibleHitAction}
+            onInspectPossibleHitBoard={handleInspectPossibleHitBoard}
           />
         )}
 

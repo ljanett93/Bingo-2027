@@ -12,6 +12,7 @@ import {
   type Guess,
   type NotificationPreferences,
   type Player,
+  type PossibleHit,
   type RecentGroup,
   type Room,
   type SquareReviewStatus,
@@ -1933,6 +1934,7 @@ const ALLOWED_PATTERN_MIGRATE_KEYS: RegExp[] = [
   /^bingo_seen_hits_[A-Z0-9]{4,12}$/,
   /^bingo_seen_msg_[A-Z0-9]{4,12}$/,
   /^bingo_seen_dispute_[A-Z0-9]{4,12}$/,
+  /^bingo_possible_hit_ack_[a-zA-Z0-9_-]{8,96}$/,
 ];
 
 export function isOldVercelDomain(): boolean {
@@ -2004,7 +2006,7 @@ function validateMigrationStorageValue(key: string, rawValue: unknown): string |
     if (key.startsWith('bingo_seen_hits_') || key.startsWith('bingo_seen_dispute_')) {
       return Array.isArray(parsed) ? rawValue : null;
     }
-    if (key.startsWith('bingo_seen_msg_')) {
+    if (key.startsWith('bingo_seen_msg_') || key.startsWith('bingo_possible_hit_ack_')) {
       return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? rawValue : null;
     }
     return null;
@@ -2219,3 +2221,101 @@ export function consumeStartupMigration(): boolean {
   }
   return startupMigrationRestored;
 }
+
+export const DEFAULT_POSSIBLE_HIT_SNOOZE_MS = 7 * 24 * 60 * 60 * 1000;
+
+export interface PossibleHitLocalAck {
+  status: 'dismissed' | 'snoozed';
+  untilMs?: number;
+  updatedAt: number;
+}
+
+function possibleHitAckKey(hitId: string): string {
+  return `bingo_possible_hit_ack_${hitId.trim()}`;
+}
+
+export function normalizeExternalSourceUrl(rawUrl: string | null | undefined): string | null {
+  if (typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.length > LIMITS.POSSIBLE_HIT_URL_MAX) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+export function readPossibleHitAck(hitId: string): PossibleHitLocalAck | null {
+  if (!hitId || typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(possibleHitAckKey(hitId));
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const rec = parsed as Partial<PossibleHitLocalAck>;
+    if (rec.status !== 'dismissed' && rec.status !== 'snoozed') return null;
+    const untilMs =
+      typeof rec.untilMs === 'number' && Number.isFinite(rec.untilMs) ? rec.untilMs : undefined;
+    const updatedAt =
+      typeof rec.updatedAt === 'number' && Number.isFinite(rec.updatedAt) ? rec.updatedAt : 0;
+    return { status: rec.status, untilMs, updatedAt };
+  } catch {
+    return null;
+  }
+}
+
+export function writePossibleHitDismissedLocal(hitId: string): void {
+  if (!hitId || typeof window === 'undefined') return;
+  try {
+    const payload: PossibleHitLocalAck = {
+      status: 'dismissed',
+      updatedAt: Date.now(),
+    };
+    window.localStorage.setItem(possibleHitAckKey(hitId), JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota or restricted-context failures.
+  }
+}
+
+export function writePossibleHitSnoozedLocal(
+  hitId: string,
+  durationMs: number = DEFAULT_POSSIBLE_HIT_SNOOZE_MS,
+): void {
+  if (!hitId || typeof window === 'undefined') return;
+  try {
+    const now = Date.now();
+    const payload: PossibleHitLocalAck = {
+      status: 'snoozed',
+      untilMs: now + Math.max(60_000, durationMs),
+      updatedAt: now,
+    };
+    window.localStorage.setItem(possibleHitAckKey(hitId), JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota or restricted-context failures.
+  }
+}
+
+export function isPossibleHitHiddenLocally(
+  hit: Pick<PossibleHit, 'id' | 'status' | 'snoozedUntil'>,
+  nowMs: number = Date.now(),
+): boolean {
+  if (hit.status !== 'pending') return true;
+  if (hit.snoozedUntil) {
+    const remoteSnoozeMs = Date.parse(hit.snoozedUntil);
+    if (Number.isFinite(remoteSnoozeMs) && remoteSnoozeMs > nowMs) {
+      return true;
+    }
+  }
+  const ack = readPossibleHitAck(hit.id);
+  if (!ack) return false;
+  if (ack.status === 'dismissed') return true;
+  if (ack.status === 'snoozed' && typeof ack.untilMs === 'number' && ack.untilMs > nowMs) {
+    return true;
+  }
+  return false;
+}
+

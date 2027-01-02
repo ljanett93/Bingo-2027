@@ -805,6 +805,222 @@
         "digestDate",
         "createdAt"
       ]
+    },
+    "PossibleHit": {
+      "title": "PossibleHit",
+      "description": "A candidate web-grounded prediction match discovered by the weekly Bingo Watch scan (never auto-marked as hit).",
+      "type": "object",
+      "properties": {
+        "roomCode": {
+          "type": "string",
+          "description": "Uppercase room code owning this prediction.",
+          "minLength": 4,
+          "maxLength": 12,
+          "pattern": "^[A-Z0-9]+$"
+        },
+        "roomName": {
+          "type": "string",
+          "description": "Display name of the group.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "playerId": {
+          "type": "string",
+          "description": "Player document ID owning the matching square.",
+          "minLength": 8,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "playerName": {
+          "type": "string",
+          "description": "Display name of the player.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "squareId": {
+          "type": "string",
+          "description": "Square slot identifier (sq-1 through sq-10).",
+          "minLength": 4,
+          "maxLength": 5,
+          "pattern": "^sq-([1-9]|10)$"
+        },
+        "predictionText": {
+          "type": "string",
+          "description": "Snapshot of the un-hit prediction text checked by the scan.",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "headline": {
+          "type": "string",
+          "description": "Short news/evidence summary suggesting the event may have occurred.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "sourceUrl": {
+          "type": "string",
+          "description": "Verified http/https source link supporting the candidate match.",
+          "minLength": 8,
+          "maxLength": 512,
+          "pattern": "^https?://.+"
+        },
+        "sourceTitle": {
+          "type": "string",
+          "description": "Optional short publication or citation title (or null).",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "checkedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO UTC timestamp when the weekly web scan verified this evidence.",
+          "minLength": 10,
+          "maxLength": 32,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,3})?Z)?$"
+        },
+        "status": {
+          "type": "string",
+          "description": "Candidate review state.",
+          "enum": ["pending", "claimed", "dismissed"]
+        },
+        "snoozedUntil": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Optional ISO UTC timestamp until which the player snoozed this notice (or null).",
+          "minLength": 10,
+          "maxLength": 32,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,3})?Z)?$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the candidate match was first stored."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the candidate match was last updated."
+        }
+      },
+      "required": [
+        "roomCode",
+        "roomName",
+        "playerId",
+        "playerName",
+        "squareId",
+        "predictionText",
+        "headline",
+        "sourceUrl",
+        "checkedAt",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BingoWatchCacheEntry": {
+      "title": "BingoWatchCacheEntry",
+      "description": "Server-side weekly web scan cache entry keyed by SHA-256 hash of normalized prediction text.",
+      "type": "object",
+      "properties": {
+        "textHash": {
+          "type": "string",
+          "description": "Lowercase hex SHA-256 prefix matching the document ID.",
+          "minLength": 16,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{16,64}$"
+        },
+        "predictionText": {
+          "type": "string",
+          "description": "Normalized sample prediction text checked by Gemini Search grounding.",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "matched": {
+          "type": "boolean",
+          "description": "Whether credible recent web news indicates the prediction may have occurred."
+        },
+        "headline": {
+          "type": "string",
+          "description": "Short evidence summary when matched (or null).",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "sourceUrl": {
+          "type": "string",
+          "description": "Verified http/https source link when matched (or null).",
+          "minLength": 8,
+          "maxLength": 512,
+          "pattern": "^https?://.+"
+        },
+        "sourceTitle": {
+          "type": "string",
+          "description": "Optional short publication or citation title (or null).",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "checkedDate": {
+          "type": "string",
+          "format": "date",
+          "description": "YYYY-MM-DD UTC date of the scan.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "checkedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO UTC timestamp of the scan.",
+          "minLength": 10,
+          "maxLength": 32,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,3})?Z)?$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest weekly scan."
+        }
+      },
+      "required": [
+        "textHash",
+        "predictionText",
+        "matched",
+        "checkedDate",
+        "checkedAt",
+        "updatedAt"
+      ]
+    },
+    "WatchRoom": {
+      "title": "WatchRoom",
+      "description": "Privacy-safe non-PII index of active rooms checked by the weekly Bingo Watch cron.",
+      "type": "object",
+      "properties": {
+        "roomCode": {
+          "type": "string",
+          "description": "Uppercase room code matching the document ID.",
+          "minLength": 4,
+          "maxLength": 12,
+          "pattern": "^[A-Z0-9]+$"
+        },
+        "roomName": {
+          "type": "string",
+          "description": "Display name of the group.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "seasonYear": {
+          "type": "integer",
+          "description": "Optional season year for the room."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether this room is eligible for weekly Bingo Watch scans."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the index entry was last refreshed."
+        }
+      },
+      "required": ["roomCode", "roomName", "active", "updatedAt"]
     }
   },
   "firestore": {
@@ -847,6 +1063,18 @@
     "/emailPreferences/{emailHash}": {
       "schema": { "$ref": "#/entities/EmailPreferences" },
       "description": "Per-email notification preferences and last-sent timestamps keyed by SHA-256 hash."
+    },
+    "/rooms/{roomCode}/possibleHits/{hitId}": {
+      "schema": { "$ref": "#/entities/PossibleHit" },
+      "description": "Candidate possible bingo matches surfaced by the weekly web scan for player and Admin review."
+    },
+    "/bingoWatchCache/{textHash}": {
+      "schema": { "$ref": "#/entities/BingoWatchCacheEntry" },
+      "description": "Server-side weekly web scan result cache keyed by SHA-256 hash of normalized prediction text."
+    },
+    "/watchRooms/{roomCode}": {
+      "schema": { "$ref": "#/entities/WatchRoom" },
+      "description": "Non-PII index of active rooms scanned by the weekly Bingo Watch cron."
     }
   }
 }

@@ -8,7 +8,7 @@ import {
   type Room,
   type UserProfile,
 } from '../types/bingo';
-import { createRoom, fetchRoom } from '../lib/bingoService';
+import { createRoom, fetchRoom, type PossibleHitWithContext } from '../lib/bingoService';
 import { formatFirestoreUserMessage } from '../lib/firebase';
 import {
   isValidEmail,
@@ -19,6 +19,7 @@ import {
 import { GoldenBellsEmblem } from './FestiveBackdrop';
 import { NewBingoTag } from './NewBingoTag';
 import { PlayerAvatar } from './PlayerAvatar';
+import { PossibleBingoBanner } from './PossibleBingoBanner';
 import { ProfilePhotoPicker } from './ProfilePhotoPicker';
 
 export type HomeMode = 'landing' | 'create' | 'join';
@@ -41,6 +42,11 @@ interface HomeViewProps {
   adminRoomCodes?: string[];
   onOpenAdminHub?: () => void;
   onOpenReviewAll?: () => void;
+  possibleHits?: PossibleHitWithContext[];
+  onClaimPossibleHit?: (item: PossibleHitWithContext) => Promise<void>;
+  onSnoozePossibleHit?: (item: PossibleHitWithContext) => Promise<void>;
+  onDismissPossibleHit?: (item: PossibleHitWithContext) => Promise<void>;
+  onOpenPossibleHitGroup?: (roomCode: string, playerId: string) => void;
 }
 
 export function HomeView({
@@ -61,6 +67,11 @@ export function HomeView({
   adminRoomCodes = [],
   onOpenAdminHub,
   onOpenReviewAll,
+  possibleHits = [],
+  onClaimPossibleHit,
+  onSnoozePossibleHit,
+  onDismissPossibleHit,
+  onOpenPossibleHitGroup,
 }: HomeViewProps) {
   const hasSavedProfile = userProfile.name.trim().length > 0;
 
@@ -313,6 +324,22 @@ export function HomeView({
               </div>
             )}
           </div>
+
+          {possibleHits.length > 0 &&
+            onClaimPossibleHit &&
+            onSnoozePossibleHit &&
+            onDismissPossibleHit && (
+              <div className="w-full max-w-sm mt-5">
+                <PossibleBingoBanner
+                  items={possibleHits}
+                  showGroupName
+                  onClaim={onClaimPossibleHit}
+                  onSnooze={onSnoozePossibleHit}
+                  onDismiss={onDismissPossibleHit}
+                  onOpenGroup={onOpenPossibleHitGroup}
+                />
+              </div>
+            )}
 
           {recentGroups.length > 0 && (() => {
             const adminCodeSet = new Set(adminRoomCodes.map((c) => c.trim().toUpperCase()));

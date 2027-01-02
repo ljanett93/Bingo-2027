@@ -1,16 +1,26 @@
 import { useEffect } from 'react';
 import { ChevronRight, ShieldCheck, X } from 'lucide-react';
-import type { AdminHubItem, AdminHubSummary } from '../types/bingo';
+import type { PossibleHitWithContext } from '../lib/bingoService';
+import type { AdminHubItem, AdminHubSummary, BingoWatchScanResponse } from '../types/bingo';
 import { PendingTasksStrip } from './PendingTasksStrip';
+import { PossibleHitsBoard } from './PossibleHitsBoard';
 
 interface AdminPageModalProps {
   open: boolean;
   belowHeader: boolean;
   summary: AdminHubSummary;
   loading: boolean;
+  possibleHits?: PossibleHitWithContext[];
+  possibleHitsLoading?: boolean;
+  scanningPossibleHits?: boolean;
+  lastScanResult?: BingoWatchScanResponse | null;
   onRefresh: () => void;
   onSelectItem: (item: AdminHubItem) => void;
   onOpenGroupAdmin: (roomCode: string) => void;
+  onRunPossibleHitsScan?: () => Promise<void>;
+  onClaimPossibleHitForPlayer?: (item: PossibleHitWithContext) => Promise<void>;
+  onDismissPossibleHit?: (item: PossibleHitWithContext) => Promise<void>;
+  onInspectPossibleHitBoard?: (item: PossibleHitWithContext) => void;
   onClose: () => void;
 }
 
@@ -19,9 +29,17 @@ export function AdminPageModal({
   belowHeader,
   summary,
   loading,
+  possibleHits = [],
+  possibleHitsLoading = false,
+  scanningPossibleHits = false,
+  lastScanResult = null,
   onRefresh,
   onSelectItem,
   onOpenGroupAdmin,
+  onRunPossibleHitsScan,
+  onClaimPossibleHitForPlayer,
+  onDismissPossibleHit,
+  onInspectPossibleHitBoard,
   onClose,
 }: AdminPageModalProps) {
   useEffect(() => {
@@ -34,6 +52,9 @@ export function AdminPageModal({
   }, [open, onClose]);
 
   if (!open) return null;
+
+  const managedRoomCodes = summary.groups.map((g) => g.roomCode);
+  const totalAttention = summary.totalPending + possibleHits.length;
 
   return (
     <div
@@ -74,11 +95,11 @@ export function AdminPageModal({
               <p className="text-xs sm:text-sm text-ink-subtle mt-1">
                 {summary.managedGroupCount === 0
                   ? 'No managed groups found on this device yet.'
-                  : summary.totalPending > 0
+                  : totalAttention > 0
                     ? `${summary.managedGroupCount} managed ${
                         summary.managedGroupCount === 1 ? 'group' : 'groups'
-                      } · ${summary.totalPending} active ${
-                        summary.totalPending === 1 ? 'query or flag' : 'queries or flags'
+                      } · ${totalAttention} ${
+                        totalAttention === 1 ? 'item needing attention' : 'items needing attention'
                       }`
                     : `${summary.managedGroupCount} managed ${
                         summary.managedGroupCount === 1 ? 'group' : 'groups'
@@ -105,38 +126,62 @@ export function AdminPageModal({
             onSelectItem={onSelectItem}
           />
 
+          {summary.managedGroupCount > 0 &&
+            onRunPossibleHitsScan &&
+            onClaimPossibleHitForPlayer &&
+            onDismissPossibleHit &&
+            onInspectPossibleHitBoard && (
+              <PossibleHitsBoard
+                items={possibleHits}
+                loading={possibleHitsLoading}
+                scanning={scanningPossibleHits}
+                lastScanResult={lastScanResult}
+                managedRoomCodes={managedRoomCodes}
+                onRunScan={onRunPossibleHitsScan}
+                onClaimForPlayer={onClaimPossibleHitForPlayer}
+                onDismissHit={onDismissPossibleHit}
+                onInspectBoard={onInspectPossibleHitBoard}
+              />
+            )}
+
           {summary.groups.length > 0 && (
             <section className="space-y-2">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-subtle px-1">
                 Groups You Manage
               </h3>
               <ul className="rounded-2xl bg-canvas/70 border border-line divide-y divide-line overflow-hidden">
-                {summary.groups.map((group) => (
-                  <li key={group.roomCode}>
-                    <button
-                      type="button"
-                      onClick={() => onOpenGroupAdmin(group.roomCode)}
-                      className="w-full px-4 py-3 text-left flex items-center justify-between gap-3 hover:bg-surface-muted/60 transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-gold"
-                    >
-                      <div className="min-w-0">
-                        <p className="text-sm font-semibold text-ink truncate">
-                          {group.roomName}
-                        </p>
-                        <p className="text-[11px] font-mono tracking-wider text-ink-subtle mt-0.5">
-                          {group.roomCode}
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        {group.totalPending > 0 && (
-                          <span className="inline-flex items-center justify-center min-w-[22px] h-5 px-1.5 rounded-full bg-gold text-gold-ink text-[11px] font-bold font-tabular">
-                            {group.totalPending}
-                          </span>
-                        )}
-                        <ChevronRight className="w-4 h-4 text-ink-subtle" aria-hidden="true" />
-                      </div>
-                    </button>
-                  </li>
-                ))}
+                {summary.groups.map((group) => {
+                  const roomHitsCount = possibleHits.filter(
+                    (h) => h.room.code === group.roomCode,
+                  ).length;
+                  const badgeCount = group.totalPending + roomHitsCount;
+                  return (
+                    <li key={group.roomCode}>
+                      <button
+                        type="button"
+                        onClick={() => onOpenGroupAdmin(group.roomCode)}
+                        className="w-full px-4 py-3 text-left flex items-center justify-between gap-3 hover:bg-surface-muted/60 transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-gold"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold text-ink truncate">
+                            {group.roomName}
+                          </p>
+                          <p className="text-[11px] font-mono tracking-wider text-ink-subtle mt-0.5">
+                            {group.roomCode}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {badgeCount > 0 && (
+                            <span className="inline-flex items-center justify-center min-w-[22px] h-5 px-1.5 rounded-full bg-gold text-gold-ink text-[11px] font-bold font-tabular">
+                              {badgeCount}
+                            </span>
+                          )}
+                          <ChevronRight className="w-4 h-4 text-ink-subtle" aria-hidden="true" />
+                        </div>
+                      </button>
+                    </li>
+                  );
+                })}
               </ul>
             </section>
           )}

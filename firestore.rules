@@ -139,6 +139,158 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidPossibleHitId(hitId) {
+      return hitId is string
+        && hitId.size() >= 8
+        && hitId.size() <= 96
+        && hitId.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidPossibleHit(data) {
+      return data.keys().hasAll([
+        'roomCode',
+        'roomName',
+        'playerId',
+        'playerName',
+        'squareId',
+        'predictionText',
+        'headline',
+        'sourceUrl',
+        'checkedAt',
+        'status',
+        'createdAt',
+        'updatedAt'
+      ])
+        && data.keys().hasOnly([
+          'roomCode',
+          'roomName',
+          'playerId',
+          'playerName',
+          'squareId',
+          'predictionText',
+          'headline',
+          'sourceUrl',
+          'sourceTitle',
+          'checkedAt',
+          'status',
+          'snoozedUntil',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidRoomCode(data.roomCode)
+        && data.roomName is string
+        && data.roomName.size() >= 1
+        && data.roomName.size() <= 80
+        && isValidPlayerId(data.playerId)
+        && data.playerName is string
+        && data.playerName.size() >= 1
+        && data.playerName.size() <= 80
+        && data.squareId is string
+        && data.squareId.size() >= 4
+        && data.squareId.size() <= 5
+        && data.squareId.matches('^sq-([1-9]|10)$')
+        && data.predictionText is string
+        && data.predictionText.size() >= 1
+        && data.predictionText.size() <= 140
+        && data.headline is string
+        && data.headline.size() >= 1
+        && data.headline.size() <= 200
+        && data.sourceUrl is string
+        && data.sourceUrl.size() >= 8
+        && data.sourceUrl.size() <= 512
+        && data.sourceUrl.matches('^https?://.+')
+        && (
+          !('sourceTitle' in data)
+          || data.sourceTitle == null
+          || (data.sourceTitle is string && data.sourceTitle.size() >= 1 && data.sourceTitle.size() <= 120)
+        )
+        && isValidIsoTimestampString(data.checkedAt)
+        && data.status in ['pending', 'claimed', 'dismissed']
+        && (
+          !('snoozedUntil' in data)
+          || data.snoozedUntil == null
+          || isValidIsoTimestampString(data.snoozedUntil)
+        )
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function possibleHitImmutableFieldsUnchanged() {
+      return incoming().roomCode == existing().roomCode
+        && incoming().playerId == existing().playerId
+        && incoming().squareId == existing().squareId
+        && incoming().predictionText == existing().predictionText
+        && incoming().createdAt == existing().createdAt;
+    }
+
+    function isValidBingoWatchCache(data, docId) {
+      return data.keys().hasAll([
+        'textHash',
+        'predictionText',
+        'matched',
+        'checkedDate',
+        'checkedAt',
+        'updatedAt'
+      ])
+        && data.keys().hasOnly([
+          'textHash',
+          'predictionText',
+          'matched',
+          'headline',
+          'sourceUrl',
+          'sourceTitle',
+          'checkedDate',
+          'checkedAt',
+          'updatedAt'
+        ])
+        && isValidCacheHash(data.textHash)
+        && data.textHash == docId
+        && data.predictionText is string
+        && data.predictionText.size() >= 1
+        && data.predictionText.size() <= 140
+        && data.matched is bool
+        && (
+          !('headline' in data)
+          || data.headline == null
+          || (data.headline is string && data.headline.size() >= 1 && data.headline.size() <= 200)
+        )
+        && (
+          !('sourceUrl' in data)
+          || data.sourceUrl == null
+          || (
+            data.sourceUrl is string
+            && data.sourceUrl.size() >= 8
+            && data.sourceUrl.size() <= 512
+            && data.sourceUrl.matches('^https?://.+')
+          )
+        )
+        && (
+          !('sourceTitle' in data)
+          || data.sourceTitle == null
+          || (data.sourceTitle is string && data.sourceTitle.size() >= 1 && data.sourceTitle.size() <= 120)
+        )
+        && isValidIsoDateString(data.checkedDate)
+        && isValidIsoTimestampString(data.checkedAt)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWatchRoom(data, roomCode) {
+      return data.keys().hasAll(['roomCode', 'roomName', 'active', 'updatedAt'])
+        && data.keys().hasOnly(['roomCode', 'roomName', 'seasonYear', 'active', 'updatedAt'])
+        && isValidRoomCode(data.roomCode)
+        && data.roomCode == roomCode
+        && data.roomName is string
+        && data.roomName.size() >= 1
+        && data.roomName.size() <= 80
+        && (
+          !('seasonYear' in data)
+          || data.seasonYear == null
+          || (data.seasonYear is int && data.seasonYear >= 2025 && data.seasonYear <= 2100)
+        )
+        && data.active is bool
+        && data.updatedAt is timestamp;
+    }
+
     function isValidEmailOutboxId(emailId) {
       return emailId is string
         && emailId.size() >= 8
@@ -1460,6 +1612,68 @@ service cloud.firestore {
             && exists(/databases/$(database)/documents/rooms/$(roomCode)/disputes/$(disputeId));
         }
       }
+
+      match /possibleHits/{hitId} {
+        allow get: if isValidRoomCode(roomCode)
+          && isValidPossibleHitId(hitId)
+          && roomExists(roomCode);
+
+        allow list: if isValidRoomCode(roomCode)
+          && request.query.limit != null
+          && request.query.limit <= 100
+          && resource.data.status in ['pending', 'claimed', 'dismissed']
+          && roomExists(roomCode);
+
+        allow create: if isValidRoomCode(roomCode)
+          && isValidPossibleHitId(hitId)
+          && isValidPossibleHit(incoming())
+          && incoming().roomCode == roomCode
+          && incoming().status == 'pending'
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && roomExists(roomCode);
+
+        allow update: if isValidRoomCode(roomCode)
+          && isValidPossibleHitId(hitId)
+          && isValidPossibleHit(incoming())
+          && possibleHitImmutableFieldsUnchanged()
+          && incoming().updatedAt == request.time
+          && roomExists(roomCode)
+          && (
+            isAppAdmin()
+            || (
+              existing().status == 'pending'
+              && (
+                (
+                  incoming().status in ['claimed', 'dismissed']
+                  && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+                )
+                || (
+                  incoming().status == 'pending'
+                  && incoming().diff(existing()).affectedKeys().hasOnly(['snoozedUntil', 'updatedAt'])
+                )
+                || (
+                  incoming().status == 'pending'
+                  && incoming().diff(existing()).affectedKeys().hasOnly([
+                    'roomName',
+                    'playerName',
+                    'headline',
+                    'sourceUrl',
+                    'sourceTitle',
+                    'checkedAt',
+                    'snoozedUntil',
+                    'updatedAt'
+                  ])
+                )
+              )
+            )
+          );
+
+        allow delete: if isValidRoomCode(roomCode)
+          && isValidPossibleHitId(hitId)
+          && existing().status in ['pending', 'claimed', 'dismissed']
+          && roomExists(roomCode);
+      }
     }
 
     // Shared past-event fact-check cache keyed by SHA-256 hash of normalized text.
@@ -1559,6 +1773,34 @@ service cloud.firestore {
           'lastPlayerSummarySentAt',
           'updatedAt'
         ]);
+
+      allow delete: if false;
+    }
+
+    // Weekly Bingo Watch grounded web-scan result cache keyed by SHA-256 hash of normalized prediction.
+    match /bingoWatchCache/{textHash} {
+      allow get: if isValidCacheHash(textHash);
+      allow list: if false;
+
+      allow create, update: if isValidCacheHash(textHash)
+        && isValidBingoWatchCache(incoming(), textHash)
+        && incoming().updatedAt == request.time;
+
+      allow delete: if false;
+    }
+
+    // Privacy-safe active room index for scheduled weekly Bingo Watch scans (no PII stored).
+    match /watchRooms/{roomCode} {
+      allow get: if isValidRoomCode(roomCode);
+
+      allow list: if request.query.limit != null
+        && request.query.limit <= 100
+        && resource.data.active in [true, false];
+
+      allow create, update: if isValidRoomCode(roomCode)
+        && isValidWatchRoom(incoming(), roomCode)
+        && incoming().updatedAt == request.time
+        && roomExists(roomCode);
 
       allow delete: if false;
     }

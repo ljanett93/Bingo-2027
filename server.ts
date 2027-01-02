@@ -10,6 +10,7 @@ import sendRejectionEmailHandler from './api/send-rejection-email.ts';
 import sendSubmissionReminderHandler from './api/send-submission-reminder.ts';
 import sendViceCaptainEmailHandler from './api/send-vice-captain-email.ts';
 import dailyEmailsCronHandler from './api/cron/daily-emails.ts';
+import bingoWatchCronHandler from './api/cron/bingo-watch.ts';
 
 dotenv.config({ path: ['.env.local', '.env'] });
 
@@ -58,6 +59,10 @@ async function startServer() {
 
   app.all('/api/cron/daily-emails', (req: Request, res: Response) => {
     void dailyEmailsCronHandler(req, res);
+  });
+
+  app.all('/api/cron/bingo-watch', (req: Request, res: Response) => {
+    void bingoWatchCronHandler(req, res);
   });
 
   app.all('/api/*', (_req: Request, res: Response) => {
